@@ -25,8 +25,9 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use inbox::{ConversationList, Timeline, active_message};
 use mail_core::Email;
+use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
-use reply::ReplyBar;
+use reply::{ReplyBar, format_list};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -231,8 +232,6 @@ fn App() -> Element {
     let conversations = use_memo(move || conversation::group(&mail.read().0, &me));
     let mut selected = use_signal(|| 0usize);
     let remote_images = use_signal(|| true);
-    // 写信框内容（清洗后的 HTML），写信框与回复建议面板共用。
-    let mut content = use_signal(String::new);
     let mut sync_status = use_signal(|| None::<String>);
     let mut syncing = use_signal(|| false);
 
@@ -277,15 +276,119 @@ fn App() -> Element {
         });
     };
 
-    let convs = conversations.read().clone();
-    let (emails, ids) = mail.read().clone();
-    let conv = convs[selected().min(convs.len().saturating_sub(1))].clone();
-    let active = active_message(&conv, &emails, &args.me);
-    let active_email = emails[active].clone();
-    let active_id = ids[active].clone();
-    let active_key = format!("{}-{active_id}", conv.id);
-    let can_sync = args.account.is_some() && args.mailbox_dir.is_some();
+    // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
+    let open_reply = use_memo(move || {
+        let mail = mail.read();
+        let convs = conversations.read();
+        let conv = &convs[selected().min(convs.len() - 1)];
+        let latest = active_message(conv, &mail.0, &args.me);
+        let saved = args.mailbox_dir.as_deref().map(drafts::load).transpose();
+        match saved {
+            Ok(Some(mut drafts)) => {
+                let active = conv
+                    .messages
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&i| drafts.contains_key(&mail.1[i]))
+                    .unwrap_or(latest);
+                (active, drafts.remove(&mail.1[active]), None)
+            }
+            Ok(None) => (latest, None, None),
+            Err(e) => (latest, None, Some(e.to_string())),
+        }
+    });
+    let (active, saved, load_error) = open_reply();
+    let key = mail.read().1[active].clone();
+    let mut initial = use_signal(|| args.draft.clone());
+    rsx! {
+        MailboxView {
+            key: "{key}", active, saved, load_error,
+            cli_draft: initial(),
+            conversations: conversations(), emails: mail.read().0.clone(), active_id: key,
+            selected: selected(), on_select: move |i| { initial.set(None); selected.set(i); },
+            syncing: syncing(), sync_status: sync_status(), on_sync: move |_| { initial.set(None); sync(); },
+            remote_images,
+        }
+    }
+}
 
+#[component]
+fn MailboxView(
+    active: usize,
+    saved: Option<LocalDraft>,
+    load_error: Option<String>,
+    cli_draft: Option<String>,
+    conversations: Vec<conversation::Conversation>,
+    emails: Vec<Email>,
+    active_id: String,
+    selected: usize,
+    on_select: EventHandler<usize>,
+    syncing: bool,
+    sync_status: Option<String>,
+    on_sync: EventHandler<()>,
+    remote_images: Signal<bool>,
+) -> Element {
+    let args = ARGS.get().expect("args");
+    let conv = conversations[selected.min(conversations.len() - 1)].clone();
+    let active_email = emails[active].clone();
+    let defaults = active_email.reply_all_recipients(&args.me);
+    let default_to = use_hook(|| format_list(&defaults.to));
+    let default_cc = use_hook(|| format_list(&defaults.cc));
+    let mut to = use_signal(|| {
+        saved
+            .as_ref()
+            .map_or_else(|| default_to.clone(), |d| d.to.clone())
+    });
+    let mut cc = use_signal(|| {
+        saved
+            .as_ref()
+            .map_or_else(|| default_cc.clone(), |d| d.cc.clone())
+    });
+    let mut content = use_signal(|| {
+        saved
+            .as_ref()
+            .map(|d| html::clean_composer_html(&d.html))
+            .or_else(|| cli_draft.as_deref().map(html::text_to_html))
+            .unwrap_or_default()
+    });
+    let sending = use_signal(|| false);
+    let mut previous = use_signal(|| saved.clone());
+    let mut save_error = use_signal(|| load_error.clone());
+    let parent = use_hook(|| active_id.clone());
+    let persist = use_callback(move |draft: LocalDraft| {
+        let Some(dir) = args.mailbox_dir.as_deref() else {
+            return true;
+        };
+        let changed = draft.to != default_to
+            || draft.cc != default_cc
+            || !html::html_to_text(&draft.html).trim().is_empty();
+        if load_error.is_some() {
+            return !changed;
+        }
+        let next = changed.then_some(draft);
+        if previous.peek().as_ref() == next.as_ref() {
+            return true;
+        }
+        match drafts::save(dir, &parent, previous.peek().as_ref(), next.as_ref()) {
+            Ok(()) => (),
+            Err(e) => {
+                save_error.set(Some(e.to_string()));
+                return false;
+            }
+        }
+        previous.set(next);
+        save_error.set(None);
+        true
+    });
+    use_effect(move || {
+        persist.call(LocalDraft {
+            to: to(),
+            cc: cc(),
+            html: content(),
+        });
+    });
+    let can_sync = args.account.is_some() && args.mailbox_dir.is_some();
     rsx! {
         style { {STYLE} }
         div { class: "app",
@@ -299,26 +402,29 @@ fn App() -> Element {
                     div { class: "sync-bar",
                         button {
                             class: "ghost small",
-                            disabled: syncing(),
-                            onclick: move |_| sync(),
-                            if syncing() { "同步中…" } else { "同步" }
+                            disabled: syncing || sending(),
+                            onclick: move |_| on_sync.call(()),
+                            if syncing { "同步中…" } else { "同步" }
                         }
-                        if let Some(s) = sync_status.read().clone() {
+                        if let Some(s) = sync_status.as_ref() {
                             span { class: "ai-note", "{s}" }
                         }
                     }
                 }
                 ConversationList {
-                    conversations: convs.clone(),
+                    conversations: conversations.clone(),
                     emails: emails.clone(),
                     me: args.me.clone(),
-                    selected: selected(),
+                    selected,
                     on_select: move |i: usize| {
-                        if i != selected() {
-                            selected.set(i);
-                            // 换对话时清空写信框；回复建议面板和回复栏随 key 重建。
-                            write_editor_html("");
-                            content.set(String::new());
+                        if i != selected && !sending() {
+                            spawn(async move {
+                                let raw = composer::read_editor_html().await.unwrap_or_else(|| content.peek().clone());
+                                let html = html::clean_composer_html(&raw);
+                                if persist.call(LocalDraft { to: to(), cc: cc(), html }) {
+                                    on_select.call(i);
+                                }
+                            });
                         }
                     },
                 }
@@ -347,7 +453,6 @@ fn App() -> Element {
                     }
                 } else {
                     AiPanel {
-                        key: "{active_key}",
                         email: active_email.clone(),
                         settings: args.ai.clone(),
                         content,
@@ -356,22 +461,32 @@ fn App() -> Element {
             }
             section { class: "compose",
                 h2 { "回复 {active_email.from.display_name()}" }
+                if let Some(err) = save_error.read().as_ref() {
+                    div { class: "send-status error", "本地草稿保存失败：{err}" }
+                }
                 ReplyBar {
-                    key: "{active_key}",
                     email: active_email.clone(),
                     original_id: active_id.clone(),
                     me: args.me.clone(),
                     my_name: args.ai.my_name.clone(),
                     account: args.account.clone(),
-                    content,
-                    on_sent: move |_| {
+                    content, to, cc, busy: sending, syncing,
+                    on_sent: move |sent: LocalDraft| {
+                        if content() != sent.html || to() != sent.to || cc() != sent.cc {
+                            on_sync.call(());
+                            return;
+                        }
                         // 已发送：清空写信框，同步后回信出现在时间线里。
                         write_editor_html("");
                         content.set(String::new());
-                        sync();
+                        let defaults = active_email.reply_all_recipients(&args.me);
+                        to.set(format_list(&defaults.to));
+                        cc.set(format_list(&defaults.cc));
+                        persist.call(LocalDraft { to: to(), cc: cc(), html: String::new() });
+                        on_sync.call(());
                     },
                 }
-                Composer { content, initial: args.draft.clone() }
+                div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
             }
         }
     }

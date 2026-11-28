@@ -6,6 +6,7 @@ use crate::html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use mail_core::{Email, Mailbox};
+use mail_store::drafts::LocalDraft;
 use mail_sync::account::AccountConfig;
 use mail_sync::compose::ReplyDraft;
 use mail_sync::credentials::KeyringStore;
@@ -52,18 +53,21 @@ pub struct ReplyBarProps {
     pub account: Option<AccountConfig>,
     /// 写信框内容（清洗后的 HTML）。
     pub content: Signal<String>,
+    pub to: Signal<String>,
+    pub cc: Signal<String>,
+    pub busy: Signal<bool>,
+    pub syncing: bool,
     /// 确认已发送后调用（例如触发同步，让回信出现在时间线里）。
-    pub on_sent: EventHandler<()>,
+    pub on_sent: EventHandler<LocalDraft>,
 }
 
 #[component]
 pub fn ReplyBar(props: ReplyBarProps) -> Element {
-    let defaults = props.email.reply_all_recipients(&props.me);
-    let mut to = use_signal(|| format_list(&defaults.to));
-    let mut cc = use_signal(|| format_list(&defaults.cc));
+    let mut to = props.to;
+    let mut cc = props.cc;
     // (样式, 文字, 是否可重试)
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
-    let mut busy = use_signal(|| false);
+    let mut busy = props.busy;
     let email = use_signal(|| props.email.clone());
     let account = use_signal(|| props.account.clone());
     let mut content = props.content;
@@ -89,6 +93,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                 None => content.read().clone(),
             };
             content.set(html.clone());
+            let snapshot = LocalDraft {
+                to: to(),
+                cc: cc(),
+                html: html.clone(),
+            };
             let text = html_to_text(&html);
             let fail = |msg: String| (Some(("error", msg, false)), None);
             let checked = if text.trim().is_empty() {
@@ -152,7 +161,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             status.set(shown);
             busy.set(false);
             if sent {
-                on_sent.call(());
+                on_sent.call(snapshot);
             }
         });
     };
@@ -162,16 +171,16 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         div { class: "reply-bar",
             label { class: "field",
                 span { "收件人" }
-                input { value: "{to}", oninput: move |e| to.set(e.value()) }
+                input { disabled: busy(), value: "{to}", oninput: move |e| to.set(e.value()) }
             }
             label { class: "field",
                 span { "抄送" }
-                input { value: "{cc}", oninput: move |e| cc.set(e.value()) }
+                input { disabled: busy(), value: "{cc}", oninput: move |e| cc.set(e.value()) }
             }
             div { class: "send-row",
                 button {
                     class: "primary",
-                    disabled: busy() || !has_account,
+                    disabled: busy() || props.syncing || !has_account,
                     onclick: move |_| send(),
                     if busy() { "发送中…" } else { "发送" }
                 }

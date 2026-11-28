@@ -9,7 +9,8 @@ BIN="${BIN:-target/debug}"
 WORK="$(mktemp -d)"
 PORTS=(21143 21025 28901)
 cleanup() {
-  kill "${APP:-0}" "${MOCK:-0}" 2>/dev/null || true
+  if [[ -n ${APP:-} ]]; then kill "$APP" 2>/dev/null || true; fi
+  if [[ -n ${MOCK:-} ]]; then kill "$MOCK" 2>/dev/null || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -29,21 +30,54 @@ echo "{\"kind\":\"gmail\",\"address\":\"lin@example.com\",\"mock\":\"127.0.0.1:$
 
 before="$(curl -s --noproxy '*' "$IMAP" -u "$AUTH" -X 'UID SEARCH ALL' | tr -d '\r')"
 
-"$BIN/letterdesk-desktop" --mailbox "$WORK/mail" --account "$WORK/account.json" --my-name "Lin Chen" >"$WORK/app.log" 2>&1 &
-APP=$!
-WID="$(timeout 60 xdotool search --sync --name '^Letterdesk$' | head -1 || true)"
-if [ -z "$WID" ]; then
-  echo "失败：60 秒内没有出现 Letterdesk 窗口" >&2
-  tail -20 "$WORK/app.log" >&2 || true
-  exit 1
-fi
-sleep 5
+start_app() {
+  "$BIN/letterdesk-desktop" --mailbox "$WORK/mail" --account "$WORK/account.json" --my-name "Lin Chen" >"$WORK/app.log" 2>&1 &
+  APP=$!
+  WID="$(timeout 60 xdotool search --sync --name '^Letterdesk$' | head -1 || true)"
+  if [ -z "$WID" ]; then
+    echo "失败：60 秒内没有出现 Letterdesk 窗口" >&2
+    tail -20 "$WORK/app.log" >&2 || true
+    exit 1
+  fi
+  sleep 5
+}
+start_app
 
 # 写信框在右栏中部；“发送”在收件人、抄送下方。
 xdotool mousemove --window "$WID" 1075 500 click 1
 sleep 0.5
 xdotool type --delay 20 "Thursday at 3 pm works for me."
-sleep 0.5
+# 改写抄送，换对话并在另一封原信下留下不同的草稿。
+xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
+xdotool type --delay 20 "Casey Lane <casey@example.com>"
+xdotool mousemove --window "$WID" 180 150 click 1
+sleep 1
+xdotool mousemove --window "$WID" 1075 500 click 1
+xdotool type --delay 20 "Separate unfinished reply."
+
+check_drafts() {
+  python3 - "$WORK/mail/reply-drafts.sqlite3" "$1" <<'PYSQL'
+import pathlib, sqlite3, sys, time
+path, stage = pathlib.Path(sys.argv[1]), sys.argv[2]
+for _ in range(50):
+    if path.exists():
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            rows = db.execute("SELECT cc, html FROM drafts").fetchall()
+        first = any("casey@example.com" in cc and "Thursday at 3 pm" in html for cc, html in rows)
+        second = any("Separate unfinished reply." in html for _, html in rows)
+        if second and ((stage == "before" and first and len(rows) == 2) or
+                       (stage == "after" and len(rows) == 1 and not first)):
+            break
+    time.sleep(.1)
+else:
+    sys.exit("本地草稿未达到预期状态：" + stage)
+PYSQL
+}
+check_drafts before
+kill "$APP"
+wait "$APP" || true
+start_app
+# 重启后第一封原信的草稿应已恢复。直接点击发送即可验证正文和抄送。
 xdotool mousemove --window "$WID" 914 131 click 1
 
 for _ in $(seq 1 20); do
@@ -58,11 +92,12 @@ if [ "$after" = "$before" ] || [ -z "$last" ] || [ "$last" = "SEARCH" ]; then
   exit 1
 fi
 headers="$(curl -s --noproxy '*' "$IMAP;UID=$last" -u "$AUTH" | tr -d '\r')"
-for want in "In-Reply-To: <maya-html-1@example.com>" "To: \"Maya Patel\" <maya@example.com>" "Cc: \"Alex Carter\" <alex@example.com>" "Thursday at 3 pm works for me."; do
+for want in "In-Reply-To: <maya-html-1@example.com>" "To: \"Maya Patel\" <maya@example.com>" "Cc: \"Casey Lane\" <casey@example.com>" "Thursday at 3 pm works for me."; do
   if ! grep -qF "$want" <<<"$headers"; then
     echo "失败：回信中缺少：$want" >&2
     echo "$headers" | head -20 >&2
     exit 1
   fi
 done
-echo "通过：回信已发出，线程信息与收件人正确"
+check_drafts after
+echo "通过：两封草稿独立保存，重启后回信发出且只清除已发送的草稿"

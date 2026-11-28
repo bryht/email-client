@@ -1,4 +1,5 @@
 //! 一个同步目录对应一个 SQLite 邮箱。每个文件夹的邮件变更和检查点一起提交。
+pub mod drafts;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +10,8 @@ const DATABASE: &str = "letterdesk.sqlite3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("草稿已在另一个窗口更改，请保留当前文字并重新打开对话")]
+    DraftConflict,
     #[error("本地邮箱数据库：{0}")]
     Database(#[from] rusqlite::Error),
     #[error("同步状态：{0}")]

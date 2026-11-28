@@ -1,7 +1,7 @@
 //! 写信框：浏览器的 contenteditable 负责输入、光标和输入法；
 //! 格式命令、内容清洗、纯文本转换和草稿填入由 Rust 负责，不使用 JS 编辑器库。
 
-use crate::html::{clean_composer_html, html_to_text, text_to_html};
+use crate::html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -93,20 +93,17 @@ fn apply_format(format: Format, value: Option<&str>) {
 pub struct ComposerProps {
     /// Rust 一侧保存的内容：始终是清洗后的 HTML。与回复建议面板共用。
     pub content: Signal<String>,
-    /// 启动时放进编辑区的草稿（纯文本）。
-    pub initial: Option<String>,
 }
 
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
-    let initial = props.initial.clone();
+    // 每次打开一封原信时只恢复一次，后续输入由浏览器维护光标。
     use_effect(move || {
-        if let Some(text) = &initial {
-            let html = text_to_html(text);
+        let html = content.peek();
+        if !html.is_empty() {
             write_editor_html(&html);
-            content.set(html);
         }
     });
 
