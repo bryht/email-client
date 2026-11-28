@@ -72,8 +72,8 @@ for _ in range(50):
     if path.exists():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             rows = db.execute("SELECT cc, html FROM drafts").fetchall()
-        first = any("casey@example.com" == cc and "Thursday at 3 pm" in html for cc, html in rows)
-        second = any("Separate unfinished reply." in html for _, html in rows)
+        first = any("casey@example.com" == cc and html == "Thursday at 3 pm works for me." for cc, html in rows)
+        second = any(html == "Separate unfinished reply." for _, html in rows)
         if second and ((stage == "before" and first and len(rows) == 2) or
                        (stage == "after" and len(rows) == 1 and not first)):
             break

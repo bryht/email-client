@@ -81,7 +81,12 @@ impl Format {
 
 fn apply_format(format: Format, value: Option<&str>) {
     let js = format!(
-        "document.getElementById({id})?.focus(); document.execCommand({cmd}, false, {val});",
+        "const el = document.getElementById({id});
+         if (el) {{
+             el.focus();
+             document.execCommand({cmd}, false, {val});
+             el.dispatchEvent(new Event('input'));
+         }}",
         id = js_string(EDITOR_ID),
         cmd = js_string(format.command()),
         val = value.map(js_string).unwrap_or_else(|| "null".into())
@@ -99,27 +104,40 @@ pub struct ComposerProps {
 pub fn Composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
-    // 每次打开一封原信时只恢复一次，后续输入由浏览器维护光标。
+    // 输入时直接在 WebView 内截取 HTML，通过同一通道顺序送达，包含最后一次按键。
+    let mut subscription = use_signal(|| None::<document::Eval>);
     use_effect(move || {
+        let mut events = document::eval(&format!(
+            "const el = document.getElementById({id});
+             if (!el) return;
+             const snapshot = () => dioxus.send(el.innerHTML);
+             el.addEventListener('input', snapshot);
+             el.addEventListener('compositionend', snapshot);
+             try {{ await dioxus.recv(); }} finally {{
+                 el.removeEventListener('input', snapshot);
+                 el.removeEventListener('compositionend', snapshot);
+             }}",
+            id = js_string(EDITOR_ID)
+        ));
+        subscription.set(Some(events));
         let html = content.peek();
         if !html.is_empty() {
             write_editor_html(&html);
         }
-    });
-
-    // 每次输入都异步读回编辑区；用序号丢弃过时的结果，避免较早的读回覆盖较新的内容。
-    let mut seq = use_signal(|| 0u64);
-    let mut sync = move || {
-        let mine = *seq.peek() + 1;
-        seq.set(mine);
         spawn(async move {
-            if let Some(raw) = read_editor_html().await
-                && *seq.peek() == mine
-            {
-                content.set(clean_composer_html(&raw));
+            while let Ok(raw) = events.recv::<String>().await {
+                let clean = clean_composer_html(&raw);
+                if *content.peek() != clean {
+                    content.set(clean);
+                }
             }
         });
-    };
+    });
+    use_drop(move || {
+        if let Some(events) = *subscription.peek() {
+            let _ = events.send(());
+        }
+    });
 
     let format_button = move |label: &'static str, title: &'static str, format: Format| {
         rsx! {
@@ -130,7 +148,6 @@ pub fn Composer(props: ComposerProps) -> Element {
                 onmousedown: move |e| e.prevent_default(),
                 onclick: move |_| {
                     apply_format(format, None);
-                    sync();
                 },
                 "{label}"
             }
@@ -161,7 +178,6 @@ pub fn Composer(props: ComposerProps) -> Element {
                         let url = link_url.read().clone();
                         if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
                             apply_format(Format::Link, Some(&url));
-                            sync();
                         }
                     },
                     "链接"
@@ -172,7 +188,6 @@ pub fn Composer(props: ComposerProps) -> Element {
                 class: "editor",
                 contenteditable: "true",
                 spellcheck: "true",
-                oninput: move |_| sync(),
                 onpaste: move |_| {
                     // 粘贴的内容可能带样式、脚本或事件属性：等浏览器插入后读回，清洗，再写回。
                     spawn(async move {
