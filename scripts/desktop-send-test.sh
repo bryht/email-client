@@ -39,7 +39,16 @@ start_app() {
     tail -20 "$WORK/app.log" >&2 || true
     exit 1
   fi
-  sleep 5
+  # 原生窗口比 WebView 的首帧先出现。左侧 Mail 按钮画出后才开始输入。
+  for _ in $(seq 1 60); do
+    if import -window "$WID" -crop 75x50+0+0 +repage -format '%k' info: 2>/dev/null | awk 'END {exit !(NF && $1 > 12)}'; then
+      return
+    fi
+    sleep 1
+  done
+  echo "失败：窗口已出现，但邮件界面尚未绘制" >&2
+  tail -20 "$WORK/app.log" >&2
+  exit 1
 }
 start_app
 
@@ -49,7 +58,7 @@ sleep 0.5
 xdotool type --delay 20 "Thursday at 3 pm works for me."
 # 改写抄送，换对话并在另一封原信下留下不同的草稿。
 xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
-xdotool type --delay 20 "Casey Lane <casey@example.com>"
+xdotool type --delay 20 "casey@example.com"
 xdotool mousemove --window "$WID" 180 150 click 1
 sleep 1
 xdotool mousemove --window "$WID" 1075 500 click 1
@@ -63,14 +72,14 @@ for _ in range(50):
     if path.exists():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             rows = db.execute("SELECT cc, html FROM drafts").fetchall()
-        first = any("casey@example.com" in cc and "Thursday at 3 pm" in html for cc, html in rows)
+        first = any("casey@example.com" == cc and "Thursday at 3 pm" in html for cc, html in rows)
         second = any("Separate unfinished reply." in html for _, html in rows)
         if second and ((stage == "before" and first and len(rows) == 2) or
                        (stage == "after" and len(rows) == 1 and not first)):
             break
     time.sleep(.1)
 else:
-    sys.exit("本地草稿未达到预期状态：" + stage)
+    sys.exit(f"本地草稿未达到预期状态：{stage}，实际记录：{rows if path.exists() else []}")
 PYSQL
 }
 check_drafts before
@@ -92,7 +101,7 @@ if [ "$after" = "$before" ] || [ -z "$last" ] || [ "$last" = "SEARCH" ]; then
   exit 1
 fi
 headers="$(curl -s --noproxy '*' "$IMAP;UID=$last" -u "$AUTH" | tr -d '\r')"
-for want in "In-Reply-To: <maya-html-1@example.com>" "To: \"Maya Patel\" <maya@example.com>" "Cc: \"Casey Lane\" <casey@example.com>" "Thursday at 3 pm works for me."; do
+for want in "In-Reply-To: <maya-html-1@example.com>" "To: \"Maya Patel\" <maya@example.com>" "Cc: casey@example.com" "Thursday at 3 pm works for me."; do
   if ! grep -qF "$want" <<<"$headers"; then
     echo "失败：回信中缺少：$want" >&2
     echo "$headers" | head -20 >&2

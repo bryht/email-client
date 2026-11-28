@@ -1,7 +1,7 @@
 //! 回复栏：收件人、抄送（默认“回复所有人”）和“发送”。
 //! 发送在后台线程执行；结果按 PLAN 第 1 节“发送中断”显示。
 
-use crate::composer::read_editor_html;
+use crate::composer::{EDITOR_ID, js_string};
 use crate::html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
@@ -11,6 +11,28 @@ use mail_sync::account::AccountConfig;
 use mail_sync::compose::ReplyDraft;
 use mail_sync::credentials::KeyringStore;
 use mail_sync::send::SendStatus;
+
+/// 取同一时刻用户看到的收件人与正文，用于切换对话和发送前的最后一次保存。
+pub async fn read_draft() -> Option<LocalDraft> {
+    let values = document::eval(&format!(
+        "const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [to.value, cc.value, editor.innerHTML] : null;",
+        js_string(EDITOR_ID)
+    )).await.ok()?;
+    let [to, cc, raw]: [String; 3] = serde_json::from_value(values).ok()?;
+    Some(LocalDraft {
+        to,
+        cc,
+        html: clean_composer_html(&raw),
+    })
+}
+
+pub fn reset_recipients(to: &str, cc: &str) {
+    document::eval(&format!(
+        "document.getElementById('reply-to').value = {}; document.getElementById('reply-cc').value = {};",
+        js_string(to),
+        js_string(cc)
+    ));
+}
 
 /// `Maya Patel <maya@example.com>, alex@example.com` → 地址列表。
 pub fn parse_list(s: &str) -> Result<Vec<Mailbox>, String> {
@@ -65,6 +87,8 @@ pub struct ReplyBarProps {
 pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let mut to = props.to;
     let mut cc = props.cc;
+    let initial_to = use_hook(|| to.peek().clone());
+    let initial_cc = use_hook(|| cc.peek().clone());
     // (样式, 文字, 是否可重试)
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut busy = props.busy;
@@ -88,16 +112,15 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         busy.set(true);
         spawn(async move {
             // 发送时直接读取编辑区，保证发出的就是屏幕上看到的内容（最后几个字可能还没同步）。
-            let html = match read_editor_html().await {
-                Some(raw) => clean_composer_html(&raw),
-                None => content.read().clone(),
-            };
-            content.set(html.clone());
-            let snapshot = LocalDraft {
+            let snapshot = read_draft().await.unwrap_or_else(|| LocalDraft {
                 to: to(),
                 cc: cc(),
-                html: html.clone(),
-            };
+                html: content(),
+            });
+            let html = snapshot.html.clone();
+            content.set(html.clone());
+            to.set(snapshot.to.clone());
+            cc.set(snapshot.cc.clone());
             let text = html_to_text(&html);
             let fail = |msg: String| (Some(("error", msg, false)), None);
             let checked = if text.trim().is_empty() {
@@ -171,11 +194,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         div { class: "reply-bar",
             label { class: "field",
                 span { "收件人" }
-                input { disabled: busy(), value: "{to}", oninput: move |e| to.set(e.value()) }
+                input { id: "reply-to", disabled: busy(), initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
             }
             label { class: "field",
                 span { "抄送" }
-                input { disabled: busy(), value: "{cc}", oninput: move |e| cc.set(e.value()) }
+                input { id: "reply-cc", disabled: busy(), initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
             }
             div { class: "send-row",
                 button {

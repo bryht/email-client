@@ -421,9 +421,13 @@ fn MailboxView(
                     on_select: move |i: usize| {
                         if i != selected && !sending() {
                             spawn(async move {
-                                let raw = composer::read_editor_html().await.unwrap_or_else(|| content.peek().clone());
-                                let html = html::clean_composer_html(&raw);
-                                if persist.call(LocalDraft { to: to(), cc: cc(), html }) {
+                                let draft = reply::read_draft().await.unwrap_or_else(|| LocalDraft {
+                                    to: to(), cc: cc(), html: content(),
+                                });
+                                content.set(draft.html.clone());
+                                to.set(draft.to.clone());
+                                cc.set(draft.cc.clone());
+                                if persist.call(draft) {
                                     on_select.call(i);
                                 }
                             });
@@ -484,6 +488,7 @@ fn MailboxView(
                         let defaults = active_email.reply_all_recipients(&args.me);
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
+                        reply::reset_recipients(&to.peek(), &cc.peek());
                         persist.call(LocalDraft { to: to(), cc: cc(), html: String::new() });
                         on_sync.call(());
                     },
