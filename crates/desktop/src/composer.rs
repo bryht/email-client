@@ -85,7 +85,7 @@ fn apply_format(format: Format, value: Option<&str>) {
          if (el) {{
              el.focus();
              document.execCommand({cmd}, false, {val});
-             el.dispatchEvent(new Event('input'));
+             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
          }}",
         id = js_string(EDITOR_ID),
         cmd = js_string(format.command()),
@@ -104,38 +104,26 @@ pub struct ComposerProps {
 pub fn Composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
-    // 输入时直接在 WebView 内截取 HTML，通过同一通道顺序送达，包含最后一次按键。
-    let mut subscription = use_signal(|| None::<document::Eval>);
+    // Dioxus 只在表单控件的 input 事件中传递 value。通过相邻的隐藏控件
+    // 传回事件发生时的 HTML，避免异步读回漏掉最后的输入或丢失格式。
     use_effect(move || {
-        let mut events = document::eval(&format!(
+        document::eval(&format!(
             "const el = document.getElementById({id});
              if (!el) return;
-             const snapshot = () => dioxus.send(el.innerHTML);
+             const field = el.parentElement.querySelector('textarea[data-editor-snapshot]');
+             const snapshot = () => {{
+                 field.value = el.innerHTML;
+                 field.dispatchEvent(new Event('input', {{ bubbles: true }}));
+             }};
              el.addEventListener('input', snapshot);
              el.addEventListener('compositionend', snapshot);
-             try {{ await dioxus.recv(); }} finally {{
-                 el.removeEventListener('input', snapshot);
-                 el.removeEventListener('compositionend', snapshot);
-             }}",
+             el.addEventListener('blur', snapshot);
+             el.contentEditable = 'true';",
             id = js_string(EDITOR_ID)
         ));
-        subscription.set(Some(events));
         let html = content.peek();
         if !html.is_empty() {
             write_editor_html(&html);
-        }
-        spawn(async move {
-            while let Ok(raw) = events.recv::<String>().await {
-                let clean = clean_composer_html(&raw);
-                if *content.peek() != clean {
-                    content.set(clean);
-                }
-            }
-        });
-    });
-    use_drop(move || {
-        if let Some(events) = *subscription.peek() {
-            let _ = events.send(());
         }
     });
 
@@ -186,7 +174,6 @@ pub fn Composer(props: ComposerProps) -> Element {
             div {
                 id: EDITOR_ID,
                 class: "editor",
-                contenteditable: "true",
                 spellcheck: "true",
                 onpaste: move |_| {
                     // 粘贴的内容可能带样式、脚本或事件属性：等浏览器插入后读回，清洗，再写回。
@@ -201,6 +188,16 @@ pub fn Composer(props: ComposerProps) -> Element {
                             content.set(clean);
                         }
                     });
+                },
+            }
+            textarea {
+                hidden: true,
+                "data-editor-snapshot": "",
+                oninput: move |event| {
+                    let html = clean_composer_html(&event.value());
+                    if *content.peek() != html {
+                        content.set(html);
+                    }
                 },
             }
             details { class: "plain",

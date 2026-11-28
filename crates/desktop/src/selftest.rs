@@ -30,7 +30,10 @@ Content-Type: text/html; charset=utf-8\r\n\
 const PASTED: &str = "<p>Hello <span style=\"color:red\" onclick=\"parent.__pwned='onclick'\">world</span></p><script>parent.__pwned='paste'</script><p><a href=\"javascript:alert(1)\">bad</a> <a href=\"https://example.com/\">ok</a></p>";
 
 async fn eval_json(js: &str) -> Value {
-    document::eval(js).await.unwrap_or(Value::Null)
+    document::eval(js).await.unwrap_or_else(|err| {
+        eprintln!("自检读取 WebView 失败：{err}");
+        Value::Null
+    })
 }
 
 pub async fn run() {
