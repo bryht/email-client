@@ -301,7 +301,7 @@ fn App() -> Element {
     let (active, saved, load_error) = open_reply();
     let key = mail.read().1[active].clone();
     let mut initial = use_signal(|| args.draft.clone());
-    rsx! {
+    let view = rsx! {
         MailboxView {
             key: "{key}", active, saved, load_error,
             cli_draft: initial(),
@@ -310,7 +310,9 @@ fn App() -> Element {
             syncing: syncing(), sync_status: sync_status(), on_sync: move |_| { initial.set(None); sync(); },
             remote_images,
         }
-    }
+    };
+    // Dioxus 在动态子节点中比较 key，原信变化时需重建编辑器及其异步任务。
+    rsx! { {view} }
 }
 
 #[component]
