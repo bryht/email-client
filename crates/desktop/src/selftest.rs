@@ -1,9 +1,8 @@
 //! 自检：加载恶意来信和恶意粘贴内容，自动检查隔离与清洗是否生效。
 //! 运行 `letterdesk-desktop --selftest`，结果以 JSON 输出到标准输出，全部通过时退出码为 0。
 
-use crate::composer::{EDITOR_ID, js_string, read_editor_html, set_editor_html};
+use crate::composer::{EDITOR_ID, js_string, read_dom, read_editor_html, set_editor_html};
 use crate::html::{clean_composer_html, html_to_text, text_to_html};
-use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 /// 在页面最早阶段注册消息监听：被隔离的来信里如果有脚本运行，
@@ -30,7 +29,7 @@ Content-Type: text/html; charset=utf-8\r\n\
 const PASTED: &str = "<p>Hello <span style=\"color:red\" onclick=\"parent.__pwned='onclick'\">world</span></p><script>parent.__pwned='paste'</script><p><a href=\"javascript:alert(1)\">bad</a> <a href=\"https://example.com/\">ok</a></p>";
 
 async fn eval_json(js: &str) -> Value {
-    document::eval(js).await.unwrap_or_else(|err| {
+    read_dom(js).await.unwrap_or_else(|err| {
         eprintln!("自检读取 WebView 失败：{err}");
         Value::Null
     })

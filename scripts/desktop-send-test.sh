@@ -52,36 +52,47 @@ start_app() {
 }
 start_app
 
-# 写信框在右栏中部；“发送”在收件人、抄送下方。
-xdotool mousemove --window "$WID" 1075 500 click 1
-sleep 0.5
-xdotool type --delay 20 "Thursday at 3 pm works for me."
-# 改写抄送，换对话并在另一封原信下留下不同的草稿。
-xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
-xdotool type --delay 20 "casey@example.com"
-xdotool mousemove --window "$WID" 180 150 click 1
-sleep 1
-xdotool mousemove --window "$WID" 1075 500 click 1
-xdotool type --delay 20 "Separate unfinished reply."
-
 check_drafts() {
   python3 - "$WORK/mail/reply-drafts.sqlite3" "$1" <<'PYSQL'
 import pathlib, sqlite3, sys, time
 path, stage = pathlib.Path(sys.argv[1]), sys.argv[2]
+rows = []
 for _ in range(50):
     if path.exists():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-            rows = db.execute("SELECT cc, html FROM drafts").fetchall()
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts'").fetchone():
+                rows = db.execute("SELECT cc, html FROM drafts").fetchall()
         first = any("casey@example.com" == cc and html == "Thursday at 3 pm works for me." for cc, html in rows)
         second = any(html == "Separate unfinished reply." for _, html in rows)
+        if stage == "body" and any(html == "Thursday at 3 pm works for me" for _, html in rows):
+            break
+        if stage == "cc" and any(cc == "casey@example.co" and html == "Thursday at 3 pm works for me." for cc, html in rows):
+            break
         if second and ((stage == "before" and first and len(rows) == 2) or
                        (stage == "after" and len(rows) == 1 and not first)):
             break
     time.sleep(.1)
 else:
-    sys.exit(f"本地草稿未达到预期状态：{stage}，实际记录：{rows if path.exists() else []}")
+    sys.exit(f"本地草稿未达到预期状态：{stage}，实际记录：{rows}")
 PYSQL
 }
+
+# 写信框在右栏中部；“发送”在收件人、抄送下方。
+xdotool mousemove --window "$WID" 1075 500 click 1
+sleep 0.5
+xdotool type --delay 20 "Thursday at 3 pm works for me"
+check_drafts body
+xdotool key period
+# 改写抄送，换对话并在另一封原信下留下不同的草稿。
+xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
+xdotool type --delay 20 "casey@example.co"
+check_drafts cc
+xdotool key m
+xdotool mousemove --window "$WID" 180 150 click 1
+sleep 1
+xdotool mousemove --window "$WID" 1075 500 click 1
+xdotool type --delay 20 "Separate unfinished reply."
+
 check_drafts before
 kill "$APP"
 wait "$APP" || true

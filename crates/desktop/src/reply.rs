@@ -1,7 +1,7 @@
 //! 回复栏：收件人、抄送（默认“回复所有人”）和“发送”。
 //! 发送在后台线程执行；结果按 PLAN 第 1 节“发送中断”显示。
 
-use crate::composer::{EDITOR_ID, js_string};
+use crate::composer::{EDITOR_ID, js_string, read_dom};
 use crate::html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
@@ -14,7 +14,7 @@ use mail_sync::send::SendStatus;
 
 /// 取同一时刻用户看到的收件人与正文，用于切换对话和发送前的最后一次保存。
 pub async fn read_draft() -> Option<LocalDraft> {
-    let values = document::eval(&format!(
+    let values = read_dom(&format!(
         "const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [to.value, cc.value, editor.innerHTML] : null;",
         js_string(EDITOR_ID)
     )).await.ok()?;

@@ -3,7 +3,7 @@
 //!
 //! 模型调用是阻塞的，放在后台线程执行，结果经通道回到界面。
 
-use crate::composer::{EDITOR_ID, js_string, write_editor_html};
+use crate::composer::{EDITOR_ID, js_string, read_dom, write_editor_html};
 use crate::html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
 use crate::settings::Settings;
 use ai::cli::{CliBackend, CliConfig, CliKind, Login};
@@ -314,7 +314,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                  return el.innerHTML;",
                 id = js_string(EDITOR_ID)
             );
-            if let Ok(serde_json::Value::String(raw)) = document::eval(&js).await {
+            if let Ok(serde_json::Value::String(raw)) = read_dom(&js).await {
                 content.set(clean_composer_html(&raw));
             }
             let before = content.read().clone();

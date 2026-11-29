@@ -11,13 +11,38 @@ pub fn js_string(s: &str) -> String {
     serde_json::to_string(s).expect("string serializes")
 }
 
+/// 在 Rust 收到值之后才让 WebView 释放查询。单纯 await JS 的返回值时，
+/// WebKit 可能先回收查询，使已完成的 DOM 读取在 Rust 侧得到 EvalError::Finished。
+pub async fn read_dom(script: &str) -> Result<serde_json::Value, document::EvalError> {
+    use futures_util::future::{Either, select};
+    struct Acknowledge(document::Eval);
+    impl Drop for Acknowledge {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let mut query = document::eval(&format!(
+        "const value = await (async () => {{ {script} }})();
+         dioxus.send(value ?? null);
+         await dioxus.recv();"
+    ));
+    let _acknowledge = Acknowledge(query);
+    let finished = query.join();
+    let value = query.recv();
+    futures_util::pin_mut!(finished, value);
+    // 脚本抛出异常时 join 会先返回错误；正常执行则先收到快照。
+    match select(value, finished).await {
+        Either::Left((result, _)) | Either::Right((result, _)) => result,
+    }
+}
+
 /// 读取编辑区当前 HTML（未清洗）。
 pub async fn read_editor_html() -> Option<String> {
     let js = format!(
         "const el = document.getElementById({id}); return el ? el.innerHTML : '';",
         id = js_string(EDITOR_ID)
     );
-    document::eval(&js)
+    read_dom(&js)
         .await
         .ok()
         .and_then(|v| v.as_str().map(String::from))
@@ -47,7 +72,7 @@ pub fn write_editor_html(html: &str) {
 /// 与 [`write_editor_html`] 相同，但等待写入完成，并返回写入后编辑区的 HTML；
 /// 找不到编辑区时返回 `None`。
 pub async fn set_editor_html(html: &str) -> Option<String> {
-    document::eval(&write_js(html))
+    read_dom(&write_js(html))
         .await
         .ok()
         .and_then(|v| v.as_str().map(String::from))
