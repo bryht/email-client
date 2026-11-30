@@ -132,6 +132,8 @@ pub struct TimelineProps {
     pub emails: Vec<Email>,
     /// 当前要回复的那封邮件，默认展开显示原文。
     pub active: usize,
+    /// 从搜索结果打开的原信：展开原文并滚动到这里。
+    pub focus: Option<usize>,
     pub origins: Vec<String>,
     pub on_message: EventHandler<usize>,
     pub disabled: bool,
@@ -160,6 +162,14 @@ pub fn Timeline(props: TimelineProps) -> Element {
             .join("、")
     };
     let thread_of = |i: usize| conv.threads.iter().position(|t| t.messages.contains(&i));
+    let focus = props.focus;
+    use_effect(use_reactive!(|focus| {
+        if focus.is_some() {
+            document::eval(
+                "requestAnimationFrame(() => document.getElementById('ld-found')?.scrollIntoView({block: 'start'}));",
+            );
+        }
+    }));
 
     rsx! {
         header { class: "mail-header",
@@ -184,7 +194,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let new_topic = n == 0 || thread_of(conv.messages[n - 1]) != thread;
                     let subject = thread.map(|t| conv.threads[t].subject.clone()).unwrap_or_default();
                     let is_active = i == props.active;
-                    let show_html = is_active || expanded.read().contains(&i);
+                    let is_found = props.focus == Some(i);
+                    let show_html = is_active || is_found || expanded.read().contains(&i);
                     let preview: String = e.new_content().chars().take(600).collect();
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
                     rsx! {
@@ -192,7 +203,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             if new_topic {
                                 div { class: "topic", "话题：{subject}" }
                             }
-                            div { class: if is_active { "msg active" } else { "msg" },
+                            div { class: if is_found { "msg found" } else if is_active { "msg active" } else { "msg" },
+                                id: if is_found { "ld-found" } else { "" },
+                                role: if is_found { "article" } else { "" },
+                                aria_label: if is_found { format!("搜索结果：{}", e.subject) } else { String::new() },
+                                if is_found { div { class: "found-label", "搜索结果" } }
                                 div { class: "msg-head",
                                     div {
                                         div { class: "meta", b { "From: " } "{e.from}" }

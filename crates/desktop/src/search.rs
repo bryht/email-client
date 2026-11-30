@@ -1,0 +1,250 @@
+//! 本地全文搜索：在左栏输入，结果按时间排列，点一条结果即在对话时间线中打开该原信。
+use crate::collection::{MessageKey, Messages, Source};
+use dioxus::prelude::*;
+use mail_core::Email;
+use mail_store::search::{Document, MemoryIndex, Segment};
+use std::path::PathBuf;
+
+/// 每个邮箱最多取的结果数，也是合并后显示的总数上限。
+pub const LIMIT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub key: MessageKey,
+    pub timestamp: Option<i64>,
+    pub snippet: Vec<Segment>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub query: String,
+    pub found: Vec<Found>,
+    /// 读取失败的邮箱，其余邮箱的结果照常显示。
+    pub errors: Vec<String>,
+}
+
+/// 后台线程需要的输入：有数据库的邮箱只传路径；没有索引的邮箱带上已加载的邮件。
+pub struct Request {
+    query: String,
+    sources: Vec<(String, Option<PathBuf>)>,
+    loaded: Vec<(MessageKey, Document)>,
+}
+
+impl Request {
+    pub fn new(query: &str, sources: &[Source], mail: &Messages) -> Self {
+        let mut request = Self {
+            query: query.trim().to_owned(),
+            sources: Vec::new(),
+            loaded: Vec::new(),
+        };
+        for (i, source) in sources.iter().enumerate() {
+            let label = source
+                .account
+                .as_ref()
+                .map_or_else(|| "当前邮箱".to_owned(), |a| a.address().to_owned());
+            let indexed = source
+                .directory
+                .as_deref()
+                .is_some_and(|dir| mail_store::has_search_index(dir).unwrap_or(true));
+            request
+                .sources
+                .push((label, indexed.then(|| source.directory.clone()).flatten()));
+            if !indexed {
+                request.loaded.extend(
+                    mail.keys
+                        .iter()
+                        .zip(&mail.emails)
+                        .filter(|(key, _)| key.source == i)
+                        .map(|(key, email)| (key.clone(), Document::from(email))),
+                );
+            }
+        }
+        request
+    }
+
+    /// 在后台线程运行：各邮箱分别查询，再按时间从新到旧合并。
+    pub fn run(self) -> Outcome {
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        for (source, (label, dir)) in self.sources.iter().enumerate() {
+            let Some(dir) = dir else { continue };
+            match mail_store::search(dir, &self.query, LIMIT) {
+                Ok(hits) => found.extend(hits.into_iter().flatten().map(|hit| {
+                    Found {
+                        key: MessageKey {
+                            source,
+                            // 与 load_mailbox 相同：逻辑键去掉最后的扩展名。
+                            id: hit
+                                .key
+                                .rsplit_once('.')
+                                .map_or(hit.key.as_str(), |(id, _)| id)
+                                .to_owned(),
+                        },
+                        timestamp: hit.timestamp,
+                        snippet: hit.snippet,
+                    }
+                })),
+                Err(e) => errors.push(format!("{label}：{e}")),
+            }
+        }
+        if !self.loaded.is_empty() {
+            let memory = MemoryIndex::new().and_then(|index| {
+                for (n, (_, doc)) in self.loaded.iter().enumerate() {
+                    index.add(&n.to_string(), doc)?;
+                }
+                index.search(&self.query, LIMIT)
+            });
+            match memory {
+                Ok(hits) => found.extend(hits.into_iter().filter_map(|hit| {
+                    let (key, _) = self.loaded.get(hit.key.parse::<usize>().ok()?)?;
+                    Some(Found {
+                        key: key.clone(),
+                        timestamp: hit.timestamp,
+                        snippet: hit.snippet,
+                    })
+                })),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.timestamp.unwrap_or(i64::MIN)));
+        found.truncate(LIMIT);
+        Outcome {
+            query: self.query,
+            found,
+            errors,
+        }
+    }
+}
+
+fn day(email: &Email) -> String {
+    email
+        .date
+        .as_deref()
+        .map(|d| d.chars().take(10).collect())
+        .unwrap_or_default()
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct ResultsProps {
+    /// None 表示正在搜索。
+    pub outcome: Option<Outcome>,
+    pub emails: Vec<Email>,
+    pub keys: Vec<MessageKey>,
+    pub origins: Vec<String>,
+    /// 当前在时间线中打开的结果。
+    pub focus: Option<MessageKey>,
+    pub on_open: EventHandler<usize>,
+}
+
+#[component]
+pub fn Results(props: ResultsProps) -> Element {
+    let Some(outcome) = props.outcome else {
+        return rsx! { section { class:"conv-list", div { class:"conv-list-title", "正在搜索…" } } };
+    };
+    // 结果指向的邮件可能已在同步中删除，或是没有显示在时间线的草稿。
+    let rows: Vec<(usize, Found)> = outcome
+        .found
+        .into_iter()
+        .filter_map(|f| Some((props.keys.iter().position(|k| *k == f.key)?, f)))
+        .collect();
+    let title = format!("搜索结果 · {} 封", rows.len());
+    rsx! {
+        section { class: "conv-list", id:"ld-search-results", aria_label:"{title}",
+            div { class: "conv-list-title", "{title}" }
+            for error in outcome.errors.iter() { p { class:"send-status error", "搜索失败：{error}" } }
+            if rows.is_empty() {
+                p { class:"search-empty", "本机已同步的邮件中没有包含“{outcome.query}”的邮件。" }
+            }
+            for (index, found) in rows {
+                {
+                    let email = &props.emails[index];
+                    let on_open = props.on_open;
+                    let selected = props.focus.as_ref() == Some(&found.key);
+                    rsx! {
+                        div {
+                            key: "{found.key.source}:{found.key.id}",
+                            class: if selected { "search-row selected" } else { "search-row" },
+                            role: "button", tabindex: "0",
+                            aria_label: "打开 {email.from.display_name()} 的邮件：{email.subject}",
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_open.call(index); }
+                            },
+                            onclick: move |_| on_open.call(index),
+                            div { class:"search-head",
+                                span { class:"conv-names", "{email.from.display_name()}" }
+                                span { class:"conv-date", "{day(email)}" }
+                            }
+                            div { class:"search-subject", "{email.subject}" }
+                            div { class:"search-snippet",
+                                for (n, segment) in found.snippet.iter().enumerate() {
+                                    if segment.hit { mark { key:"{n}", "{segment.text}" } } else { span { key:"{n}", "{segment.text}" } }
+                                }
+                            }
+                            if let Some(origin) = props.origins.get(index) { div { class:"ai-note", "来源邮箱 {origin}" } }
+                        }
+                    }
+                }
+            }
+            p { class:"ai-note search-scope", "只搜索本机已同步的邮件。" }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::Batch;
+    use mail_store::Store;
+
+    fn email(subject: &str, body: &str, date: &str) -> Vec<u8> {
+        format!("From: Maya <maya@example.com>\r\nTo: lin@example.com\r\nSubject: {subject}\r\nDate: {date}\r\n\r\n{body}").into_bytes()
+    }
+
+    #[test]
+    fn merges_indexed_and_loaded_mailboxes_newest_first() {
+        let synced = tempfile::tempdir().unwrap();
+        let mut store = Store::open(synced.path()).unwrap();
+        let update = store.begin_folder().unwrap();
+        let older = email(
+            "Pilot",
+            "first pilot note",
+            "Mon, 2 Mar 2026 09:00:00 +0000",
+        );
+        update.insert("graph.id.eml", &older).unwrap();
+        update.commit().unwrap();
+        let plain = tempfile::tempdir().unwrap();
+        let sources = vec![
+            Source {
+                account: None,
+                directory: Some(synced.path().to_owned()),
+            },
+            Source {
+                account: None,
+                directory: Some(plain.path().to_owned()),
+            },
+        ];
+        let newer = email("Re: Pilot", "second", "Tue, 3 Mar 2026 09:00:00 +0000");
+        let batches: Vec<Batch> = vec![
+            vec![(Email::parse(&older).unwrap(), "graph.id".into())],
+            vec![(Email::parse(&newer).unwrap(), "sample".into())],
+        ];
+        let mail = Messages::collect(&batches);
+        let outcome = Request::new(" PILOT ", &sources, &mail).run();
+        assert!(outcome.errors.is_empty());
+        assert_eq!(outcome.query, "PILOT");
+        let keys: Vec<_> = outcome.found.iter().map(|f| f.key.clone()).collect();
+        assert_eq!(keys, vec![mail.keys[1].clone(), mail.keys[0].clone()]);
+        assert!(
+            outcome.found[1]
+                .snippet
+                .iter()
+                .any(|s| s.hit && s.text == "pilot")
+        );
+        assert!(
+            Request::new("second note", &sources, &mail)
+                .run()
+                .found
+                .is_empty()
+        );
+    }
+}

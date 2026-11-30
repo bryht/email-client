@@ -19,6 +19,7 @@ mod html;
 mod inbox;
 mod mailbox;
 mod reply;
+mod search;
 mod selftest;
 mod settings;
 
@@ -314,6 +315,11 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
         use_memo(move || conversation::group(&mail.read().emails, &collection.read().me));
     let mut pinned = use_signal(|| None::<MessageKey>);
     let mut selected = use_signal(|| 0usize);
+    // 搜索词、结果和从结果打开的原信放在这一层，切换原信重建界面时保留。
+    let search_query = use_signal(String::new);
+    let mut search_outcome = use_signal(|| None::<search::Outcome>);
+    let mut focus = use_signal(|| None::<MessageKey>);
+    let mut search_task = use_signal(|| None::<dioxus::core::Task>);
     let remote_images = use_signal(|| true);
 
     let mut syncing = use_signal(|| false);
@@ -509,6 +515,31 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
         }
     });
 
+    // 输入停顿后在后台搜索；同步带来新邮件时按同一搜索词刷新结果。
+    use_effect(move || {
+        let query = search_query();
+        let _ = revision();
+        if let Some(task) = search_task.write().take() {
+            task.cancel();
+        }
+        if query.trim().is_empty() {
+            search_outcome.set(None);
+            return;
+        }
+        let task = spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let request = search::Request::new(&query, &collection.peek().sources, &mail.peek());
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(request.run());
+            });
+            if let Ok(outcome) = rx.await {
+                search_outcome.set(Some(outcome));
+            }
+        });
+        search_task.set(Some(task));
+    });
+
     // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
     let open_reply = use_memo(move || {
         let _ = revision();
@@ -554,8 +585,18 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
             unread:flags, read_error, on_read:move |index|mark_read.call(index),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
-            conversations: conversations(), emails: mail.read().emails.clone(), active_id: key.id.clone(),
-            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); selected.set(i); },
+            conversations: conversations(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
+            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); selected.set(i); },
+            search_query, search_outcome: search_outcome(), focus: focus(),
+            on_found: move |index: usize| {
+                let key = mail.peek().keys[index].clone();
+                if let Some(i) = mail.peek().conversation_for(&key, &conversations.peek()) {
+                    initial.set(None);
+                    pinned.set(None);
+                    selected.set(i);
+                    focus.set(Some(key));
+                }
+            },
             on_message:move |i:usize| {initial.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
             syncing: syncing(), sync_status: sync_status(), on_sync: move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); },
             background_tick:tick(),dialog,managed,
@@ -566,6 +607,14 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
     rsx! { {view} }
 }
 
+/// 切换前先保存写信框，然后打开的目标。
+#[derive(Clone, Copy)]
+enum Navigate {
+    Conversation,
+    Message,
+    Found,
+}
+
 #[component]
 fn MailboxView(
     active: usize,
@@ -574,6 +623,7 @@ fn MailboxView(
     cli_draft: Option<String>,
     conversations: Vec<conversation::Conversation>,
     emails: Vec<Email>,
+    keys: Vec<MessageKey>,
     active_id: String,
     source: Source,
     me: Vec<String>,
@@ -591,9 +641,17 @@ fn MailboxView(
     managed: bool,
     mut dialog: Signal<bool>,
     remote_images: Signal<bool>,
+    mut search_query: Signal<String>,
+    search_outcome: Option<search::Outcome>,
+    focus: Option<MessageKey>,
+    on_found: EventHandler<usize>,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
+    let mut search_input = use_signal(|| 0u64);
+    let focus_index = focus
+        .as_ref()
+        .and_then(|key| keys.iter().position(|k| k == key));
     let me = use_signal(|| me);
     let conv = conversations[selected.min(conversations.len() - 1)].clone();
     let active_email = emails[active].clone();
@@ -670,7 +728,7 @@ fn MailboxView(
         persist.call(draft)
     });
     // 先保存 DOM 中尚未送达 Rust 的文字，成功后才切换原信或对话。
-    let navigate = use_callback(move |(i, message): (usize, bool)| {
+    let navigate = use_callback(move |(i, target): (usize, Navigate)| {
         if sending() || syncing || ai_busy() {
             return;
         }
@@ -678,10 +736,10 @@ fn MailboxView(
             if let Some(draft) = reply::read_draft().await
                 && flush.call(draft)
             {
-                if message {
-                    on_message.call(i);
-                } else {
-                    on_select.call(i);
+                match target {
+                    Navigate::Conversation => on_select.call(i),
+                    Navigate::Message => on_message.call(i),
+                    Navigate::Found => on_found.call(i),
                 }
             }
         });
@@ -750,13 +808,33 @@ fn MailboxView(
                     }
                 }
                 if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
-                ConversationList {
-                    unread:unread.clone(),
-                    conversations: conversations.clone(),
-                    emails: emails.clone(),
-                    me: me.peek().clone(),
-                    selected,
-                    on_select: move |i: usize| { if i != selected { navigate.call((i, false)); } },
+                div { class: "search-bar",
+                    input {
+                        key: "{search_input}", id: "ld-search", r#type: "search",
+                        placeholder: "搜索邮件", aria_label: "搜索本机邮件",
+                        initial_value: "{search_query.peek()}",
+                        oninput: move |e| search_query.set(e.value()),
+                        onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
+                    }
+                    if !search_query().is_empty() {
+                        button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, "清除" }
+                    }
+                }
+                if search_query().trim().is_empty() {
+                    ConversationList {
+                        unread:unread.clone(),
+                        conversations: conversations.clone(),
+                        emails: emails.clone(),
+                        me: me.peek().clone(),
+                        selected,
+                        on_select: move |i: usize| { if i != selected { navigate.call((i, Navigate::Conversation)); } },
+                    }
+                } else {
+                    search::Results {
+                        outcome: search_outcome, emails: emails.clone(), keys: keys.clone(),
+                        origins: origins.clone(), focus: focus.clone(),
+                        on_open: move |i| navigate.call((i, Navigate::Found)),
+                    }
                 }
             }
             section { class: "reader", inert: syncing.then_some(""),
@@ -764,7 +842,7 @@ fn MailboxView(
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
-                    active, origins:origins.clone(), on_message:move |i|navigate.call((i,true)), disabled:sending() || syncing || ai_busy(),
+                    active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)), disabled:sending() || syncing || ai_busy(),
                     remote_images,
                 }
                 if args.selftest {

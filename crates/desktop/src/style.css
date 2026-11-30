@@ -111,3 +111,17 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .sync-details { display: grid; gap: 2px; min-width: 0; }
 .account-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-provider { display: block; color: var(--muted); }
+.search-bar { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.search-bar input { flex: 1; min-width: 0; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; }
+.search-bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.search-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.search-row:hover { background: #f3f2ee; }
+.search-row.selected { background: var(--accent-soft); }
+.search-head { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.search-subject { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-snippet { color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.search-snippet mark { background: #f6e6a8; color: var(--text); border-radius: 2px; }
+.search-empty, .search-scope { padding: 10px 12px; margin: 0; }
+.search-empty { color: var(--muted); }
+.msg.found { border-color: #c9a227; box-shadow: 0 0 0 2px #f6e6a8; }
+.found-label { align-self: flex-start; font-size: 11px; font-weight: 600; color: #7a5d00; background: #f6e6a8; border-radius: 4px; padding: 0 6px; }
