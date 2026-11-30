@@ -13,6 +13,13 @@ pub const SERVICE: &str = "Letterdesk";
 
 /// 保存机密字符串的地方。
 pub trait SecretStore {
+    fn gmail_password(&self, address: &str) -> Result<Option<String>, SyncError> {
+        match std::env::var("LETTERDESK_GMAIL_APP_PASSWORD") {
+            Ok(p) if !p.trim().is_empty() => Ok(Some(p)),
+            _ => self.get(&gmail_key(address)),
+        }
+    }
+
     fn get(&self, key: &str) -> Result<Option<String>, SyncError>;
     fn set(&self, key: &str, value: &str) -> Result<(), SyncError>;
     /// 删除；不存在时不报错。
@@ -48,6 +55,34 @@ impl SecretStore for KeyringStore {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(credential_err(e)),
+        }
+    }
+}
+
+/// 已在桌面验证的账号始终使用该地址的凭据，命令行的全局覆盖值只用于显式启动的连接。
+struct SavedKeyring;
+
+impl SecretStore for SavedKeyring {
+    fn gmail_password(&self, address: &str) -> Result<Option<String>, SyncError> {
+        load_gmail_password(&KeyringStore, address)
+    }
+    fn get(&self, key: &str) -> Result<Option<String>, SyncError> {
+        KeyringStore.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), SyncError> {
+        KeyringStore.set(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SyncError> {
+        KeyringStore.delete(key)
+    }
+}
+
+impl KeyringStore {
+    pub fn for_desktop_account(registered: bool) -> &'static dyn SecretStore {
+        if registered {
+            &SavedKeyring
+        } else {
+            &KeyringStore
         }
     }
 }

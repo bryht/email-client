@@ -11,7 +11,7 @@
 use crate::SyncError;
 use crate::compose::ReplyDraft;
 use crate::credentials::{
-    SecretStore, load_gmail_password, load_outlook_tokens, save_outlook_tokens,
+    SecretStore, load_outlook_tokens, save_gmail_password, save_outlook_tokens,
 };
 use crate::gmail::{GmailConfig, reply_gmail, sync_gmail_to_dir};
 use crate::maildir::{SyncStats, sync_outlook_to_dir};
@@ -72,21 +72,23 @@ impl AccountConfig {
     }
 
     fn gmail_config(&self, store: &dyn SecretStore) -> Result<Option<GmailConfig>, SyncError> {
-        let AccountConfig::Gmail {
+        if !matches!(self, Self::Gmail { .. }) {
+            return Ok(None);
+        }
+        let password = store.gmail_password(self.address())?.ok_or_else(|| {
+            SyncError::Auth("没有保存应用专用密码，请在账号设置中连接 Gmail".into())
+        })?;
+        self.gmail_with_password(&password).map(Some)
+    }
+
+    fn gmail_with_password(&self, password: &str) -> Result<GmailConfig, SyncError> {
+        let Self::Gmail {
             address,
             mock,
             days,
         } = self
         else {
-            return Ok(None);
-        };
-        let password = match std::env::var("LETTERDESK_GMAIL_APP_PASSWORD") {
-            Ok(p) if !p.trim().is_empty() => p,
-            _ => load_gmail_password(store, address)?.ok_or_else(|| {
-                SyncError::Auth(format!(
-                    "没有保存 {address} 的应用专用密码，请先运行 letterdesk sync gmail --user {address} 输入一次"
-                ))
-            })?,
+            return Err(SyncError::Protocol("请选择 Gmail 账号".into()));
         };
         let mut config = match mock {
             Some(spec) => {
@@ -100,29 +102,47 @@ impl AccountConfig {
                     p.parse::<u16>()
                         .map_err(|_| SyncError::Protocol(format!("端口无效：{p}")))
                 };
-                GmailConfig::plain(host, port(imap)?, port(smtp)?, address, &password)
+                GmailConfig::plain(host, port(imap)?, port(smtp)?, address, password)
             }
-            None => GmailConfig::gmail(address, &password),
+            None => GmailConfig::gmail(address, password),
         };
         config.since_days = match days {
             Some(0) => None,
             Some(d) => Some(*d),
             None => config.since_days,
         };
-        Ok(Some(config))
+        Ok(config)
     }
 
     /// 取得已登录的 Outlook 客户端：优先用保存的令牌；没有或失效时打开系统浏览器登录。
-    fn outlook_client(&self, store: &dyn SecretStore) -> Result<OutlookClient, SyncError> {
+    fn outlook_client(
+        &self,
+        store: &dyn SecretStore,
+        login: LoginMode,
+    ) -> Result<OutlookClient, SyncError> {
         let config = self.outlook_config().expect("outlook account");
-        if let Some(tokens) = load_outlook_tokens(store, self.address()).unwrap_or(None) {
+        let saved = match load_outlook_tokens(store, self.address()) {
+            Err(e) if login == LoginMode::SavedOnly => return Err(e),
+            other => other.unwrap_or(None),
+        };
+        if let Some(tokens) = saved {
             let mut client = OutlookClient::new(config.clone(), tokens);
-            if let Ok((_, address)) = client.me() {
-                return self.verify_login(client, &address);
+            match client.me() {
+                Ok((_, address)) => return self.verify_login(client, &address),
+                Err(e) if login == LoginMode::SavedOnly => return Err(e),
+                Err(_) => (),
             }
         }
+        if login == LoginMode::SavedOnly {
+            return Err(SyncError::Auth("请在账号设置中登录 Outlook".into()));
+        }
+        self.login_outlook(config)
+    }
+
+    fn login_outlook(&self, config: OutlookConfig) -> Result<OutlookClient, SyncError> {
         let login = begin_login(&config)?;
-        let _ = webbrowser::open(&login.authorize_url);
+        webbrowser::open(&login.authorize_url)
+            .map_err(|e| SyncError::Auth(format!("无法打开微软登录页：{e}")))?;
         let tokens = login.finish(&config, Duration::from_secs(300))?;
         let mut client = OutlookClient::new(config, tokens);
         let (_, address) = client.me()?;
@@ -143,32 +163,58 @@ impl AccountConfig {
         }
     }
 
-    /// 同步到 `dir`。Outlook 同步后保存轮换后的令牌（保存失败不影响同步结果）。
-    pub fn sync(&self, store: &dyn SecretStore, dir: &Path) -> Result<SyncStats, SyncError> {
+    /// 验证用户刚输入的凭据并同步缓存，成功后才替换系统中保存的凭据。
+    pub fn connect(
+        &self,
+        store: &dyn SecretStore,
+        dir: &Path,
+        password: &str,
+    ) -> Result<(), SyncError> {
         match self {
-            AccountConfig::Outlook { .. } => {
-                let mut client = self.outlook_client(store)?;
-                let stats = sync_outlook_to_dir(&mut client, dir)?;
-                let _ = save_outlook_tokens(store, self.address(), client.tokens());
-                Ok(stats)
+            Self::Gmail { .. } => {
+                let config = self.gmail_with_password(password)?;
+                sync_gmail_to_dir(&config, dir)?;
+                save_gmail_password(store, self.address(), password)
             }
-            AccountConfig::Gmail { .. } => {
-                let config = self.gmail_config(store)?.expect("gmail account");
-                sync_gmail_to_dir(&config, dir)
+            Self::Outlook { .. } => {
+                let mut client =
+                    self.login_outlook(self.outlook_config().expect("outlook account"))?;
+                sync_outlook_to_dir(&mut client, dir)?;
+                save_outlook_tokens(store, self.address(), client.tokens())
             }
         }
     }
 
-    /// 调用方持有桌面草稿同步锁时，可继续上次中断的 IMAP 替换。
+    pub fn connection<'a>(
+        &'a self,
+        store: &'a dyn SecretStore,
+        login: LoginMode,
+    ) -> Result<SyncConnection<'a>, SyncError> {
+        let provider = match self {
+            Self::Gmail { .. } => {
+                Provider::Gmail(self.gmail_config(store)?.expect("gmail account"))
+            }
+            Self::Outlook { .. } => Provider::Outlook(Box::new(self.outlook_client(store, login)?)),
+        };
+        Ok(SyncConnection {
+            provider,
+            store,
+            address: self.address(),
+        })
+    }
+
+    pub fn sync(&self, store: &dyn SecretStore, dir: &Path) -> Result<SyncStats, SyncError> {
+        self.connection(store, LoginMode::Interactive)?
+            .sync(dir, false)
+    }
+
     pub fn sync_for_draft_exchange(
         &self,
         store: &dyn SecretStore,
         dir: &Path,
     ) -> Result<SyncStats, SyncError> {
-        match self.gmail_config(store)? {
-            Some(config) => crate::gmail::sync_for_draft_exchange(&config, dir),
-            None => self.sync(store, dir),
-        }
+        self.connection(store, LoginMode::Interactive)?
+            .sync(dir, true)
     }
 
     pub fn write_reply_draft(
@@ -180,44 +226,8 @@ impl AccountConfig {
         existing: Option<&mail_store::drafts::RemoteDraft>,
         draft: Option<&ReplyDraft>,
     ) -> Result<Option<String>, SyncError> {
-        use mail_store::DraftLocation;
-        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
-        match self {
-            AccountConfig::Outlook { .. } => {
-                let target = existing
-                    .map(|r| match &r.location {
-                        DraftLocation::Outlook { etag: Some(etag) } => {
-                            Ok((r.key.as_str(), etag.as_str()))
-                        }
-                        _ => Err(mismatch()),
-                    })
-                    .transpose()?;
-                let mut client = self.outlook_client(store)?;
-                let result = client.write_reply_draft(original_id, target, draft);
-                let _ = save_outlook_tokens(store, self.address(), client.tokens());
-                result
-            }
-            AccountConfig::Gmail { .. } => {
-                let config = self.gmail_config(store)?.expect("gmail account");
-                let parent = original.message_id.as_deref().ok_or_else(mismatch)?;
-                let target = existing
-                    .map(|r| match &r.location {
-                        DraftLocation::Gmail {
-                            folder,
-                            validity,
-                            uid,
-                        } => Ok((folder.as_str(), *validity, *uid)),
-                        _ => Err(mismatch()),
-                    })
-                    .transpose()?;
-                let from = Mailbox::new(None, self.address());
-                let built = draft
-                    .map(|d| crate::compose::build_reply(original, &from, d))
-                    .transpose()?;
-                crate::gmail::write_reply_draft(&config, parent, target, built.as_ref(), dir)?;
-                Ok(built.map(|b| b.message_id))
-            }
-        }
+        self.connection(store, LoginMode::Interactive)?
+            .write_reply_draft(dir, original, original_id, existing, draft)
     }
 
     /// 发送已经同步过的 Outlook 草稿，保留原来的草稿标识和 Message-ID。
@@ -234,7 +244,7 @@ impl AccountConfig {
             .message_id
             .as_ref()
             .ok_or_else(|| SyncError::Protocol("缺少 Outlook 草稿的 Message-ID".into()))?;
-        let mut client = self.outlook_client(store)?;
+        let mut client = self.outlook_client(store, LoginMode::Interactive)?;
         let result = client
             .write_reply_draft("", Some((&remote.key, etag)), Some(draft))
             .map(|_| SendReport {
@@ -257,7 +267,7 @@ impl AccountConfig {
     ) -> Result<SendReport, SyncError> {
         match self {
             AccountConfig::Outlook { .. } => {
-                let mut client = self.outlook_client(store)?;
+                let mut client = self.outlook_client(store, LoginMode::Interactive)?;
                 let report = client.reply_all(original_id, draft)?;
                 let _ = save_outlook_tokens(store, self.address(), client.tokens());
                 Ok(report)
@@ -266,6 +276,87 @@ impl AccountConfig {
                 let config = self.gmail_config(store)?.expect("gmail account");
                 let from = Mailbox::new(from_name, self.address());
                 reply_gmail(&config, original, &from, draft)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoginMode {
+    Interactive,
+    SavedOnly,
+}
+
+enum Provider {
+    Gmail(GmailConfig),
+    Outlook(Box<OutlookClient>),
+}
+
+/// 一轮同步内复用同一登录，后台任务只能使用已保存的凭据。
+pub struct SyncConnection<'a> {
+    provider: Provider,
+    store: &'a dyn SecretStore,
+    address: &'a str,
+}
+
+impl Drop for SyncConnection<'_> {
+    fn drop(&mut self) {
+        if let Provider::Outlook(client) = &self.provider {
+            let _ = save_outlook_tokens(self.store, self.address, client.tokens());
+        }
+    }
+}
+
+impl SyncConnection<'_> {
+    pub fn sync(&mut self, dir: &Path, recover_drafts: bool) -> Result<SyncStats, SyncError> {
+        match &mut self.provider {
+            Provider::Outlook(client) => sync_outlook_to_dir(client, dir),
+            Provider::Gmail(config) if recover_drafts => {
+                crate::gmail::sync_for_draft_exchange(config, dir)
+            }
+            Provider::Gmail(config) => sync_gmail_to_dir(config, dir),
+        }
+    }
+    pub fn write_reply_draft(
+        &mut self,
+        dir: &Path,
+        original: &Email,
+        original_id: &str,
+        existing: Option<&mail_store::drafts::RemoteDraft>,
+        draft: Option<&ReplyDraft>,
+    ) -> Result<Option<String>, SyncError> {
+        use mail_store::DraftLocation;
+        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
+        match &mut self.provider {
+            Provider::Outlook(client) => {
+                let target = existing
+                    .map(|r| match &r.location {
+                        DraftLocation::Outlook { etag: Some(etag) } => {
+                            Ok((r.key.as_str(), etag.as_str()))
+                        }
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                client.write_reply_draft(original_id, target, draft)
+            }
+            Provider::Gmail(config) => {
+                let parent = original.message_id.as_deref().ok_or_else(mismatch)?;
+                let target = existing
+                    .map(|r| match &r.location {
+                        DraftLocation::Gmail {
+                            folder,
+                            validity,
+                            uid,
+                        } => Ok((folder.as_str(), *validity, *uid)),
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                let from = Mailbox::new(None, self.address);
+                let built = draft
+                    .map(|d| crate::compose::build_reply(original, &from, d))
+                    .transpose()?;
+                crate::gmail::write_reply_draft(config, parent, target, built.as_ref(), dir)?;
+                Ok(built.map(|b| b.message_id))
             }
         }
     }
@@ -291,6 +382,46 @@ mod tests {
         assert!(
             serde_json::from_str::<AccountConfig>(r#"{"kind":"yahoo","address":"x"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn connecting_gmail_validates_before_saving_and_can_restart_with_saved_credentials() {
+        use crate::credentials::load_gmail_password;
+        use mock_servers::{APP_PASSWORD, Mailbox, imap};
+        let address = "desktop@example.com";
+        let mailbox = Mailbox::new(address, "Desktop");
+        let server = imap::start(mailbox, "127.0.0.1:0").unwrap();
+        let account = AccountConfig::Gmail {
+            address: address.into(),
+            mock: Some(format!("127.0.0.1:{}:1", server.port)),
+            days: Some(0),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::default();
+        account.connect(&store, dir.path(), APP_PASSWORD).unwrap();
+        assert!(account.connect(&store, dir.path(), "wrong").is_err());
+        assert_eq!(
+            load_gmail_password(&store, address).unwrap().as_deref(),
+            Some(APP_PASSWORD)
+        );
+        account
+            .connection(&store, LoginMode::SavedOnly)
+            .unwrap()
+            .sync(dir.path(), true)
+            .unwrap();
+    }
+
+    #[test]
+    fn unattended_outlook_without_a_login_returns_to_the_desktop() {
+        let account = AccountConfig::Outlook {
+            address: "user@example.com".into(),
+            client_id: "id".into(),
+            base: None,
+        };
+        assert!(matches!(
+            account.connection(&MemoryStore::default(), LoginMode::SavedOnly),
+            Err(SyncError::Auth(_))
+        ));
     }
 
     #[test]

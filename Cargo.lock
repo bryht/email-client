@@ -2987,6 +2987,7 @@ dependencies = [
  "serde_json",
  "similar",
  "tempfile",
+ "tokio",
  "ureq",
 ]
 

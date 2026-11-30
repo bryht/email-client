@@ -1,0 +1,197 @@
+use crate::accounts::{Accounts, Profile};
+use dioxus::prelude::*;
+use mail_sync::account::AccountConfig;
+use mail_sync::credentials::KeyringStore;
+
+#[component]
+pub fn AccountPanel(
+    accounts: Accounts,
+    active: Option<String>,
+    suggested: Option<Profile>,
+    on_selected: EventHandler<Accounts>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut source = use_signal(|| suggested);
+    let mut form_version = use_signal(|| 0u64);
+    let busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let form = rsx! { AccountForm {key:"{form_version}",source:source(),busy,error,on_selected} };
+    rsx! {
+        div { class:"account-backdrop",
+            section { class:"account-dialog", role:"dialog", onkeydown:move |e| {if e.key()==Key::Escape && !busy(){on_close.call(())}}, "aria-modal":"true", "aria-labelledby":"account-title",
+                header { h2 { id:"account-title", "邮箱账号" }
+                    button { class:"ghost", autofocus:true, disabled:busy(), onclick:move |_|on_close.call(()), "关闭" }
+                }
+                for profile in accounts.profiles {
+                    div { class:"account-item", key:"{profile.key()}",
+                        span {
+                            "{profile.account.address()}"
+                            small {class:"account-provider", match &profile.account {
+                                AccountConfig::Gmail{..} => "Gmail",
+                                AccountConfig::Outlook{..} => "Outlook",
+                            }}
+                        }
+                        if active.as_ref()==Some(&profile.key()) {
+                            span { class:"ai-note", "当前邮箱" }
+                        } else {
+                            button { class:"ghost small", disabled:busy(), onclick:{
+                                let p=profile.clone();
+                                move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
+                            },"切换" }
+                        }
+                        button { class:"ghost small", disabled:busy(), onclick:move |_| {
+                            source.set(Some(profile.clone()));
+                            form_version+=1;
+                            error.set(None);
+                        }, "重新连接" }
+                    }
+                }
+                {form}
+            }
+        }
+    }
+}
+
+#[component]
+fn AccountForm(
+    source: Option<Profile>,
+    mut busy: Signal<bool>,
+    mut error: Signal<Option<String>>,
+    on_selected: EventHandler<Accounts>,
+) -> Element {
+    let source = use_signal(|| source);
+    let mut outlook = use_signal(|| {
+        source
+            .peek()
+            .as_ref()
+            .is_some_and(|p| matches!(p.account, AccountConfig::Outlook { .. }))
+    });
+    let mut address = use_signal(|| {
+        source
+            .peek()
+            .as_ref()
+            .map(|p| p.account.address().to_owned())
+            .unwrap_or_default()
+    });
+
+    let mut password_version = use_signal(|| 0u64);
+    let client_id = use_hook(|| match source.peek().as_ref().map(|p| &p.account) {
+        Some(AccountConfig::Outlook { client_id, .. }) => client_id.clone(),
+        _ => option_env!("LETTERDESK_OUTLOOK_CLIENT_ID")
+            .unwrap_or("")
+            .to_owned(),
+    });
+    let directory = use_hook(|| {
+        source
+            .peek()
+            .as_ref()
+            .map(|p| p.dir.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+
+    let connect = move |event: FormEvent| {
+        event.prevent_default();
+        if busy() {
+            return;
+        }
+        let field = |name| match event.get_first(name) {
+            Some(FormValue::Text(value)) => value,
+            _ => String::new(),
+        };
+        let mut profile = match Profile::form(
+            outlook(),
+            &field("address"),
+            &field("client_id"),
+            &field("directory"),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                error.set(Some(e));
+                return;
+            }
+        };
+        if let Some(prior) = &*source.peek()
+            && prior.key() == profile.key()
+        {
+            match (&mut profile.account, &prior.account) {
+                (
+                    AccountConfig::Gmail { mock, days, .. },
+                    AccountConfig::Gmail {
+                        mock: old,
+                        days: window,
+                        ..
+                    },
+                ) => {
+                    mock.clone_from(old);
+                    *days = *window;
+                }
+                (AccountConfig::Outlook { base, .. }, AccountConfig::Outlook { base: old, .. }) => {
+                    base.clone_from(old)
+                }
+                _ => (),
+            }
+        }
+        let secret = field("password");
+        password_version += 1;
+        if !outlook() && secret.trim().is_empty() {
+            error.set(Some("请输入 Gmail 应用专用密码".into()));
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let result = profile
+                    .account
+                    .connect(&KeyringStore, &profile.dir, secret.trim())
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| Accounts::register(&profile));
+                let _ = tx.send(result);
+            });
+            let result = rx.await;
+            busy.set(false);
+            match result {
+                Ok(Ok(all)) => on_selected.call(all),
+                Ok(Err(e)) => error.set(Some(e)),
+                Err(_) => error.set(Some("连接账号的后台任务意外结束".into())),
+            }
+        });
+    };
+    rsx! {
+                form { onsubmit:connect,
+                    fieldset { disabled:busy(),
+                        legend { "连接邮箱" }
+                        label { "邮箱服务"
+                            select { value:if outlook() {"outlook"} else {"gmail"}, onchange:move |e| {outlook.set(e.value()=="outlook");error.set(None);},
+                                option {value:"gmail","Gmail"} option {value:"outlook","Outlook / Microsoft 365"}
+                            }
+                        }
+                        label { "邮箱地址"
+                            input { name:"address", r#type:"email", required:true, initial_value:address, oninput:move|e|address.set(e.value()) }
+                        }
+                        if outlook() {
+                            label { "微软应用客户端 ID"
+                                input {name:"client_id",required:true, initial_value:client_id}
+                            }
+                            p { class:"ai-note","连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。" }
+                        } else {
+                            label { "应用专用密码"
+                                input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}
+                            }
+                            p { class:"ai-note","开启 Google 两步验证后可创建应用专用密码。部分单位账号和高级保护账号不支持此方式。" }
+                        }
+                        if let Some(endpoint)=source.read().as_ref().filter(|p|p.account.address().eq_ignore_ascii_case(address().trim())).and_then(|p|match &p.account {
+                            AccountConfig::Gmail{mock,..} if !outlook()=>mock.as_ref(),
+                            AccountConfig::Outlook{base,..} if outlook()=>base.as_ref(),
+                            _=>None
+                        }) { p {class:"ai-note","使用账号文件指定的模拟服务 {endpoint}"} }
+                        label { "本地邮箱目录（可选）"
+                            input { name:"directory", initial_value:directory, placeholder:"默认使用此账号独立的数据目录" }
+                        }
+                        button { r#type:"submit", class:"primary", if busy() {"正在连接并同步…"} else {"连接邮箱"} }
+                    }
+                    if let Some(message)=error() { p {class:"send-status error",role:"alert","{message}"} }
+                }
+    }
+}

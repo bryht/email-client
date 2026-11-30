@@ -1,0 +1,180 @@
+//! 桌面账号清单只记录连接参数、缓存目录及上次打开的账号。
+use crate::settings::config_dir;
+use mail_sync::account::AccountConfig;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub account: AccountConfig,
+    pub dir: PathBuf,
+}
+
+impl Profile {
+    pub fn key(&self) -> String {
+        let kind = match self.account {
+            AccountConfig::Gmail { .. } => "gmail",
+            AccountConfig::Outlook { .. } => "outlook",
+        };
+        format!("{kind}-{}", self.account.address().to_lowercase())
+    }
+
+    pub fn form(
+        outlook: bool,
+        address: &str,
+        client_id: &str,
+        directory: &str,
+    ) -> Result<Self, String> {
+        let address = address.trim();
+        let (local, domain) = address.split_once('@').ok_or("请填写完整邮箱地址")?;
+        if local.is_empty()
+            || domain.is_empty()
+            || domain.contains('@')
+            || address.chars().any(char::is_whitespace)
+            || address.chars().any(char::is_control)
+        {
+            return Err("请输入有效的邮箱地址".into());
+        }
+        let account = if outlook {
+            let client_id = client_id.trim();
+            if client_id.is_empty() {
+                return Err("请填写微软应用的客户端 ID".into());
+            }
+            AccountConfig::Outlook {
+                address: address.into(),
+                client_id: client_id.into(),
+                base: None,
+            }
+        } else {
+            AccountConfig::Gmail {
+                address: address.into(),
+                mock: None,
+                days: None,
+            }
+        };
+        let dir = if directory.trim().is_empty() {
+            let key = address
+                .to_lowercase()
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() {
+                        char::from(b).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect::<String>();
+            let provider = if outlook { "outlook" } else { "gmail" };
+            dirs::data_local_dir()
+                .ok_or("找不到本机数据目录，请填写缓存目录")?
+                .join("Letterdesk")
+                .join("mailboxes")
+                .join(format!("{provider}-{key}"))
+        } else {
+            let path = PathBuf::from(directory.trim());
+            if !path.is_absolute() {
+                return Err("缓存目录需要使用绝对路径".into());
+            }
+            path
+        };
+        Ok(Self { account, dir })
+    }
+}
+
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Accounts {
+    pub profiles: Vec<Profile>,
+    pub active: Option<String>,
+}
+
+impl Accounts {
+    fn path() -> Result<PathBuf, String> {
+        Ok(config_dir()
+            .ok_or("找不到系统配置目录")?
+            .join("accounts.json"))
+    }
+
+    pub fn load() -> Result<Self, String> {
+        Self::read(&Self::path()?)
+    }
+
+    fn read(path: &Path) -> Result<Self, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| format!("读取账号清单失败：{e}"))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn current(&self) -> Option<&Profile> {
+        self.profiles
+            .iter()
+            .find(|p| self.active.as_ref() == Some(&p.key()))
+    }
+
+    pub fn register(profile: &Profile) -> Result<Self, String> {
+        Self::update(&Self::path()?, &profile.key(), Some(profile))
+    }
+
+    pub fn activate(key: &str) -> Result<Self, String> {
+        Self::update(&Self::path()?, key, None)
+    }
+
+    fn update(path: &Path, key: &str, profile: Option<&Profile>) -> Result<Self, String> {
+        let parent = path.parent().ok_or("账号清单目录无效")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        let mut all = Self::read(path)?;
+        if let Some(profile) = profile {
+            if let Some(old) = all.profiles.iter_mut().find(|p| p.key() == key) {
+                *old = profile.clone()
+            } else {
+                all.profiles.push(profile.clone())
+            }
+        } else if !all.profiles.iter().any(|p| p.key() == key) {
+            return Err("此账号已从账号清单移除，请重新连接".into());
+        }
+        all.active = Some(key.to_owned());
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut temp, &all).map_err(|e| e.to_string())?;
+        temp.flush()
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        temp.persist(path).map_err(|e| e.to_string())?;
+        Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_registry_keeps_both_profiles_and_the_last_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("accounts.json");
+        let first =
+            Profile::form(false, "First@example.com", "", tmp.path().to_str().unwrap()).unwrap();
+        let mut second = Profile::form(true, "second@example.com", "application-id", "").unwrap();
+        Accounts::update(&path, &first.key(), Some(&first)).unwrap();
+        Accounts::update(&path, &second.key(), Some(&second)).unwrap();
+        second.dir = tmp.path().join("changed");
+        Accounts::update(&path, &second.key(), Some(&second)).unwrap();
+        Accounts::update(&path, &first.key(), None).unwrap();
+        let restored = Accounts::read(&path).unwrap();
+        assert_eq!(restored.profiles, vec![first.clone(), second]);
+        assert_eq!(restored.current(), Some(&first));
+        std::fs::write(&path, b"{").unwrap();
+        assert!(Accounts::update(&path, &first.key(), None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+}

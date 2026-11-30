@@ -198,6 +198,7 @@ pub fn Composer(props: ComposerProps) -> Element {
             }
             div {
                 id: EDITOR_ID,
+                role:"textbox", "aria-label":"回复正文", "aria-multiline":"true",
                 class: "editor",
                 spellcheck: "true",
                 onpaste: move |_| {

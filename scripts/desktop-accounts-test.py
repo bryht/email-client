@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Linux 桌面验收，用隔离的 Secret Service、两个模拟邮箱和真实 WebView 验证账号切换。"""
+import contextlib
+import imaplib
+import email
+import email.policy
+import json
+import os
+import pathlib
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+BIN = pathlib.Path(os.environ.get("BIN", "target/debug")).resolve()
+PASSWORD = "abcd efgh ijkl mnop"
+
+
+def wait_for(description, check, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"等待超时：{description}")
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+@contextlib.contextmanager
+def process(args, log, env=None):
+    with log.open("w") as output:
+        proc = subprocess.Popen(args, stdout=output, stderr=output, env=env)
+        try:
+            yield proc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def deliver(port, marker, address):
+    raw = (f"From: maya@example.com\r\nTo: {address}\r\nSubject: Pilot\r\n"
+           f"Message-ID: <{marker}@example.com>\r\n\r\n{marker}")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/mock/deliver", raw.encode(), timeout=3):
+        return True
+
+
+def contains(directory, marker):
+    path = directory / "letterdesk.sqlite3"
+    if not path.exists():
+        return False
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        return bool(db.execute("select count(*) from messages where instr(mime,?)",
+                               (marker.encode(),)).fetchone()[0])
+
+
+def draft_contains(directory, text):
+    path = directory / "reply-drafts.sqlite3"
+    if not path.exists():
+        return False
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        return bool(db.execute("select count(*) from drafts where html=?", (text,)).fetchone()[0])
+
+
+def run(root):
+    os.environ.update(XDG_RUNTIME_DIR=str(root / "runtime"), XDG_DATA_HOME=str(root / "data"),
+                      LETTERDESK_CONFIG_DIR=str(root / "config"))
+    os.environ.pop("LETTERDESK_GMAIL_APP_PASSWORD", None)
+    (root / "runtime").mkdir(mode=0o700)
+    control = root / "runtime/keyring"
+    control.mkdir(mode=0o700)
+    os.environ["GNOME_KEYRING_CONTROL"] = str(control)
+    subprocess.run(["gnome-keyring-daemon", "--unlock", "--components=secrets",
+                    "--control-directory", str(control)], input=b"letterdesk-test", check=True)
+
+    registry = root / "config/accounts.json"
+
+    def active(address, provider="gmail"):
+        return registry.exists() and json.loads(registry.read_text())["active"] == f"{provider}-{address}"
+
+    @contextlib.contextmanager
+    def desktop(*args, interval=0):
+        env = dict(os.environ, LETTERDESK_SYNC_INTERVAL_SECONDS=str(interval))
+        if not args:
+            env["LETTERDESK_GMAIL_APP_PASSWORD"] = "unused-command-line-override"
+        with process([BIN / "letterdesk-desktop", *args], root / "desktop.log", env) as app:
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
+            def painted():
+                if app.poll() is not None:
+                    raise RuntimeError((root / "desktop.log").read_text())
+                return int(command("import", "-window", wid, "-crop", "75x50+0+0",
+                                   "+repage", "-format", "%k", "info:")) > 12
+            wait_for("邮箱窗口首帧", painted, 60)
+            try:
+                yield
+            except Exception:
+                artifact = os.getenv("ARTIFACT_DIR")
+                if artifact:
+                    pathlib.Path(artifact).mkdir(parents=True, exist_ok=True)
+                    subprocess.run(["import", "-window", wid, str(pathlib.Path(artifact) / "accounts.png")])
+                print((root / "desktop.log").read_text(), file=sys.stderr)
+                raise
+
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    def nodes():
+        pending = [Atspi.get_desktop(0)]
+        while pending:
+            node = pending.pop()
+            if node is None:
+                continue
+            yield node
+            pending.extend(node.get_child_at_index(i) for i in reversed(range(node.get_child_count())))
+
+    def control(role, name):
+        found = []
+        def locate():
+            found[:] = [n for n in nodes() if n.get_role_name() in role.split("|") and n.get_name().strip() == name]
+            return bool(found)
+        try:
+            wait_for(name, locate, 15)
+        except RuntimeError:
+            print([(n.get_role_name(), n.get_name()) for n in nodes() if n.get_role_name() in
+                   ("button", "push button", "password text", "entry", "dialog", "text", "alert")], file=sys.stderr)
+            raise
+        return found[0]
+
+    def press(name):
+        button = control("button|push button", name)
+        rect = button.get_extents(Atspi.CoordType.SCREEN)
+        command("xdotool","mousemove",str(rect.x + rect.width//2),str(rect.y + rect.height//2),"click","1")
+
+    def write_reply(text):
+        def focus():
+            editor = control("entry|text", "回复正文")
+            rect = editor.get_extents(Atspi.CoordType.SCREEN)
+            command("xdotool", "mousemove", str(rect.x+rect.width//2), str(rect.y+rect.height//2), "click", "1")
+            return editor.get_state_set().contains(Atspi.StateType.FOCUSED)
+        wait_for("编辑器接收焦点", focus)
+        command("xdotool", "type", "--delay", "30", text)
+
+    def sent(port, address):
+        with imaplib.IMAP4("127.0.0.1", port) as inbox:
+            inbox.login(address, PASSWORD)
+            inbox.select('"[Gmail]/Sent Mail"', readonly=True)
+            uids = inbox.uid("SEARCH", None, "ALL")[1][0].split()
+            if not uids:
+                return None
+            rows = inbox.uid("FETCH", uids[-1], "(BODY.PEEK[])")[1]
+            return email.message_from_bytes(next(row[1] for row in rows if isinstance(row, tuple)),
+                                            policy=email.policy.default)
+
+    def open_panel():
+        press("邮箱账号")
+        control("button|push button", "关闭")
+
+    addresses = ["first@example.com", "second@example.com"]
+    directories = [root / "first", root / "second"]
+    with contextlib.ExitStack() as stack:
+        for i, (address, directory) in enumerate(zip(addresses, directories)):
+            graph, imap, smtp = 29410+i, 21410+i, 20410+i
+            stack.enter_context(process([BIN / "letterdesk-mock", "--me", address,
+                                         "--graph-port", str(graph), "--imap-port", str(imap),
+                                         "--smtp-port", str(smtp)], root / f"mock-{i}.log"))
+            wait_for("模拟邮箱启动", lambda: "IMAP" in (root / f"mock-{i}.log").read_text())
+            deliver(graph, f"original-{i}", address)
+            config = root / f"{i}.json"
+            config.write_text(json.dumps(dict(kind="gmail", address=address,
+                                              mock=f"127.0.0.1:{imap}:{smtp}", days=0)))
+            subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", address, "--mock",
+                            f"127.0.0.1:{imap}:{smtp}", "--all", "--out", directory],
+                           env=dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD), check=True)
+            with desktop("--account", config, "--mailbox", directory):
+                open_panel()
+                field = control("password text", "应用专用密码")
+                field.grab_focus()
+                command("xdotool", "type", "--delay", "15", PASSWORD)
+                press("连接邮箱")
+                wait_for("在桌面保存 " + address, lambda: active(address))
+                assert PASSWORD not in registry.read_text()
+
+        with desktop(interval=3):
+            deliver(29411, "after-restart", addresses[1])
+            wait_for("重启后定时收取第二邮箱", lambda: contains(directories[1], "after-restart"))
+            write_reply("Keep this draft.")
+            wait_for("第二账号本地草稿", lambda: draft_contains(directories[1], "Keep this draft."))
+            deliver(29411, "during-edit", addresses[1])
+            time.sleep(4)
+            assert not contains(directories[1], "during-edit"), "输入期间触发了定时同步"
+            open_panel()
+            press("切换")
+            wait_for("切换到第一邮箱", lambda: active(addresses[0]))
+            deliver(29410, "first-account-only", addresses[0])
+            wait_for("第一邮箱后台收信", lambda: contains(directories[0], "first-account-only"))
+            assert not contains(directories[1], "first-account-only")
+            write_reply("Reply from first.")
+            wait_for("第一邮箱本地草稿", lambda: draft_contains(directories[0], "Reply from first."))
+            press("发送")
+            wait_for("从当前账号发出回信", lambda: sent(21410, addresses[0]) is not None)
+            message = sent(21410, addresses[0])
+            assert message["From"].addresses[0].addr_spec == addresses[0]
+            assert "Reply from first." in message.get_body(preferencelist=("plain",)).get_content()
+            assert sent(21411, addresses[1]) is None
+            assert not draft_contains(directories[0], "Keep this draft.")
+            assert draft_contains(directories[1], "Keep this draft.")
+        # 模拟系统浏览器完成本机 PKCE 回调，再从系统凭据管理器恢复 Outlook 登录。
+        browser = root / "browser.py"
+        launches = root / "browser-launches"
+        browser.write_text(
+            "#!/usr/bin/python3\nimport pathlib, sys, urllib.request\n"
+            "assert sys.argv[1].startswith('http://127.0.0.1:29410/')\n"
+            f"with pathlib.Path({str(launches)!r}).open('a') as f: f.write('login\\n')\n"
+            "urllib.request.urlopen(sys.argv[1], timeout=10).read()\n"
+        )
+        browser.chmod(0o700)
+        os.environ["BROWSER"] = str(browser)
+        config = root / "outlook.json"
+        config.write_text(json.dumps(dict(kind="outlook", address=addresses[0],
+                                          base="http://127.0.0.1:29410",
+                                          client_id="00000000-1e77-4de5-8000-000000000001")))
+        outlook = root / "outlook"
+        with desktop("--account", config, "--mailbox", outlook, "--email", "samples/maya-meeting.eml"):
+            open_panel()
+            press("连接邮箱")
+            wait_for("在桌面授权 Outlook", lambda: active(addresses[0], "outlook"))
+        with desktop(interval=3):
+            deliver(29410, "outlook-after-restart", addresses[0])
+            wait_for("从已保存的 Outlook 登录定时收信", lambda: contains(outlook, "outlook-after-restart"))
+        assert launches.read_text().splitlines() == ["login"]
+    print("通过：桌面添加 Gmail 与 Outlook，重启免登录，定时收信，切换后用当前账号回信并保留原草稿")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["dbus-run-session", "--", sys.executable, __file__, tmp], check=True)
+    else:
+        run(pathlib.Path(sys.argv[1]))

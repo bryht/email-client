@@ -120,6 +120,7 @@ pub struct AiPanelProps {
     pub settings: AiSettings,
     /// 写信框内容（清洗后的 HTML），与写信框共用。
     pub content: Signal<String>,
+    pub busy: Signal<bool>,
 }
 
 #[component]
@@ -133,7 +134,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let mut answers = use_signal(Vec::<Answer>::new);
     let mut note = use_signal(String::new);
     let mut tone = use_signal(|| None::<Tone>);
-    let mut busy = use_signal(|| false);
+    let mut busy = props.busy;
     let mut error = use_signal(|| None::<String>);
     let mut basis = use_signal(|| None::<DraftBasis>);
     let mut back_translation = use_signal(|| None::<String>);

@@ -2,7 +2,7 @@
 use crate::{html, reply};
 use mail_core::Email;
 use mail_store::drafts::{self, LocalDraft, Published, RemoteDraft};
-use mail_sync::account::AccountConfig;
+use mail_sync::account::{AccountConfig, LoginMode};
 use mail_sync::compose::{ReplyDraft, reply_subject};
 use mail_sync::credentials::SecretStore;
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,6 +167,7 @@ pub fn sync(
     account: &AccountConfig,
     store: &dyn SecretStore,
     dir: &Path,
+    login: LoginMode,
 ) -> Result<SyncResult, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // 窗口间串行执行远端读改写，本地输入仍可写入独立的草稿数据库。
@@ -178,9 +179,10 @@ pub fn sync(
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("无法开始草稿同步：{e}"))?;
-    let stats = account
-        .sync_for_draft_exchange(store, dir)
+    let mut connection = account
+        .connection(store, login)
         .map_err(|e| e.to_string())?;
+    let stats = connection.sync(dir, true).map_err(|e| e.to_string())?;
     let mut snapshot = Snapshot::read(dir, account)?;
     let mut copies = snapshot.reconcile(dir, &BTreeMap::new())?;
     let local = drafts::load(dir).map_err(|e| e.to_string())?;
@@ -205,7 +207,7 @@ pub fn sync(
             None if target.is_some() && sent.get(parent) == target => None,
             _ => continue,
         };
-        match account.write_reply_draft(store, dir, email, parent, target, draft.as_ref()) {
+        match connection.write_reply_draft(dir, email, parent, target, draft.as_ref()) {
             Ok(revision) => {
                 writes += 1;
                 if let (Some(revision), Some(value)) = (revision, value) {
@@ -222,8 +224,8 @@ pub fn sync(
         }
     }
     if writes > 0 {
-        account
-            .sync(store, dir)
+        connection
+            .sync(dir, false)
             .map_err(|e| format!("已写入 {writes} 份邮箱草稿，等待下次同步核对：{e}"))?;
         snapshot = Snapshot::read(dir, account)?;
         copies += snapshot.reconcile(dir, &published)?;
@@ -258,7 +260,7 @@ mod tests {
     const ADDRESS: &str = "lin@example.com";
 
     fn synced(account: &AccountConfig, store: &MemoryStore, dir: &Path) -> SyncResult {
-        let result = sync(account, store, dir).unwrap();
+        let result = sync(account, store, dir, LoginMode::SavedOnly).unwrap();
         assert!(!result.status.contains("未同步"), "{}", result.status);
         result
     }

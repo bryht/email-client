@@ -14,8 +14,16 @@ use mail_sync::send::SendStatus;
 
 /// 取同一时刻用户看到的收件人与正文，用于切换对话和发送前的最后一次保存。
 pub async fn read_draft() -> Option<LocalDraft> {
+    snapshot(false).await
+}
+
+pub async fn idle_draft() -> Option<LocalDraft> {
+    snapshot(true).await
+}
+
+async fn snapshot(only_idle: bool) -> Option<LocalDraft> {
     let values = read_dom(&format!(
-        "const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [to.value, cc.value, editor.innerHTML] : null;",
+        "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true], .ai-panel')) return null; const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [to.value, cc.value, editor.innerHTML] : null;",
         js_string(EDITOR_ID)
     )).await.ok()?;
     let [to, cc, raw]: [String; 3] = serde_json::from_value(values).ok()?;
@@ -82,12 +90,14 @@ pub struct ReplyBarProps {
     pub me: Vec<String>,
     pub my_name: Option<String>,
     pub account: Option<AccountConfig>,
+    pub mailbox_dir: Option<std::path::PathBuf>,
     /// 写信框内容（清洗后的 HTML）。
     pub content: Signal<String>,
     pub to: Signal<String>,
     pub cc: Signal<String>,
     pub busy: Signal<bool>,
     pub syncing: bool,
+    pub managed: bool,
     /// 确认已发送后调用（例如触发同步，让回信出现在时间线里）。
     pub on_sent: EventHandler<(LocalDraft, Option<mail_store::drafts::RemoteDraft>)>,
 }
@@ -108,6 +118,8 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let original_id = use_signal(|| props.original_id.clone());
     let my_name = use_signal(|| props.my_name.clone());
 
+    let mailbox_dir = use_signal(|| props.mailbox_dir.clone());
+    let managed = props.managed;
     let mut send = move || {
         if busy() {
             return;
@@ -118,6 +130,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         let original = email.read().clone();
         let original_id = original_id.read().clone();
         let my_name = my_name.read().clone();
+        let dir = mailbox_dir.peek().clone();
         busy.set(true);
         spawn(async move {
             // 发送时直接读取编辑区，保证发出的就是屏幕上看到的内容（最后几个字可能还没同步）。
@@ -160,13 +173,10 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             status.set(Some(("pending", "正在发送……".into(), false)));
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
-                let dir = crate::ARGS
-                    .get()
-                    .and_then(|args| args.mailbox_dir.as_deref());
                 let result = crate::mailbox::send(
                     &account,
-                    &KeyringStore,
-                    dir,
+                    KeyringStore::for_desktop_account(managed),
+                    dir.as_deref(),
                     &original,
                     &original_id,
                     my_name.as_deref(),

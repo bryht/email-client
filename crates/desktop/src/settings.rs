@@ -13,7 +13,7 @@ pub struct Settings {
     pub auto_analyze: BTreeMap<String, bool>,
 }
 
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LETTERDESK_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }

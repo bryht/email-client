@@ -26,7 +26,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev xvfb xdotool imagemagick
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev xvfb xdotool imagemagick gnome-keyring dbus-x11 gir1.2-atspi-2.0 python3-gi
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -48,6 +48,12 @@ jobs:
         run: |
           cargo build -p mock-servers -p letterdesk-cli -p letterdesk-desktop
           xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
+      - name: Desktop accounts and scheduled sync (isolated keyring)
+        if: runner.os == 'Linux'
+        env:
+          EGL_LOG_LEVEL: fatal
+          ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
+        run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
       - name: Upload desktop test artifacts
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
