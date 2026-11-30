@@ -73,13 +73,40 @@ pub fn build_reply(
     if draft.to.is_empty() && draft.cc.is_empty() {
         return Err(SyncError::Protocol("回信没有收件人".into()));
     }
-    let subject = reply_subject(&original.subject);
+    build(
+        from,
+        reply_subject(&original.subject),
+        Some(original),
+        draft,
+    )
+}
+
+/// 生成一封新邮件（不属于任何已有线程）。
+pub fn build_new(
+    from: &Mailbox,
+    subject: &str,
+    draft: &ReplyDraft,
+) -> Result<BuiltMessage, SyncError> {
+    if draft.to.is_empty() && draft.cc.is_empty() {
+        return Err(SyncError::Protocol("新邮件没有收件人".into()));
+    }
+    build(from, subject.trim().to_owned(), None, draft)
+}
+
+fn build(
+    from: &Mailbox,
+    subject: String,
+    original: Option<&Email>,
+    draft: &ReplyDraft,
+) -> Result<BuiltMessage, SyncError> {
     let message_id = new_message_id(from);
     let mut builder = Message::builder()
         .from(mailbox(from)?)
         .subject(subject.clone())
         .message_id(Some(format!("<{message_id}>")));
-    if let Some(parent) = &original.message_id {
+    if let Some(original) = original
+        && let Some(parent) = &original.message_id
+    {
         builder = builder.in_reply_to(format!("<{parent}>"));
         let refs: Vec<String> = original
             .references
@@ -163,6 +190,27 @@ mod tests {
         assert_eq!(reply_subject("Re: Pilot"), "Re: Pilot");
         assert_eq!(reply_subject("回复：合同"), "回复：合同");
         assert_eq!(reply_subject("Pilot"), "Re: Pilot");
+    }
+
+    #[test]
+    fn new_message_has_no_thread_headers() {
+        let me = Mailbox::new(Some("Lin Chen"), "lin@example.com");
+        let draft = ReplyDraft {
+            to: vec![Mailbox::new(None, "maya@example.com")],
+            cc: vec![],
+            text: "Hello".into(),
+            html: "<p>Hello</p>".into(),
+        };
+        let built = build_new(&me, "  季度计划 ", &draft).unwrap();
+        let parsed = Email::parse(&built.raw).unwrap();
+        assert_eq!(parsed.subject, "季度计划");
+        assert!(parsed.in_reply_to.is_empty() && parsed.references.is_empty());
+        assert_eq!(built.recipients, vec!["maya@example.com"]);
+        let empty = ReplyDraft {
+            to: vec![],
+            ..draft
+        };
+        assert!(build_new(&me, "x", &empty).is_err());
     }
 
     #[test]

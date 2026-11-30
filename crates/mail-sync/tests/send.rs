@@ -2,7 +2,7 @@
 
 use mail_core::{Email, Mailbox as Addr};
 use mail_sync::compose::ReplyDraft;
-use mail_sync::gmail::{GmailConfig, reply_gmail};
+use mail_sync::gmail::{GmailConfig, reply_gmail, send_new_gmail};
 use mail_sync::oauth::{OutlookConfig, begin_login};
 use mail_sync::outlook::OutlookClient;
 use mail_sync::send::SendStatus;
@@ -158,5 +158,58 @@ fn gmail_reply_and_interrupted_send() {
         matches!(report.status, SendStatus::MaybeSent(_)),
         "{:?}",
         report.status
+    );
+}
+
+#[test]
+fn new_messages_through_outlook_and_gmail() {
+    let mb = mailbox();
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let mut client = outlook_client(&mock.base_url);
+    let drafts = |mb: &Mailbox| {
+        mb.snapshot()
+            .0
+            .iter()
+            .filter(|m| m.folder == Folder::Drafts && !m.deleted)
+            .count()
+    };
+
+    let report = client.send_new(" 季度计划 ", &draft()).unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let sent = sent_with_id(&mb, &report.message_id).expect("in sent items");
+    assert_eq!(sent.subject, "季度计划");
+    assert!(sent.in_reply_to.is_empty());
+    assert_eq!(sent.cc[0].address, "alex@example.com");
+    assert!(sent.html.contains("Thursday works."));
+    assert_eq!(drafts(&mb), 0);
+
+    // 返回 503 但已发出：核对确认；用同一草稿重试时服务器不会再发出第二封。
+    ureq::post(&format!("{}/mock/drop-next-send", mock.base_url))
+        .send_empty()
+        .unwrap();
+    let report = client.send_new("Plan", &draft()).unwrap();
+    assert_eq!(report.status, SendStatus::SentConfirmedAfterError);
+    let retry = client.send_draft(report.draft_id.as_deref().unwrap(), &report.message_id);
+    assert!(matches!(retry, SendStatus::NotSent(_)), "{retry:?}");
+    assert_eq!(drafts(&mb), 0);
+
+    let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let smtp = smtp::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let config = GmailConfig::plain(
+        "127.0.0.1",
+        imap.port,
+        smtp.port,
+        "lin@example.com",
+        APP_PASSWORD,
+    );
+    let me = Addr::new(Some("Lin Chen"), "lin@example.com");
+    let report = send_new_gmail(&config, &me, "Hello", &draft()).unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let sent = sent_with_id(&mb, &report.message_id).expect("gmail saved it to Sent");
+    assert_eq!(sent.subject, "Hello");
+    assert!(sent.references.is_empty());
+    assert_eq!(
+        smtp.sent().last().unwrap().recipients,
+        vec!["maya@example.com", "alex@example.com"]
     );
 }

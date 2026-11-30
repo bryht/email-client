@@ -28,6 +28,7 @@ similar.workspace = true
 dirs = "7"
 serde.workspace = true
 conversation.workspace = true
+uuid.workspace = true
 mail-sync = { path = "../mail-sync" }
 
 [dev-dependencies]

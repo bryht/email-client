@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Linux 桌面验收：写新邮件。
+
+1. 在来信 iframe 中点击 mailto: 链接，应用内打开新邮件，收件人、抄送、主题和正文已预填；
+2. 补写正文后关闭程序，重启后从“写信”入口找回草稿并发送；
+3. 点“写信”从空白开始写一封并发送。
+发出的邮件通过模拟 Gmail 的 IMAP 在“已发送”中核对，本地新邮件草稿随之删除。
+需要 Xvfb、xdotool、ImageMagick 和 AT-SPI：
+  xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
+"""
+import contextlib
+import email
+import email.policy
+import imaplib
+import json
+import os
+import pathlib
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+BIN = pathlib.Path(os.environ.get("BIN", "target/debug")).resolve()
+SAMPLES = pathlib.Path(__file__).resolve().parent.parent / "samples"
+PASSWORD = "abcd efgh ijkl mnop"
+IMAP, SMTP, GRAPH = 21610, 20610, 29610
+LINK_MAIL = (
+    "From: Dana Wu <dana@example.com>\r\nTo: Lin Chen <lin@example.com>\r\n"
+    "Subject: Contacts\r\nDate: Wed, 1 Apr 2026 09:00:00 +0000\r\n"
+    "Message-ID: <contacts@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+    "<p>Budget questions go to Casey:</p>"
+    "<p><a href=\"mailto:casey@example.com?cc=dana@example.com&amp;subject=Budget%20question"
+    "&amp;body=Hi%20Casey%2C\" style=\"font-size:28px\">Write to Casey</a></p>"
+)
+
+
+def wait_for(description, check, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"等待超时：{description}")
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+@contextlib.contextmanager
+def process(args, log, env=None):
+    with log.open("w") as output:
+        proc = subprocess.Popen(args, stdout=output, stderr=output, env=env)
+        try:
+            yield proc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def sent(subject):
+    with imaplib.IMAP4("127.0.0.1", IMAP) as imap:
+        imap.login("lin@example.com", PASSWORD)
+        imap.select('"[Gmail]/Sent Mail"', readonly=True)
+        for uid in imap.uid("SEARCH", None, "ALL")[1][0].split():
+            rows = imap.uid("FETCH", uid, "(BODY.PEEK[])")[1]
+            raw = next(row[1] for row in rows if isinstance(row, tuple))
+            message = email.message_from_bytes(raw, policy=email.policy.default)
+            if message["Subject"] == subject:
+                return message
+    return None
+
+
+def new_drafts(directory):
+    path = directory / "new-drafts.sqlite3"
+    if not path.exists():
+        return []
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='new_drafts'").fetchone():
+            return []
+        return db.execute("SELECT recipient, cc, subject, html FROM new_drafts").fetchall()
+
+
+def run(root):
+    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
+                      LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
+
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    def nodes():
+        """遍历可访问性树。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
+        pending = [Atspi.get_desktop(0)]
+        while pending:
+            node = pending.pop()
+            if node is None:
+                continue
+            try:
+                role, name = node.get_role_name(), node.get_name().strip()
+                children = [node.get_child_at_index(i) for i in reversed(range(node.get_child_count()))]
+            except GLib.Error:
+                continue
+            yield node, role, name
+            pending.extend(children)
+
+    def control(role, name, timeout=15):
+        found = []
+        def locate():
+            found[:] = [n for n, r, label in nodes() if r in role.split("|") and label == name]
+            return bool(found)
+        try:
+            wait_for(name, locate, timeout)
+        except RuntimeError:
+            print(sorted({(r, label) for _, r, label in nodes() if label}), file=sys.stderr)
+            raise
+        return found[0]
+
+    def click_node(node):
+        rect = node.get_extents(Atspi.CoordType.SCREEN)
+        command("xdotool", "mousemove", str(rect.x + rect.width // 2), str(rect.y + rect.height // 2),
+                "click", "1")
+
+    def press(name):
+        def enabled():
+            node = control("button|push button", name)
+            if not node.get_state_set().contains(Atspi.StateType.ENABLED):
+                return False
+            click_node(node)
+            return True
+        wait_for(name + "可点击", enabled)
+
+    def type_into(role, name, text):
+        def focus():
+            field = control(role, name)
+            click_node(field)
+            return field.get_state_set().contains(Atspi.StateType.FOCUSED)
+        wait_for(name + "接收焦点", focus)
+        command("xdotool", "key", "End")
+        command("xdotool", "type", "--delay", "30", text)
+
+    @contextlib.contextmanager
+    def desktop():
+        args = [BIN / "letterdesk-desktop", "--mailbox", mail, "--account", account, "--my-name", "Lin Chen"]
+        with process(args, root / "desktop.log") as app:
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
+            def painted():
+                if app.poll() is not None:
+                    raise RuntimeError((root / "desktop.log").read_text())
+                return int(command("import", "-window", wid, "-crop", "75x50+0+0",
+                                   "+repage", "-format", "%k", "info:")) > 12
+            wait_for("窗口首帧", painted, 60)
+            try:
+                yield
+            except Exception:
+                artifact = os.getenv("ARTIFACT_DIR")
+                if artifact:
+                    pathlib.Path(artifact).mkdir(parents=True, exist_ok=True)
+                    subprocess.run(["import", "-window", wid, str(pathlib.Path(artifact) / "compose.png")])
+                print((root / "desktop.log").read_text(), file=sys.stderr)
+                raise
+
+    mail = root / "mail"
+    account = root / "account.json"
+    account.write_text(json.dumps(dict(kind="gmail", address="lin@example.com",
+                                       mock=f"127.0.0.1:{IMAP}:{SMTP}", days=0)))
+    with process([BIN / "letterdesk-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
+                  "--imap-port", str(IMAP), "--smtp-port", str(SMTP)], root / "mock.log"):
+        wait_for("模拟邮箱启动", lambda: "IMAP" in (root / "mock.log").read_text())
+        with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/deliver", LINK_MAIL.encode(), timeout=3):
+            pass
+        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+                        f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail], check=True)
+
+        with desktop():
+            # 最新的对话是 Dana 的来信，原文在 iframe 中显示。
+            click_node(control("link", "Write to Casey"))
+            control("landmark|section|panel", "新邮件")
+            control("entry", "收件人 casey@example.com")
+            control("entry", "抄送 dana@example.com")
+            control("entry", "主题 Budget question")
+            type_into("entry|text", "回复正文", " the Q2 numbers are attached.")
+            wait_for("新邮件草稿保存到本地", lambda: any(
+                "the Q2 numbers are attached." in html and subject == "Budget question" for _, _, subject, html in new_drafts(mail)))
+
+        with desktop():
+            # 重启后回信区照常显示；从“写信”入口找回上次的新邮件。
+            press("写信")
+            press("继续编辑 Budget question · 致 casey@example.com")
+            control("entry", "主题 Budget question")
+            press("发送")
+            wait_for("从“已发送”中找到新邮件", lambda: sent("Budget question") is not None)
+            message = sent("Budget question")
+            assert message["To"].addresses[0].addr_spec == "casey@example.com", message["To"]
+            assert message["Cc"].addresses[0].addr_spec == "dana@example.com", message["Cc"]
+            assert message["In-Reply-To"] is None
+            body = message.get_body(preferencelist=("plain",)).get_content()
+            assert "Hi Casey, the Q2 numbers are attached." in body, body
+            wait_for("发出后删除本地新邮件草稿", lambda: all(s != "Budget question" for _, _, s, _ in new_drafts(mail)))
+            control("heading|static", "回复 Dana Wu")
+
+            press("写信")
+            type_into("entry", "收件人", "erin@example.com")
+            type_into("entry", "主题", "Kickoff")
+            type_into("entry|text", "回复正文", "See you Monday.")
+            press("发送")
+            wait_for("第二封新邮件发出", lambda: sent("Kickoff") is not None)
+            assert "See you Monday." in sent("Kickoff").get_body(preferencelist=("plain",)).get_content()
+            wait_for("草稿全部清理", lambda: not new_drafts(mail))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        run(pathlib.Path(tmp))
+    print("桌面写信验收通过")
+
+
+if __name__ == "__main__":
+    main()

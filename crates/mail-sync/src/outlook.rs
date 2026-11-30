@@ -372,6 +372,36 @@ impl OutlookClient {
         })
     }
 
+    /// 新邮件：在草稿箱创建一封带主题、收件人和正文的草稿，再发送。
+    /// 发送失败时返回的 `draft_id` 可用于 [`Self::send_draft`] 重试，不会留下重复草稿。
+    pub fn send_new(&mut self, subject: &str, draft: &ReplyDraft) -> Result<SendReport, SyncError> {
+        if draft.to.is_empty() && draft.cc.is_empty() {
+            return Err(SyncError::Protocol("新邮件没有收件人".into()));
+        }
+        let mut fields = Self::draft_fields(draft);
+        fields["subject"] = json!(subject.trim());
+        let url = format!("{}/v1.0/me/messages", self.config.graph);
+        let (status, created) = self.call("POST", &url, Some(&fields))?;
+        if status != 201 && status != 200 {
+            return Err(SyncError::Protocol(format!(
+                "无法创建新邮件草稿：{status} {}",
+                created["error"]["code"]
+            )));
+        }
+        let draft_id = created["id"].as_str().unwrap_or_default().to_string();
+        let message_id = created["internetMessageId"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_matches(['<', '>'])
+            .to_string();
+        let status = self.send_draft(&draft_id, &message_id);
+        Ok(SendReport {
+            message_id,
+            draft_id: Some(draft_id),
+            status,
+        })
+    }
+
     /// 发送一份草稿；失败或没有确认时到“已发送”核对。也用于“重试”。
     pub fn send_draft(&mut self, draft_id: &str, message_id: &str) -> SendStatus {
         let draft_id = message_path_id(draft_id);

@@ -13,6 +13,7 @@
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
 //!
+//! - `POST /v1.0/me/messages`：新建草稿（主题、收件人、正文）
 //! - `POST /v1.0/me/messages/{id}/createReplyAll`：生成带线程信息的回复草稿
 //! - `PATCH /v1.0/me/messages/{id}`：草稿可改 `toRecipients`、`ccRecipients`、`subject`、`body`
 //! - `POST /v1.0/me/messages/{id}/send`：发送草稿（移入“已发送”）
@@ -316,6 +317,11 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
             patch_message(mailbox, id, &body)
         }
+        (Method::Post, ["v1.0", "me", "messages"]) => {
+            let fields: Value =
+                serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            create_draft(mailbox, &fields)
+        }
         (Method::Post, ["v1.0", "me", "messages", id, "createReplyAll"]) => {
             let request_body: Value =
                 serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
@@ -587,6 +593,32 @@ fn recipients_of(list: &[mail_core::Mailbox]) -> Value {
             .map(|m| json!({ "emailAddress": { "name": m.display_name(), "address": m.address } }))
             .collect(),
     )
+}
+
+/// 新建草稿：使用请求中的主题、收件人和正文，生成新的 Message-ID。
+fn create_draft(mailbox: &Mailbox, fields: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut message = json!({
+        "subject": "",
+        "body": { "contentType": "HTML", "content": "" },
+        "toRecipients": [],
+        "ccRecipients": [],
+    });
+    for key in ["subject", "body", "toRecipients", "ccRecipients"] {
+        if let Some(value) = fields.get(key) {
+            message[key] = value.clone();
+        }
+    }
+    let Some(raw) = build_mime(&message, &mailbox.owner(), &Threading::fresh()) else {
+        return graph_error(400, "ErrorInvalidRecipients", "draft needs toRecipients");
+    };
+    match mailbox.append(Folder::Drafts, raw) {
+        Some(n) => {
+            let (messages, _) = mailbox.snapshot();
+            let m = messages.iter().find(|m| m.n == n).expect("just added");
+            json_response(201, &message_json(m))
+        }
+        None => graph_error(500, "ErrorInternalServerError", "could not create draft"),
+    }
 }
 
 /// 生成回复全部的草稿：收件人为原信的 Reply-To（没有时为发件人），抄送为原信其他收件人，去掉自己。

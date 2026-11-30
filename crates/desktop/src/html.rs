@@ -36,6 +36,20 @@ pub fn sanitize_email(html: &str) -> String {
             if element == "a" && attribute == "href" && value.trim_start().starts_with("data:") {
                 return None;
             }
+            // 协议检查先于这里执行，来信不能自己写出应用的协议。mailto: 改写后由应用打开新邮件。
+            if element == "a"
+                && attribute == "href"
+                && let Some(rest) = value
+                    .trim_start()
+                    .get(..7)
+                    .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+                    .map(|_| &value.trim_start()[7..])
+            {
+                return Some(Cow::Owned(format!(
+                    "{}{rest}",
+                    crate::newmsg::MAILTO_SCHEME
+                )));
+            }
             Some(Cow::Borrowed(value))
         });
     b.clean(html).to_string()
@@ -392,6 +406,19 @@ mod tests {
         assert!(clean.contains("style=\"color:red\""));
         assert!(clean.contains("https://tracker.example/pixel.gif"));
         assert!(clean.contains("rel=\"noopener noreferrer\""));
+    }
+
+    #[test]
+    fn mailto_links_are_routed_to_the_app_and_cannot_be_forged() {
+        let clean = sanitize_email(
+            "<a href=\"MAILTO:maya@example.com?subject=Hi\">a</a><a href=\"letterdesk-mailto:x@y.z\">b</a><a href=\"https://e.com\">c</a>",
+        );
+        assert!(
+            clean.contains("href=\"letterdesk-mailto:maya@example.com?subject=Hi\""),
+            "{clean}"
+        );
+        assert!(!clean.contains("x@y.z"), "{clean}");
+        assert!(clean.contains("href=\"https://e.com\""));
     }
 
     #[test]

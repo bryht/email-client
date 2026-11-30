@@ -575,7 +575,28 @@ pub fn reply_gmail(
     from: &mail_core::Mailbox,
     draft: &ReplyDraft,
 ) -> Result<SendReport, SyncError> {
-    let built = build_reply(original, from, draft)?;
+    send_built(config, from, build_reply(original, from, draft)?)
+}
+
+/// 发出一封新邮件；没有确认时同样到“已发送”核对。
+pub fn send_new_gmail(
+    config: &GmailConfig,
+    from: &mail_core::Mailbox,
+    subject: &str,
+    draft: &ReplyDraft,
+) -> Result<SendReport, SyncError> {
+    send_built(
+        config,
+        from,
+        crate::compose::build_new(from, subject, draft)?,
+    )
+}
+
+fn send_built(
+    config: &GmailConfig,
+    from: &mail_core::Mailbox,
+    built: crate::compose::BuiltMessage,
+) -> Result<SendReport, SyncError> {
     let status = match send_gmail(config, &from.address, &built.recipients, &built.raw) {
         Ok(()) => SendStatus::Sent,
         // 账号或收件人被拒：没有发出。

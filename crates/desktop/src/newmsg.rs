@@ -1,0 +1,568 @@
+//! 写新邮件（不是回复）：右栏的新邮件面板、本地草稿、发送，以及来信中 `mailto:` 链接的处理。
+//!
+//! 来信 HTML 清洗时把 `mailto:` 改写为 [`MAILTO_SCHEME`]。WebView 对 `mailto:` 的导航固定交给
+//! 系统邮件程序，自定义协议才会进入应用的导航处理，再经 [`deliver`] 送到界面打开新邮件。
+use crate::collection::Source;
+use crate::composer::{Composer, EDITOR_ID, js_string, read_dom};
+use crate::html::{clean_composer_html, html_to_text, text_to_html};
+use crate::reply::parse_list;
+use dioxus::prelude::*;
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use mail_store::compose::{self as store, NewDraft};
+use mail_sync::compose::ReplyDraft;
+use mail_sync::credentials::KeyringStore;
+use mail_sync::send::{SendReport, SendStatus};
+use std::sync::{Mutex, OnceLock};
+
+/// 清洗后的来信里 `mailto:` 链接使用的协议。
+pub const MAILTO_SCHEME: &str = "letterdesk-mailto:";
+
+type Channel = (
+    UnboundedSender<String>,
+    Mutex<Option<UnboundedReceiver<String>>>,
+);
+
+fn channel() -> &'static Channel {
+    static CHANNEL: OnceLock<Channel> = OnceLock::new();
+    CHANNEL.get_or_init(|| {
+        let (tx, rx) = unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// WebView 的导航处理：拦截改写过的 `mailto:` 链接，交给界面；其他导航照常处理。
+pub fn intercept_navigation(url: &str) -> bool {
+    match url.strip_prefix(MAILTO_SCHEME) {
+        Some(rest) => {
+            let _ = channel().0.unbounded_send(format!("mailto:{rest}"));
+            false
+        }
+        None => true,
+    }
+}
+
+/// 只能取一次：由界面根组件持有，逐个接收被点击的 `mailto:` 链接。
+pub fn take_mailto_receiver() -> Option<UnboundedReceiver<String>> {
+    channel().1.lock().ok()?.take()
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 按 RFC 6068 解析 `mailto:`：路径和 `to` 是收件人，另支持 `cc`、`subject`、`body`。
+/// `bcc` 等其他字段不支持，忽略。
+pub fn parse_mailto(url: &str) -> Option<NewDraft> {
+    let rest = url
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+        .map(|_| &url[7..])?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut to = vec![percent_decode(path)];
+    let mut cc = Vec::new();
+    let mut draft = NewDraft::default();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = percent_decode(value);
+        match key.to_ascii_lowercase().as_str() {
+            "to" => to.push(value),
+            "cc" => cc.push(value),
+            "subject" => draft.subject = value,
+            "body" => draft.html = text_to_html(&value),
+            _ => {}
+        }
+    }
+    let join = |list: Vec<String>| {
+        list.iter()
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    draft.to = join(to);
+    draft.cc = join(cc);
+    Some(draft)
+}
+
+/// 正在编辑的新邮件。保存在邮箱会话层，切换对话、重建界面时保留。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compose {
+    pub id: String,
+    /// 发件邮箱在 `Collection::sources` 中的位置。
+    pub source: usize,
+    pub draft: NewDraft,
+    /// 最近一次写入本地草稿的版本，下次保存时用于核对。
+    pub saved: Option<NewDraft>,
+    /// 上次未确认发出的结果；Outlook 重试时沿用同一份服务端草稿。
+    pub pending: Option<SendReport>,
+}
+
+impl Compose {
+    pub fn new(source: usize, draft: NewDraft) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            source,
+            draft,
+            saved: None,
+            pending: None,
+        }
+    }
+
+    fn is_blank(draft: &NewDraft) -> bool {
+        draft.to.trim().is_empty()
+            && draft.cc.trim().is_empty()
+            && draft.subject.trim().is_empty()
+            && html_to_text(&draft.html).trim().is_empty()
+    }
+
+    /// 把当前内容写入发件邮箱目录的本地草稿；全部为空时不保存。
+    pub fn store(&mut self, sources: &[Source]) -> Result<(), String> {
+        let Some(dir) = sources
+            .get(self.source)
+            .and_then(|s| s.directory.as_deref())
+        else {
+            return Ok(());
+        };
+        let next = (!Self::is_blank(&self.draft)).then(|| self.draft.clone());
+        if next == self.saved {
+            return Ok(());
+        }
+        store::save(dir, &self.id, self.saved.as_ref(), next.as_ref())
+            .map_err(|e| e.to_string())?;
+        self.saved = next;
+        Ok(())
+    }
+
+    /// 换发件邮箱：草稿从原邮箱目录移到新邮箱目录。
+    pub fn move_to(&mut self, source: usize, sources: &[Source]) -> Result<(), String> {
+        if source == self.source {
+            return Ok(());
+        }
+        if let (Some(old), Some(dir)) = (
+            self.saved.clone(),
+            sources
+                .get(self.source)
+                .and_then(|s| s.directory.as_deref()),
+        ) {
+            store::save(dir, &self.id, Some(&old), None).map_err(|e| e.to_string())?;
+        }
+        self.saved = None;
+        self.pending = None;
+        self.source = source;
+        self.store(sources)
+    }
+
+    /// 发出或放弃后删除本地草稿。
+    pub fn discard(&mut self, sources: &[Source]) -> Result<(), String> {
+        if let (Some(old), Some(dir)) = (
+            self.saved.clone(),
+            sources
+                .get(self.source)
+                .and_then(|s| s.directory.as_deref()),
+        ) {
+            store::save(dir, &self.id, Some(&old), None).map_err(|e| e.to_string())?;
+        }
+        self.saved = None;
+        Ok(())
+    }
+}
+
+/// 各邮箱目录中尚未发出的新邮件：(邮箱位置, 草稿标识, 内容)。
+pub fn saved_drafts(sources: &[Source]) -> Result<Vec<(usize, String, NewDraft)>, String> {
+    let mut all = Vec::new();
+    for (i, source) in sources.iter().enumerate() {
+        if let Some(dir) = &source.directory {
+            for (id, draft) in store::list(dir).map_err(|e| e.to_string())? {
+                all.push((i, id, draft));
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// 读取面板中屏幕上看到的内容。`only_idle` 为真时，光标在输入控件中则返回 None。
+pub async fn read_panel(only_idle: bool) -> Option<NewDraft> {
+    let values = read_dom(&format!(
+        "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true]')) return null;
+         const get = id => document.getElementById(id);
+         const to = get('new-to'), cc = get('new-cc'), subject = get('new-subject'), editor = get({});
+         return to && cc && subject && editor ? [to.value, cc.value, subject.value, editor.innerHTML] : null;",
+        js_string(EDITOR_ID)
+    ))
+    .await
+    .ok()?;
+    let [to, cc, subject, raw]: [String; 4] = serde_json::from_value(values).ok()?;
+    Some(NewDraft {
+        to,
+        cc,
+        subject,
+        html: clean_composer_html(&raw),
+    })
+}
+
+fn sender_label(source: &Source) -> String {
+    source
+        .account
+        .as_ref()
+        .map_or_else(|| "未配置账号".to_owned(), |a| a.address().to_owned())
+}
+
+fn summary(draft: &NewDraft) -> String {
+    let subject = if draft.subject.trim().is_empty() {
+        "（无主题）"
+    } else {
+        draft.subject.trim()
+    };
+    let to = if draft.to.trim().is_empty() {
+        "尚未填写收件人".to_owned()
+    } else {
+        format!("致 {}", draft.to.trim())
+    };
+    format!("{subject} · {to}")
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct NewMessageProps {
+    pub compose: Signal<Option<Compose>>,
+    pub sources: Vec<Source>,
+    pub my_name: Option<String>,
+    pub managed: bool,
+    pub syncing: bool,
+    /// 发送或同步进行中；为真时界面其他部分不能切换。
+    pub busy: Signal<bool>,
+    /// 确认发出后调用，触发同步让邮件出现在时间线里。
+    pub on_sent: EventHandler<()>,
+}
+
+#[component]
+pub fn NewMessage(props: NewMessageProps) -> Element {
+    let mut compose = props.compose;
+    let sources = use_signal(|| props.sources.clone());
+    let mut busy = props.busy;
+    let initial = use_hook(|| compose.peek().clone().expect("compose is open"));
+    let content = use_signal(|| clean_composer_html(&initial.draft.html));
+    let my_name = use_signal(|| props.my_name.clone());
+    let mut error = use_signal(|| None::<String>);
+    let mut status = use_signal(|| None::<(&'static str, String, bool)>);
+    let mut others = use_signal(|| saved_drafts(&sources.peek()));
+    let mut update = move |change: &dyn Fn(&mut Compose)| {
+        let mut state = compose.write();
+        let Some(state) = state.as_mut() else { return };
+        change(state);
+        match state.store(&sources.peek()) {
+            Ok(()) => error.set(None),
+            Err(e) => error.set(Some(format!("本地草稿保存失败：{e}"))),
+        }
+    };
+    // 空白新邮件先填收件人；预填了正文时编辑器会自行取得焦点。
+    let blank_to = initial.draft.to.trim().is_empty();
+    use_effect(move || {
+        if blank_to {
+            document::eval("setTimeout(() => document.getElementById('new-to')?.focus(), 50);");
+        }
+    });
+    use_effect(move || {
+        let html = content();
+        update(&|c| c.draft.html = html.clone());
+    });
+    let senders: Vec<(usize, String)> = props
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.account.is_some())
+        .map(|(i, s)| (i, sender_label(s)))
+        .collect();
+    let current = compose.read().clone();
+    let Some(current) = current else {
+        return rsx! {};
+    };
+    let can_send = props
+        .sources
+        .get(current.source)
+        .is_some_and(|s| s.account.is_some());
+    let managed = props.managed;
+    let on_sent = props.on_sent;
+    let send = move |_| {
+        if busy() {
+            return;
+        }
+        let Some(state) = compose.peek().clone() else {
+            return;
+        };
+        let Some(account) = sources
+            .peek()
+            .get(state.source)
+            .and_then(|s| s.account.clone())
+        else {
+            return;
+        };
+        let my_name = my_name.peek().clone();
+        busy.set(true);
+        spawn(async move {
+            // 读取屏幕上的内容，最后几个字可能还没有同步到 Rust。
+            if let Some(live) = read_panel(false).await {
+                update(&|c| c.draft = live.clone());
+            }
+            let Some(state) = compose.peek().clone() else {
+                busy.set(false);
+                return;
+            };
+            let html = state.draft.html.clone();
+            let text = html_to_text(&html);
+            let checked = match (parse_list(&state.draft.to), parse_list(&state.draft.cc)) {
+                (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => Err("请填写收件人。".into()),
+                _ if text.trim().is_empty() => Err("正文是空的。".into()),
+                (Ok(to), Ok(cc)) => Ok(ReplyDraft { to, cc, text, html }),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            };
+            let draft = match checked {
+                Ok(draft) => draft,
+                Err(e) => {
+                    status.set(Some(("error", e, false)));
+                    busy.set(false);
+                    return;
+                }
+            };
+            status.set(Some(("pending", "正在发送……".into(), false)));
+            let subject = state.draft.subject.clone();
+            let retry = state.pending.clone();
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let result = account.send_new(
+                    KeyringStore::for_desktop_account(managed),
+                    my_name.as_deref(),
+                    &subject,
+                    &draft,
+                    retry.as_ref(),
+                );
+                let _ = tx.send(result);
+            });
+            let (shown, report) = match rx.await {
+                Ok(Ok(report)) => (
+                    match &report.status {
+                        SendStatus::Sent => ("ok", "已发送。".to_owned(), false),
+                        SendStatus::SentConfirmedAfterError => (
+                            "ok",
+                            "已发送（连接中断后在“已发送”中核对确认）。".to_owned(),
+                            false,
+                        ),
+                        SendStatus::NotSent(e) => ("error", format!("未发送：{e}"), true),
+                        SendStatus::MaybeSent(e) => (
+                            "warn",
+                            format!(
+                                "可能已发送：{e}。重试前请先在其他设备上查看“已发送”，以免重复发送。"
+                            ),
+                            true,
+                        ),
+                    },
+                    Some(report),
+                ),
+                Ok(Err(e)) => (("error", format!("发送失败：{e}"), true), None),
+                Err(_) => (("error", "后台任务意外结束".to_owned(), true), None),
+            };
+            busy.set(false);
+            if shown.0 == "ok" {
+                let mut state = compose.write();
+                if let Some(state) = state.as_mut()
+                    && let Err(e) = state.discard(&sources.peek())
+                {
+                    error.set(Some(format!("已发送，但删除本地草稿失败：{e}")));
+                    status.set(Some(shown));
+                    return;
+                }
+                *state = None;
+                drop(state);
+                on_sent.call(());
+            } else {
+                update(&|c| c.pending = report.clone().filter(|r| r.draft_id.is_some()));
+                status.set(Some(shown));
+            }
+        });
+    };
+    let open_other = move |(source, id, draft): (usize, String, NewDraft)| {
+        if busy() {
+            return;
+        }
+        spawn(async move {
+            if let Some(live) = read_panel(false).await {
+                update(&|c| c.draft = live.clone());
+            }
+            compose.set(Some(Compose {
+                id,
+                source,
+                saved: Some(draft.clone()),
+                draft,
+                pending: None,
+            }));
+        });
+    };
+    let list = match &*others.read() {
+        Ok(list) => list
+            .iter()
+            .filter(|(_, id, _)| *id != current.id)
+            .cloned()
+            .collect::<Vec<_>>(),
+        Err(_) => Vec::new(),
+    };
+    rsx! {
+        div { class: "new-head",
+            h2 { "新邮件" }
+            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+                spawn(async move {
+                    if let Some(live) = read_panel(false).await {
+                        update(&|c| c.draft = live.clone());
+                    }
+                    if error.peek().is_none() { compose.set(None); }
+                });
+            }, "关闭" }
+            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+                let mut state = compose.write();
+                if let Some(c) = state.as_mut() {
+                    match c.discard(&sources.peek()) {
+                        Ok(()) => *state = None,
+                        Err(e) => error.set(Some(format!("删除本地草稿失败：{e}"))),
+                    }
+                }
+            }, "放弃" }
+        }
+        if let Err(e) = &*others.read() { div { class: "send-status error", "读取未发送的新邮件失败：{e}" } }
+        if !list.is_empty() {
+            div { class: "new-saved",
+                div { class: "ai-note", "其他未发送的新邮件（{list.len()}）" }
+                for (source, id, draft) in list {
+                    div { key: "{source}:{id}", class: "new-saved-row",
+                        span { "{summary(&draft)}" }
+                        if props.sources.len() > 1 { span { class: "ai-note", "{sender_label(&props.sources[source])}" } }
+                        button { class: "ghost small", disabled: busy(), aria_label: "继续编辑 {summary(&draft)}",
+                            onclick: move |_| open_other((source, id.clone(), draft.clone())), "继续编辑" }
+                    }
+                }
+            }
+        }
+        if let Some(e) = error() { div { class: "send-status error", "{e}" } }
+        div { class: "reply-bar",
+            label { class: "field",
+                span { "发件人" }
+                if senders.len() > 1 {
+                    select {
+                        id: "new-from", disabled: busy(),
+                        onchange: move |e| {
+                            let Ok(source) = e.value().parse::<usize>() else { return };
+                            let mut state = compose.write();
+                            if let Some(c) = state.as_mut() && let Err(e) = c.move_to(source, &sources.peek()) {
+                                error.set(Some(format!("切换发件邮箱失败：{e}")));
+                            }
+                            drop(state);
+                            others.set(saved_drafts(&sources.peek()));
+                        },
+                        for (i, label) in senders.iter().cloned() {
+                            option { value: "{i}", selected: i == current.source, "{label}" }
+                        }
+                    }
+                } else {
+                    span { class: "new-from", "{sender_label(&props.sources[current.source])}" }
+                }
+            }
+            label { class: "field",
+                span { "收件人" }
+                input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); } }
+            }
+            label { class: "field",
+                span { "抄送" }
+                input { id: "new-cc", disabled: busy(), initial_value: "{initial.draft.cc}",
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); } }
+            }
+            label { class: "field",
+                span { "主题" }
+                input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
+            }
+            div { class: "send-row",
+                button { class: "primary", disabled: busy() || props.syncing || !can_send, onclick: send,
+                    if busy() { "发送中…" } else { "发送" } }
+                if !can_send { span { class: "ai-note", "没有配置账号，只能撰写，不能发送。" } }
+                if let Some((kind, text, retry)) = status() {
+                    span { class: "send-status {kind}", role: "status", "{text}" }
+                    if retry && !busy() { button { class: "ghost", onclick: send, "重试" } }
+                }
+            }
+        }
+        div { inert: busy().then_some(""), style: "display:contents", Composer { content } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mailto_fields() {
+        let draft = parse_mailto(
+            "MAILTO:maya@example.com,%20alex@example.com?cc=bob@example.com&Subject=%E5%90%88%E5%90%8C%20v2&body=Line%201%0D%0A%0D%0ALine%202&bcc=hidden@example.com",
+        )
+        .unwrap();
+        assert_eq!(draft.to, "maya@example.com, alex@example.com");
+        assert_eq!(draft.cc, "bob@example.com");
+        assert_eq!(draft.subject, "合同 v2");
+        assert_eq!(draft.html, "<p>Line 1</p><p>Line 2</p>");
+        assert_eq!(
+            parse_mailto("mailto:?to=a@b.co&to=c@d.co").unwrap().to,
+            "a@b.co, c@d.co"
+        );
+        assert!(parse_mailto("https://example.com").is_none());
+        assert_eq!(parse_mailto("mailto:bad%zz").unwrap().to, "bad%zz");
+    }
+
+    #[test]
+    fn navigation_hands_rewritten_mailto_links_to_the_window() {
+        let mut rx = take_mailto_receiver().unwrap();
+        assert!(take_mailto_receiver().is_none());
+        assert!(intercept_navigation("about:srcdoc"));
+        assert!(!intercept_navigation(
+            "letterdesk-mailto:maya@example.com?subject=Hi"
+        ));
+        assert_eq!(rx.try_recv().unwrap(), "mailto:maya@example.com?subject=Hi");
+    }
+
+    #[test]
+    fn stores_moves_and_discards_local_drafts() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let sources: Vec<Source> = [one.path(), two.path()]
+            .iter()
+            .map(|d| Source {
+                account: None,
+                directory: Some(d.to_path_buf()),
+            })
+            .collect();
+        let mut compose = Compose::new(0, NewDraft::default());
+        compose.store(&sources).unwrap();
+        assert!(store::list(one.path()).unwrap().is_empty());
+        compose.draft.subject = "Plan".into();
+        compose.store(&sources).unwrap();
+        assert_eq!(saved_drafts(&sources).unwrap().len(), 1);
+        compose.move_to(1, &sources).unwrap();
+        assert!(store::list(one.path()).unwrap().is_empty());
+        assert_eq!(store::list(two.path()).unwrap()[0].1.subject, "Plan");
+        compose.discard(&sources).unwrap();
+        assert!(saved_drafts(&sources).unwrap().is_empty());
+    }
+}

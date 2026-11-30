@@ -13,7 +13,7 @@ use crate::compose::ReplyDraft;
 use crate::credentials::{
     SecretStore, load_outlook_tokens, save_gmail_password, save_outlook_tokens,
 };
-use crate::gmail::{GmailConfig, reply_gmail, sync_gmail_to_dir};
+use crate::gmail::{GmailConfig, reply_gmail, send_new_gmail, sync_gmail_to_dir};
 use crate::maildir::{SyncStats, sync_outlook_to_dir};
 use crate::oauth::{OutlookConfig, begin_login};
 use crate::outlook::OutlookClient;
@@ -254,6 +254,42 @@ impl AccountConfig {
             });
         let _ = save_outlook_tokens(store, self.address(), client.tokens());
         result
+    }
+
+    /// 发出一封新邮件。`retry` 是上一次未确认发出的结果：Outlook 沿用已创建的草稿重新发送，
+    /// 避免在草稿箱留下重复的邮件；Gmail 重新生成并发出。
+    pub fn send_new(
+        &self,
+        store: &dyn SecretStore,
+        from_name: Option<&str>,
+        subject: &str,
+        draft: &ReplyDraft,
+        retry: Option<&SendReport>,
+    ) -> Result<SendReport, SyncError> {
+        match self {
+            AccountConfig::Outlook { .. } => {
+                let mut client = self.outlook_client(store, LoginMode::Interactive)?;
+                let report = match retry {
+                    Some(SendReport {
+                        draft_id: Some(id),
+                        message_id,
+                        ..
+                    }) => SendReport {
+                        status: client.send_draft(id, message_id),
+                        message_id: message_id.clone(),
+                        draft_id: Some(id.clone()),
+                    },
+                    _ => client.send_new(subject, draft)?,
+                };
+                let _ = save_outlook_tokens(store, self.address(), client.tokens());
+                Ok(report)
+            }
+            AccountConfig::Gmail { .. } => {
+                let config = self.gmail_config(store)?.expect("gmail account");
+                let from = Mailbox::new(from_name, self.address());
+                send_new_gmail(&config, &from, subject, draft)
+            }
+        }
     }
 
     /// 回复 `original`。`original_id` 是原信的服务端标识，Outlook 用它找到原信。

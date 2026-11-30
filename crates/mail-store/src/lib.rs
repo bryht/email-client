@@ -1,4 +1,5 @@
 //! 一个同步目录对应一个 SQLite 邮箱。每个文件夹的邮件变更和检查点一起提交。
+pub mod compose;
 pub mod drafts;
 pub mod search;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
