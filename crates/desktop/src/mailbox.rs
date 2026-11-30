@@ -1,6 +1,7 @@
 //! 将邮箱草稿与原信关联，在用户同步邮箱时交换本地和远端版本。
 use crate::{html, reply};
 use mail_core::Email;
+use mail_store::compose::{self as new_drafts, NewDraft, PublishedNew, RemoteNew};
 use mail_store::drafts::{self, LocalDraft, Published, RemoteDraft};
 use mail_sync::account::{AccountConfig, LoginMode};
 use mail_sync::compose::{ReplyDraft, reply_subject};
@@ -14,6 +15,10 @@ struct Snapshot {
     remote: BTreeMap<String, RemoteDraft>,
     blocked: BTreeSet<String>,
     skipped: BTreeSet<String>,
+    /// 可在 Letterdesk 编辑的新邮件和转发草稿，按服务端键。
+    new_remote: BTreeMap<String, RemoteNew>,
+    /// 无法完整编辑的新邮件草稿（密送、多个正文、无法还原的附件）。
+    new_blocked: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -43,6 +48,63 @@ impl Snapshot {
             let Some(mime) = mail_parser::MessageParser::default().parse(&raw) else {
                 continue;
             };
+            // 新邮件（没有 In-Reply-To）和转发（引用唯一一封本地原信）按新邮件草稿处理。
+            let forward_of = mime.in_reply_to().as_text_list().and_then(|ids| {
+                let email = Email::parse(&raw).ok()?;
+                if !conversation::is_forward(&email) {
+                    return None;
+                }
+                let found: Vec<_> = ids
+                    .iter()
+                    .flat_map(|mid| originals.get(mid.as_ref()).into_iter().flatten())
+                    .collect();
+                match found.as_slice() {
+                    [original] => Some(original.1.clone()),
+                    _ => None,
+                }
+            });
+            if mime.in_reply_to().as_text_list().is_none() || forward_of.is_some() {
+                snapshot.skipped.remove(&key);
+                let Ok(email) = Email::parse(&raw) else {
+                    snapshot.new_blocked.insert(key);
+                    continue;
+                };
+                // Outlook 发送的是服务端草稿本身，附件留在服务端；Gmail 只能还原转发原信的附件。
+                let attachments_ok = mime.attachment_count() == 0
+                    || matches!(account, AccountConfig::Outlook { .. })
+                    || forward_of.is_some();
+                if !email.from.address.eq_ignore_ascii_case(account.address())
+                    || mime.bcc().is_some()
+                    || mime.text_body_count() > 1
+                    || mime.html_body_count() > 1
+                    || !attachments_ok
+                {
+                    snapshot.new_blocked.insert(key);
+                    continue;
+                }
+                snapshot.new_remote.insert(
+                    key.clone(),
+                    RemoteNew {
+                        message_id: email.message_id.clone(),
+                        location,
+                        anchor: mime
+                            .header_raw(mail_sync::compose::DRAFT_ANCHOR)
+                            .map(|v| v.trim().to_owned())
+                            .filter(|v| mail_sync::compose::valid_anchor(v)),
+                        key,
+                        content: NewDraft {
+                            to: reply::format_list(&email.to),
+                            cc: reply::format_list(&email.cc),
+                            subject: email.subject.clone(),
+                            html: html::clean_composer_html(
+                                email.html.trim_end_matches(['\r', '\n']),
+                            ),
+                            forward: forward_of,
+                        },
+                    },
+                );
+                continue;
+            }
             let Some(parents) = mime.in_reply_to().as_text_list() else {
                 continue;
             };
@@ -101,6 +163,80 @@ impl Snapshot {
         drafts::reconcile(dir, &self.remote, &self.blocked, &self.skipped, published)
             .map_err(|e| e.to_string())
     }
+}
+
+/// 新邮件草稿的发信内容。没有收件人的草稿只保存在本机，返回 None。
+fn outgoing_new(value: &NewDraft) -> Result<Option<ReplyDraft>, String> {
+    let html = html::clean_composer_html(&value.html);
+    let to = reply::parse_list(&value.to)?;
+    let cc = reply::parse_list(&value.cc)?;
+    if to.is_empty() && cc.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ReplyDraft {
+        to,
+        cc,
+        text: html::html_to_text(&html),
+        html,
+    }))
+}
+
+/// 转发要用到的原信：解析结果、MIME 原文和标识。
+pub type ForwardSource = (Email, Vec<u8>, String);
+
+pub fn forward_source(dir: &Path, id: &str) -> Result<ForwardSource, String> {
+    let raw = mail_store::read_message(dir, &format!("{id}.eml"))
+        .map_err(|e| e.to_string())?
+        .ok_or("本地邮箱中找不到原信，可能已被删除")?;
+    let email = Email::parse(&raw).map_err(|e| e.to_string())?;
+    Ok((email, raw, id.to_owned()))
+}
+
+fn as_forward(source: &Option<ForwardSource>) -> Option<mail_sync::account::Forward<'_>> {
+    source
+        .as_ref()
+        .map(|(original, raw, id)| mail_sync::account::Forward { original, id, raw })
+}
+
+/// 发出一封新邮件或转发。已同步到邮箱的草稿先核对服务端版本：Outlook 发送同一封服务端草稿，
+/// Gmail 照常发出，下次同步清理邮箱中的草稿。
+#[allow(clippy::too_many_arguments)]
+pub fn send_new(
+    account: &AccountConfig,
+    store: &dyn SecretStore,
+    dir: Option<&Path>,
+    id: &str,
+    from_name: Option<&str>,
+    subject: &str,
+    draft: &ReplyDraft,
+    forward: Option<ForwardSource>,
+    retry: Option<&mail_sync::send::SendReport>,
+) -> Result<mail_sync::send::SendReport, mail_sync::SyncError> {
+    let protocol = mail_sync::SyncError::Protocol;
+    let base = match (dir, retry) {
+        (Some(dir), None) => new_drafts::baseline(dir, id).map_err(|e| protocol(e.to_string()))?,
+        _ => None,
+    };
+    if let (Some(dir), Some(base)) = (dir, &base) {
+        account.sync(store, dir)?;
+        let now = Snapshot::read(dir, account).map_err(protocol)?;
+        if now.new_remote.get(&base.key) != Some(base) {
+            return Err(protocol(
+                "邮箱草稿已改变，请先点击“同步”并核对要发送的版本".into(),
+            ));
+        }
+        if matches!(account, AccountConfig::Outlook { .. }) {
+            return account.send_saved_new_outlook(store, base, subject, draft);
+        }
+    }
+    account.send_new(
+        store,
+        from_name,
+        subject,
+        draft,
+        as_forward(&forward).as_ref(),
+        retry,
+    )
 }
 
 pub struct SyncResult {
@@ -223,12 +359,67 @@ pub fn sync(
             Err(e) => errors.push(e.to_string()),
         }
     }
+    // 新邮件和转发草稿：先采用服务端的变化，再写入本地的修改。
+    copies += new_drafts::reconcile(dir, &snapshot.new_remote, &BTreeMap::new())
+        .map_err(|e| e.to_string())?;
+    let mut published_new = BTreeMap::new();
+    for (id, base, local) in new_drafts::pending(dir).map_err(|e| e.to_string())? {
+        let (draft, forward) = match &local {
+            Some(value) => match outgoing_new(value) {
+                Ok(None) => continue,
+                Ok(Some(draft)) => {
+                    let forward = value
+                        .forward
+                        .as_deref()
+                        .map(|original| forward_source(dir, original))
+                        .transpose();
+                    match forward {
+                        Ok(forward) => (Some(draft), forward),
+                        Err(e) => {
+                            errors.push(e);
+                            continue;
+                        }
+                    }
+                }
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            },
+            None => (None, None),
+        };
+        let subject = local.as_ref().map(|l| l.subject.as_str()).unwrap_or("");
+        match connection.write_new_draft(
+            dir,
+            &id,
+            base.as_ref(),
+            subject,
+            draft.as_ref(),
+            as_forward(&forward).as_ref(),
+        ) {
+            Ok(revision) => {
+                writes += 1;
+                if let (Some(revision), Some(value)) = (revision, local) {
+                    published_new.insert(
+                        id,
+                        PublishedNew {
+                            revision,
+                            sent_content: value,
+                        },
+                    );
+                }
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
     if writes > 0 {
         connection
             .sync(dir, false)
             .map_err(|e| format!("已写入 {writes} 份邮箱草稿，等待下次同步核对：{e}"))?;
         snapshot = Snapshot::read(dir, account)?;
         copies += snapshot.reconcile(dir, &published)?;
+        copies += new_drafts::reconcile(dir, &snapshot.new_remote, &published_new)
+            .map_err(|e| e.to_string())?;
     }
     let mut status = format!(
         "同步完成：新增 {}，删除 {}，写入或清理草稿 {writes}",
@@ -237,7 +428,10 @@ pub fn sync(
     if copies > 0 {
         status.push_str(&format!("；已保留 {copies} 份本地副本"));
     }
-    if !snapshot.skipped.is_empty() || !snapshot.blocked.is_empty() {
+    if !snapshot.skipped.is_empty()
+        || !snapshot.blocked.is_empty()
+        || !snapshot.new_blocked.is_empty()
+    {
         status.push_str("；部分草稿需在邮箱中编辑");
     }
     if let Some(error) = errors.first() {
@@ -358,6 +552,168 @@ mod tests {
         assert!(drafts::load(phone.path()).unwrap().is_empty());
     }
 
+    /// 新邮件与转发草稿在两台设备之间经邮箱草稿箱交换。
+    fn new_exchange(account: &AccountConfig, store: &MemoryStore, mb: &Mailbox) {
+        let raw = b"From: dana@example.com\r\nTo: lin@example.com\r\nSubject: Report\r\nMessage-ID: <report@test>\r\n\r\nNumbers";
+        mb.deliver(raw.to_vec()).unwrap();
+        let computer = tempfile::tempdir().unwrap();
+        let phone = tempfile::tempdir().unwrap();
+        let dir = computer.path();
+        let remote_drafts = || {
+            mb.snapshot()
+                .0
+                .into_iter()
+                .filter(|m| !m.deleted && m.folder == Folder::Drafts)
+                .map(|m| m.email)
+                .collect::<Vec<_>>()
+        };
+        let before = remote_drafts().len();
+        let first = synced(account, store, dir);
+        let report = first
+            .messages
+            .iter()
+            .find(|(e, _)| e.subject == "Report")
+            .unwrap()
+            .1
+            .clone();
+        let plan = NewDraft {
+            to: "maya@example.com".into(),
+            subject: "Plan".into(),
+            html: "<p>v1</p>".into(),
+            ..Default::default()
+        };
+        let unaddressed = NewDraft {
+            subject: "Later".into(),
+            ..Default::default()
+        };
+        let forward = NewDraft {
+            to: "erin@example.com".into(),
+            subject: "Fwd: Report".into(),
+            html: "<p>FYI</p>".into(),
+            forward: Some(report.clone()),
+            ..Default::default()
+        };
+        new_drafts::save(dir, "plan", None, Some(&plan)).unwrap();
+        new_drafts::save(dir, "later", None, Some(&unaddressed)).unwrap();
+        new_drafts::save(dir, "fwd", None, Some(&forward)).unwrap();
+        synced(account, store, dir);
+        // 没有收件人的草稿留在本机；另外两份写入草稿箱。
+        assert_eq!(remote_drafts().len(), before + 2);
+        assert!(
+            remote_drafts()
+                .iter()
+                .any(|e| e.subject == "Fwd: Report"
+                    && e.in_reply_to == vec!["report@test".to_owned()])
+        );
+        assert_eq!(
+            new_drafts::pending(dir).unwrap().len(),
+            1,
+            "只剩没有收件人的草稿"
+        );
+
+        let other = synced(account, store, phone.path());
+        assert!(!other.status.contains("需在邮箱中编辑"), "{}", other.status);
+        let imported = new_drafts::list(phone.path()).unwrap();
+        let (phone_plan, phone_value) = imported
+            .iter()
+            .find(|(_, d)| d.subject == "Plan")
+            .cloned()
+            .unwrap();
+        assert_eq!(phone_value.html, "<p>v1</p>");
+        assert!(
+            imported
+                .iter()
+                .any(|(_, d)| d.forward.as_deref() == Some(report.as_str()))
+        );
+
+        // 手机改主题，电脑同时改正文：电脑采用邮箱版本并另存本地副本。
+        let mobile = NewDraft {
+            subject: "Plan v2".into(),
+            ..phone_value.clone()
+        };
+        new_drafts::save(phone.path(), &phone_plan, Some(&phone_value), Some(&mobile)).unwrap();
+        synced(account, store, phone.path());
+        let local = new_drafts::list(dir)
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| id == "plan")
+            .unwrap()
+            .1;
+        let desktop = NewDraft {
+            html: "<p>desktop</p>".into(),
+            ..local.clone()
+        };
+        new_drafts::save(dir, "plan", Some(&local), Some(&desktop)).unwrap();
+        let result = synced(account, store, dir);
+        assert!(result.status.contains("1 份本地副本"), "{}", result.status);
+        let drafts = new_drafts::list(dir).unwrap();
+        let canonical = drafts
+            .iter()
+            .find(|(id, _)| id == "plan")
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(canonical.subject, "Plan v2");
+        let (copy_id, copy) = drafts
+            .iter()
+            .find(|(_, d)| d.html == "<p>desktop</p>")
+            .cloned()
+            .unwrap();
+        new_drafts::save(dir, &copy_id, Some(&copy), None).unwrap();
+
+        // 发出已同步的草稿：Outlook 发送服务端草稿本身，Gmail 发出后下次同步清理草稿箱。
+        let draft = outgoing_new(&canonical).unwrap().unwrap();
+        let report_sent = send_new(
+            account,
+            store,
+            Some(dir),
+            "plan",
+            None,
+            "Plan v2",
+            &draft,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(report_sent.status.is_sent());
+        new_drafts::save(dir, "plan", Some(&canonical), None).unwrap();
+        synced(account, store, dir);
+        assert!(
+            !remote_drafts()
+                .iter()
+                .any(|e| e.subject.starts_with("Plan"))
+        );
+        let sent: Vec<_> = mb
+            .snapshot()
+            .0
+            .into_iter()
+            .filter(|m| !m.deleted && m.folder == Folder::Sent && m.email.subject == "Plan v2")
+            .collect();
+        assert_eq!(sent.len(), 1);
+        synced(account, store, phone.path());
+        assert!(
+            !new_drafts::list(phone.path())
+                .unwrap()
+                .iter()
+                .any(|(_, d)| d.subject.starts_with("Plan"))
+        );
+
+        // 手机放弃转发草稿后，电脑同步时一并删除。
+        let (fwd_id, fwd) = new_drafts::list(phone.path())
+            .unwrap()
+            .into_iter()
+            .find(|(_, d)| d.forward.is_some())
+            .unwrap();
+        new_drafts::save(phone.path(), &fwd_id, Some(&fwd), None).unwrap();
+        synced(account, store, phone.path());
+        assert!(!remote_drafts().iter().any(|e| e.subject == "Fwd: Report"));
+        synced(account, store, dir);
+        assert_eq!(
+            new_drafts::list(dir).unwrap(),
+            vec![("later".to_owned(), unaddressed)]
+        );
+    }
+
     #[test]
     fn gmail_drafts_across_two_mailboxes() {
         let mb = Mailbox::new(ADDRESS, "Lin");
@@ -371,6 +727,7 @@ mod tests {
         let store = MemoryStore::default();
         save_gmail_password(&store, ADDRESS, APP_PASSWORD).unwrap();
         exchange(&account, &store, &mb);
+        new_exchange(&account, &store, &mb);
     }
 
     #[test]
@@ -404,6 +761,7 @@ mod tests {
             old_uid: old as u32,
             parent: "p@test".into(),
             message_id: "new@test".into(),
+            old_message_id: None,
         };
         drafts::record_replacement(dir.path(), ADDRESS, &intent).unwrap();
         account.sync_for_draft_exchange(&store, dir.path()).unwrap();
@@ -419,6 +777,48 @@ mod tests {
             .map(|m| m.n)
             .collect();
         assert_eq!(live, vec![other, new]);
+        assert!(
+            drafts::pending_replacements(dir.path(), ADDRESS)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn gmail_recovers_an_interrupted_new_draft_replacement() {
+        let mb = Mailbox::new(ADDRESS, "Lin");
+        let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
+        let account = AccountConfig::Gmail {
+            address: ADDRESS.into(),
+            mock: Some(format!("127.0.0.1:{}:1", server.port)),
+            days: Some(0),
+        };
+        let store = MemoryStore::default();
+        save_gmail_password(&store, ADDRESS, APP_PASSWORD).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let raw = |id: &str| {
+            format!("From: lin@example.com\r\nTo: maya@example.com\r\nSubject: Plan\r\nX-Letterdesk-Draft: plan\r\nMessage-ID: <{id}>\r\n\r\n{id}").into_bytes()
+        };
+        let old = mb.append(Folder::Drafts, raw("v1@test")).unwrap();
+        let new = mb.append(Folder::Drafts, raw("v2@test")).unwrap();
+        let intent = drafts::ImapReplacement {
+            folder: "[Gmail]/Drafts".into(),
+            validity: 1,
+            old_uid: old as u32,
+            parent: String::new(),
+            message_id: "v2@test".into(),
+            old_message_id: Some("v1@test".into()),
+        };
+        drafts::record_replacement(dir.path(), ADDRESS, &intent).unwrap();
+        account.sync_for_draft_exchange(&store, dir.path()).unwrap();
+        let live: Vec<_> = mb
+            .snapshot()
+            .0
+            .into_iter()
+            .filter(|m| !m.deleted)
+            .map(|m| m.n)
+            .collect();
+        assert_eq!(live, vec![new]);
         assert!(
             drafts::pending_replacements(dir.path(), ADDRESS)
                 .unwrap()
@@ -445,5 +845,6 @@ mod tests {
         let store = MemoryStore::default();
         save_outlook_tokens(&store, ADDRESS, &tokens).unwrap();
         exchange(&account, &store, &mb);
+        new_exchange(&account, &store, &mb);
     }
 }

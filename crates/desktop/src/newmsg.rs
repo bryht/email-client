@@ -113,6 +113,8 @@ pub struct Compose {
     pub saved: Option<NewDraft>,
     /// 上次未确认发出的结果；Outlook 重试时沿用同一份服务端草稿。
     pub pending: Option<SendReport>,
+    /// 同步改写了本地草稿时递增，界面据此重建面板。
+    pub version: u64,
 }
 
 impl Compose {
@@ -123,6 +125,32 @@ impl Compose {
             draft,
             saved: None,
             pending: None,
+            version: 0,
+        }
+    }
+
+    /// 同步之后按本地草稿刷新：内容被服务端版本替换时更新面板；草稿已在别处发出或删除时返回 false。
+    pub fn refresh(&mut self, sources: &[Source]) -> Result<bool, String> {
+        let Some(dir) = sources
+            .get(self.source)
+            .and_then(|s| s.directory.as_deref())
+        else {
+            return Ok(true);
+        };
+        let stored = store::list(dir)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|(id, _)| *id == self.id)
+            .map(|(_, d)| d);
+        match stored {
+            Some(d) if Some(&d) != self.saved.as_ref() => {
+                self.draft = d.clone();
+                self.saved = Some(d);
+                self.version += 1;
+                Ok(true)
+            }
+            Some(_) => Ok(true),
+            None => Ok(self.saved.is_none()),
         }
     }
 
@@ -270,17 +298,17 @@ pub fn forward_draft(email: &Email, id: &str) -> NewDraft {
     }
 }
 
-/// 读取要转发的原信（MIME 原文和解析结果）。
-fn forwarded(sources: &[Source], source: usize, id: &str) -> Result<(Email, Vec<u8>), String> {
+/// 读取要转发的原信（解析结果、MIME 原文和标识）。
+fn forwarded(
+    sources: &[Source],
+    source: usize,
+    id: &str,
+) -> Result<crate::mailbox::ForwardSource, String> {
     let dir = sources
         .get(source)
         .and_then(|s| s.directory.as_deref())
         .ok_or("没有本地邮箱，无法转发")?;
-    let raw = mail_store::read_message(dir, &format!("{id}.eml"))
-        .map_err(|e| e.to_string())?
-        .ok_or("本地邮箱中找不到原信，可能已被删除")?;
-    let email = Email::parse(&raw).map_err(|e| e.to_string())?;
-    Ok((email, raw))
+    crate::mailbox::forward_source(dir, id)
 }
 
 fn summary(draft: &NewDraft) -> String {
@@ -323,7 +351,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         let id = initial.draft.forward.as_ref()?;
         props.sources.get(initial.source)?.account.as_ref()?;
         Some(match forwarded(&props.sources, initial.source, id) {
-            Ok((_, raw)) => {
+            Ok((_, raw, _)) => {
                 let count = mail_parser::MessageParser::default()
                     .parse(&raw)
                     .map_or(0, |m| m.attachment_count());
@@ -423,9 +451,16 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             status.set(Some(("pending", "正在发送……".into(), false)));
             let subject = state.draft.subject.clone();
             let retry = state.pending.clone();
-            let forward = state.draft.forward.clone().map(|id| {
-                forwarded(&sources.peek(), state.source, &id).map(|(email, raw)| (email, raw, id))
-            });
+            let forward = state
+                .draft
+                .forward
+                .clone()
+                .map(|id| forwarded(&sources.peek(), state.source, &id));
+            let dir = sources
+                .peek()
+                .get(state.source)
+                .and_then(|s| s.directory.clone());
+            let id = state.id.clone();
             let forward = match forward.transpose() {
                 Ok(forward) => forward,
                 Err(e) => {
@@ -436,15 +471,15 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             };
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
-                let forward = forward
-                    .as_ref()
-                    .map(|(original, raw, id)| mail_sync::account::Forward { original, id, raw });
-                let result = account.send_new(
+                let result = crate::mailbox::send_new(
+                    &account,
                     KeyringStore::for_desktop_account(managed),
+                    dir.as_deref(),
+                    &id,
                     my_name.as_deref(),
                     &subject,
                     &draft,
-                    forward.as_ref(),
+                    forward,
                     retry.as_ref(),
                 );
                 let _ = tx.send(result);
@@ -505,6 +540,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 saved: Some(draft.clone()),
                 draft,
                 pending: None,
+                version: 0,
             }));
         });
     };

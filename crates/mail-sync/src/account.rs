@@ -299,6 +299,34 @@ impl AccountConfig {
         }
     }
 
+    /// 发送已经同步过的 Outlook 新邮件或转发草稿：按版本写入最新内容后发送同一封草稿，
+    /// 服务端保留的转发附件随之发出。
+    pub fn send_saved_new_outlook(
+        &self,
+        store: &dyn SecretStore,
+        remote: &mail_store::compose::RemoteNew,
+        subject: &str,
+        draft: &ReplyDraft,
+    ) -> Result<SendReport, SyncError> {
+        let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
+            return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
+        };
+        let message_id = remote
+            .message_id
+            .clone()
+            .ok_or_else(|| SyncError::Protocol("缺少 Outlook 草稿的 Message-ID".into()))?;
+        let mut client = self.outlook_client(store, LoginMode::Interactive)?;
+        let result = client
+            .write_new_draft(Some((&remote.key, etag)), None, subject, Some(draft))
+            .map(|_| SendReport {
+                status: client.send_draft(&remote.key, &message_id),
+                message_id: message_id.clone(),
+                draft_id: Some(remote.key.clone()),
+            });
+        let _ = save_outlook_tokens(store, self.address(), client.tokens());
+        result
+    }
+
     /// 回复 `original`。`original_id` 是原信的服务端标识，Outlook 用它找到原信。
     pub fn reply(
         &self,
@@ -399,6 +427,65 @@ impl SyncConnection<'_> {
         unread.remove(&key);
         update.commit()?;
         Ok(())
+    }
+
+    /// 写入、更新或清理一封新邮件（或转发）草稿，返回用于确认的版本：
+    /// Outlook 为 ETag，Gmail 为新版本的 Message-ID。`forward` 只在新建转发时使用。
+    pub fn write_new_draft(
+        &mut self,
+        dir: &Path,
+        id: &str,
+        existing: Option<&mail_store::compose::RemoteNew>,
+        subject: &str,
+        draft: Option<&ReplyDraft>,
+        forward: Option<&Forward<'_>>,
+    ) -> Result<Option<String>, SyncError> {
+        use mail_store::DraftLocation;
+        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
+        match &mut self.provider {
+            Provider::Outlook(client) => {
+                let target = existing
+                    .map(|r| match &r.location {
+                        DraftLocation::Outlook { etag: Some(etag) } => {
+                            Ok((r.key.as_str(), etag.as_str()))
+                        }
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                client.write_new_draft(target, forward.map(|f| f.id), subject, draft)
+            }
+            Provider::Gmail(config) => {
+                let target = existing
+                    .map(|r| match (&r.location, &r.message_id) {
+                        (
+                            DraftLocation::Gmail {
+                                folder,
+                                validity,
+                                uid,
+                            },
+                            Some(id),
+                        ) => Ok((folder.as_str(), *validity, *uid, id.as_str())),
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                let from = Mailbox::new(None, self.address);
+                let built = draft
+                    .map(|d| match forward {
+                        Some(f) => crate::compose::build_forward(
+                            f.original,
+                            &crate::compose::original_attachments(f.raw),
+                            &from,
+                            subject,
+                            d,
+                            Some(id),
+                        ),
+                        None => crate::compose::build_new(&from, subject, d, Some(id)),
+                    })
+                    .transpose()?;
+                crate::gmail::write_new_draft(config, target, built.as_ref(), dir)?;
+                Ok(built.map(|b| b.message_id))
+            }
+        }
     }
 
     pub fn write_reply_draft(

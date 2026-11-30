@@ -266,6 +266,9 @@ pub struct ImapReplacement {
     pub old_uid: u32,
     pub parent: String,
     pub message_id: String,
+    /// 新邮件草稿没有原信，按旧版本的 Message-ID 核对；回信草稿为空，按 `parent` 核对。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_message_id: Option<String>,
 }
 
 pub fn record_replacement(

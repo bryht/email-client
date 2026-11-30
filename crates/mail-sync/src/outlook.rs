@@ -326,6 +326,65 @@ impl OutlookClient {
         }
     }
 
+    /// 新邮件或转发草稿：创建（转发用 `createForward` 保留原信附件）、按 ETag 更新或删除。
+    /// 返回服务端确认的新 ETag。
+    pub fn write_new_draft(
+        &mut self,
+        existing: Option<(&str, &str)>,
+        forward_of: Option<&str>,
+        subject: &str,
+        draft: Option<&ReplyDraft>,
+    ) -> Result<Option<String>, SyncError> {
+        let base = format!("{}/v1.0/me/messages", self.config.graph);
+        let fields = draft.map(|d| {
+            let mut fields = Self::draft_fields(d);
+            fields["subject"] = json!(subject.trim());
+            fields
+        });
+        let (status, body) = match (existing, fields) {
+            (None, Some(fields)) => match forward_of {
+                None => self.call("POST", &base, Some(&fields))?,
+                Some(original) => {
+                    let (status, created) = self.call(
+                        "POST",
+                        &format!("{base}/{}/createForward", message_path_id(original)),
+                        Some(&json!({})),
+                    )?;
+                    if status != 201 && status != 200 {
+                        return Err(SyncError::Protocol(format!(
+                            "无法创建转发草稿：{status} {}",
+                            created["error"]["code"]
+                        )));
+                    }
+                    let id = created["id"].as_str().unwrap_or_default();
+                    self.call(
+                        "PATCH",
+                        &format!("{base}/{}", message_path_id(id)),
+                        Some(&fields),
+                    )?
+                }
+            },
+            (Some((id, etag)), fields) => {
+                let url = format!("{base}/{}", message_path_id(id));
+                self.conditional_call(
+                    if fields.is_some() { "PATCH" } else { "DELETE" },
+                    &url,
+                    fields.as_ref(),
+                    Some(etag),
+                )?
+            }
+            (None, None) => return Ok(None),
+        };
+        match status {
+            200 | 201 | 204 => Ok(body["@odata.etag"].as_str().map(String::from)),
+            404 | 412 => Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into())),
+            _ => Err(SyncError::Protocol(format!(
+                "保存邮箱草稿失败 {status} {}",
+                body["error"]["code"]
+            ))),
+        }
+    }
+
     /// 回复全部：先用 `createReplyAll` 生成带线程信息的草稿，写入用户确认的收件人和正文，再发送。
     /// `original_id` 是原信的 Graph id。
     pub fn reply_all(

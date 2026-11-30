@@ -459,14 +459,19 @@ async fn recover_replacements(
     let mailbox = session.select(folder).await.map_err(imap_err)?;
     for intent in intents {
         if folder == intent.folder && mailbox.uid_validity == Some(intent.validity) {
-            let parents = session
-                .uid_search(format!("HEADER In-Reply-To \"<{}>\"", intent.parent))
-                .await
-                .map_err(imap_err)?;
+            let anchor = match &intent.old_message_id {
+                Some(old) => format!("HEADER Message-ID \"<{old}>\""),
+                None => format!("HEADER In-Reply-To \"<{}>\"", intent.parent),
+            };
+            let mut parents = session.uid_search(anchor).await.map_err(imap_err)?;
             let appended = session
                 .uid_search(format!("HEADER Message-ID \"<{}>\"", intent.message_id))
                 .await
                 .map_err(imap_err)?;
+            // 新邮件草稿的新旧版本 Message-ID 不同，按两者合在一起核对。
+            if intent.old_message_id.is_some() {
+                parents.extend(appended.iter().copied());
+            }
             if parents.len() == 2
                 && parents.contains(&intent.old_uid)
                 && appended.len() == 1
@@ -547,6 +552,7 @@ pub fn write_reply_draft(
                 old_uid,
                 parent: parent.into(),
                 message_id: built.message_id.clone(),
+                old_message_id: None,
             });
         if let Some(intent) = &intent {
             drafts::record_replacement(dir, &config.user.to_lowercase(), intent)?;
@@ -558,6 +564,83 @@ pub fn write_reply_draft(
                 .map_err(imap_err)?;
         }
         if let Some((_, _, uid)) = existing {
+            delete_uid(&mut session, uid).await?;
+        }
+        if let Some(intent) = intent {
+            drafts::finish_replacement(dir, &intent.message_id)?;
+        }
+        let _ = session.logout().await;
+        Ok(())
+    })
+}
+
+fn safe_message_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\' | '<' | '>'))
+}
+
+/// 新邮件草稿：按旧版本的 Message-ID 核对 UID，先追加新版本，再清除旧 UID。
+/// `existing` 为（文件夹、UIDVALIDITY、UID、Message-ID）。
+pub fn write_new_draft(
+    config: &GmailConfig,
+    existing: Option<(&str, u32, u32, &str)>,
+    upload: Option<&crate::compose::BuiltMessage>,
+    dir: &Path,
+) -> Result<(), SyncError> {
+    if existing.is_some_and(|(_, _, _, id)| !safe_message_id(id)) {
+        return Err(SyncError::Protocol(
+            "邮箱草稿的 Message-ID 无法用于同步".into(),
+        ));
+    }
+    runtime()?.block_on(async {
+        let mut session = login(config).await?;
+        let (_, _, drafts) = folders(&mut session).await?;
+        let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
+        let selected = session.select(&folder).await.map_err(imap_err)?;
+        if let Some((name, validity, uid, old)) = existing {
+            let hits = session
+                .uid_search(format!("HEADER Message-ID \"<{old}>\""))
+                .await
+                .map_err(imap_err)?;
+            if hits != HashSet::from([uid])
+                || name != folder
+                || validity == 0
+                || selected.uid_validity != Some(validity)
+            {
+                return Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into()));
+            }
+            if !session
+                .capabilities()
+                .await
+                .map_err(imap_err)?
+                .has_str("UIDPLUS")
+            {
+                return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+            }
+        }
+        let intent =
+            existing.zip(upload).map(
+                |((folder, validity, old_uid, old), built)| ImapReplacement {
+                    folder: folder.into(),
+                    validity,
+                    old_uid,
+                    parent: String::new(),
+                    message_id: built.message_id.clone(),
+                    old_message_id: Some(old.into()),
+                },
+            );
+        if let Some(intent) = &intent {
+            drafts::record_replacement(dir, &config.user.to_lowercase(), intent)?;
+        }
+        if let Some(built) = upload {
+            session
+                .append(&folder, Some(r"(\Draft)"), None, &built.raw)
+                .await
+                .map_err(imap_err)?;
+        }
+        if let Some((_, _, uid, _)) = existing {
             delete_uid(&mut session, uid).await?;
         }
         if let Some(intent) = intent {
@@ -588,7 +671,7 @@ pub fn send_new_gmail(
     send_built(
         config,
         from,
-        crate::compose::build_new(from, subject, draft)?,
+        crate::compose::build_new(from, subject, draft, None)?,
     )
 }
 
@@ -605,7 +688,7 @@ pub fn forward_gmail(
     send_built(
         config,
         from,
-        crate::compose::build_forward(original, &attachments, from, subject, draft)?,
+        crate::compose::build_forward(original, &attachments, from, subject, draft, None)?,
     )
 }
 

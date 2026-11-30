@@ -4,7 +4,8 @@
 1. 在来信 iframe 中点击 mailto: 链接，应用内打开新邮件，收件人、抄送、主题和正文已预填；
 2. 补写正文后关闭程序，重启后从“写信”入口找回草稿并发送；
 3. 点“写信”从空白开始写一封并发送；
-4. 在时间线转发一封带附件的来信，附件和原信引用随转发发出。
+4. 在时间线转发一封带附件的来信，附件和原信引用随转发发出；
+5. 新邮件草稿同步到邮箱草稿箱，另一个邮箱目录（另一台设备）同步后继续编辑并发出，草稿箱随之清理。
 发出的邮件通过模拟 Gmail 的 IMAP 在“已发送”中核对，本地新邮件草稿随之删除。
 需要 Xvfb、xdotool、ImageMagick 和 AT-SPI：
   xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
@@ -83,6 +84,19 @@ def sent(subject):
     return None
 
 
+def drafts_folder():
+    """邮箱草稿箱中各草稿的主题。"""
+    with imaplib.IMAP4("127.0.0.1", IMAP) as imap:
+        imap.login("lin@example.com", PASSWORD)
+        imap.select('"[Gmail]/Drafts"', readonly=True)
+        subjects = []
+        for uid in imap.uid("SEARCH", None, "ALL")[1][0].split():
+            rows = imap.uid("FETCH", uid, "(BODY.PEEK[HEADER])")[1]
+            raw = next(row[1] for row in rows if isinstance(row, tuple))
+            subjects.append(email.message_from_bytes(raw, policy=email.policy.default)["Subject"])
+        return subjects
+
+
 def new_drafts(directory):
     path = directory / "new-drafts.sqlite3"
     if not path.exists():
@@ -152,8 +166,9 @@ def run(root):
         command("xdotool", "type", "--delay", "30", text)
 
     @contextlib.contextmanager
-    def desktop():
-        args = [BIN / "letterdesk-desktop", "--mailbox", mail, "--account", account, "--my-name", "Lin Chen"]
+    def desktop(mailbox=None):
+        args = [BIN / "letterdesk-desktop", "--mailbox", mailbox or mail, "--account", account,
+                "--my-name", "Lin Chen"]
         with process(args, root / "desktop.log") as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
             def painted():
@@ -241,6 +256,34 @@ def run(root):
             assert [a.get_filename() for a in attachments] == ["budget.csv"], attachments
             assert "Q2,120" in attachments[0].get_content()
             wait_for("转发后删除本地草稿", lambda: not new_drafts(mail))
+
+            # 新邮件草稿写入邮箱草稿箱，另一台设备同步后可以继续编辑并发出。
+            press("写信")
+            type_into("entry", "收件人", "gina@example.com")
+            type_into("entry", "主题", "Roadmap")
+            type_into("entry|text", "回复正文", "Drafted on the desktop.")
+            wait_for("新邮件草稿保存到本地", lambda: any(
+                "Drafted on the desktop." in h for _, _, _, h in new_drafts(mail)))
+            press("同步")
+            wait_for("草稿写入邮箱草稿箱", lambda: "Roadmap" in drafts_folder())
+
+        laptop = root / "laptop"
+        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+                        f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", laptop], check=True)
+        with desktop(laptop):
+            press("同步")
+            wait_for("另一台设备取回新邮件草稿", lambda: any(
+                s == "Roadmap" for _, _, s, _ in new_drafts(laptop)))
+            press("写信")
+            press("继续编辑 Roadmap · 致 gina@example.com")
+            control("entry", "主题 Roadmap")
+            type_into("entry|text", "回复正文", " Sent from the laptop.")
+            press("发送")
+            wait_for("另一台设备发出草稿", lambda: sent("Roadmap") is not None)
+            body = sent("Roadmap").get_body(preferencelist=("plain",)).get_content()
+            assert "Drafted on the desktop. Sent from the laptop." in body, body
+            assert sent("Roadmap")["X-Letterdesk-Draft"] is None
+            wait_for("发出后清理邮箱草稿箱", lambda: "Roadmap" not in drafts_folder())
 
 
 def main():

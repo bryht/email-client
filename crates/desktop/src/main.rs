@@ -340,7 +340,7 @@ fn MailboxSession(
     let mut focus = use_signal(|| None::<MessageKey>);
     let mut search_task = use_signal(|| None::<dioxus::core::Task>);
     // 正在写的新邮件，切换对话或原信时保留。
-    let compose = use_signal(|| None::<newmsg::Compose>);
+    let mut compose = use_signal(|| None::<newmsg::Compose>);
     let remote_images = use_signal(|| true);
 
     let mut syncing = use_signal(|| false);
@@ -499,6 +499,20 @@ fn MailboxSession(
                         }
                         revision += 1;
                     }
+                    // 正在写的新邮件可能已被服务端版本替换，或在其他设备发出、删除。
+                    let mut status = status;
+                    let mut open = compose.write();
+                    if let Some(state) = open.as_mut() {
+                        match state.refresh(&collection.peek().sources) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                *open = None;
+                                status.push_str("；正在编辑的新邮件已在其他设备发出或删除");
+                            }
+                            Err(e) => status.push_str(&format!("；读取新邮件草稿失败：{e}")),
+                        }
+                    }
+                    drop(open);
                     sync_status.set(Some(status));
                 }
                 Err(_) => sync_status.set(Some("同步失败：后台任务意外结束".into())),
@@ -852,15 +866,19 @@ fn MailboxView(
     }));
     let can_sync = session.peek().account.is_some() && session.peek().directory.is_some();
     // 作为动态子节点插入，换一封新邮件时按 key 重建面板和编辑器。
-    let new_panel = compose.read().as_ref().map(|c| c.id.clone()).map(|id| {
-        rsx! {
-            newmsg::NewMessage {
-                key: "{id}", compose, sources: all_sources.peek().clone(),
-                my_name: args.ai.my_name.clone(), managed, syncing, busy: new_busy,
-                on_sent: move |_| on_sync.call(LoginMode::Interactive),
+    let new_panel = compose
+        .read()
+        .as_ref()
+        .map(|c| format!("{}:{}", c.id, c.version))
+        .map(|id| {
+            rsx! {
+                newmsg::NewMessage {
+                    key: "{id}", compose, sources: all_sources.peek().clone(),
+                    my_name: args.ai.my_name.clone(), managed, syncing, busy: new_busy,
+                    on_sent: move |_| on_sync.call(LoginMode::Interactive),
+                }
             }
-        }
-    });
+        });
     rsx! {
         style { {STYLE} }
         div { class: "app",

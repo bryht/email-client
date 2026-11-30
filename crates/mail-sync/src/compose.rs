@@ -35,6 +35,19 @@ pub struct BuiltMessage {
     pub recipients: Vec<String>,
 }
 
+/// 写入 Gmail 草稿箱的新邮件草稿带有这个信头，值为 Letterdesk 的草稿标识。
+/// IMAP 草稿每次修改都是一封新邮件，靠它在各设备间认出同一份草稿；发出的邮件不带。
+pub const DRAFT_ANCHOR: &str = "X-Letterdesk-Draft";
+
+/// 草稿标识只允许字母、数字、`-`、`_`、`.`，避免写进信头时被改写。
+pub fn valid_anchor(anchor: &str) -> bool {
+    !anchor.is_empty()
+        && anchor.len() <= 200
+        && anchor
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// 随邮件发出的附件（转发时取自原信）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
@@ -130,16 +143,19 @@ pub fn build_reply(
         Some(original),
         draft,
         &[],
+        None,
     )
 }
 
 /// 生成转发：带原信的线程引用（收件方据此知道来源），并附上原信的附件。
+/// `anchor` 只用于写入草稿箱的版本。
 pub fn build_forward(
     original: &Email,
     attachments: &[Attachment],
     from: &Mailbox,
     subject: &str,
     draft: &ReplyDraft,
+    anchor: Option<&str>,
 ) -> Result<BuiltMessage, SyncError> {
     if draft.to.is_empty() && draft.cc.is_empty() {
         return Err(SyncError::Protocol("转发没有收件人".into()));
@@ -150,19 +166,21 @@ pub fn build_forward(
         Some(original),
         draft,
         attachments,
+        anchor,
     )
 }
 
-/// 生成一封新邮件（不属于任何已有线程）。
+/// 生成一封新邮件（不属于任何已有线程）。`anchor` 只用于写入草稿箱的版本。
 pub fn build_new(
     from: &Mailbox,
     subject: &str,
     draft: &ReplyDraft,
+    anchor: Option<&str>,
 ) -> Result<BuiltMessage, SyncError> {
     if draft.to.is_empty() && draft.cc.is_empty() {
         return Err(SyncError::Protocol("新邮件没有收件人".into()));
     }
-    build(from, subject.trim().to_owned(), None, draft, &[])
+    build(from, subject.trim().to_owned(), None, draft, &[], anchor)
 }
 
 fn build(
@@ -171,12 +189,20 @@ fn build(
     original: Option<&Email>,
     draft: &ReplyDraft,
     attachments: &[Attachment],
+    anchor: Option<&str>,
 ) -> Result<BuiltMessage, SyncError> {
     let message_id = new_message_id(from);
     let mut builder = Message::builder()
         .from(mailbox(from)?)
         .subject(subject.clone())
         .message_id(Some(format!("<{message_id}>")));
+    if let Some(anchor) = anchor.filter(|a| valid_anchor(a)) {
+        use lettre::message::header::{HeaderName, HeaderValue};
+        builder = builder.raw_header(HeaderValue::new(
+            HeaderName::new_from_ascii_str(DRAFT_ANCHOR),
+            anchor.to_owned(),
+        ));
+    }
     if let Some(original) = original
         && let Some(parent) = &original.message_id
     {
@@ -284,7 +310,16 @@ mod tests {
             text: "Hello".into(),
             html: "<p>Hello</p>".into(),
         };
-        let built = build_new(&me, "  季度计划 ", &draft).unwrap();
+        let built = build_new(&me, "  季度计划 ", &draft, None).unwrap();
+        let anchored = build_new(&me, "x", &draft, Some("abc-1")).unwrap();
+        let header = mail_parser::MessageParser::default()
+            .parse(&anchored.raw)
+            .unwrap()
+            .header_raw(DRAFT_ANCHOR)
+            .map(|v| v.trim().to_owned());
+        assert_eq!(header.as_deref(), Some("abc-1"));
+        assert!(!String::from_utf8_lossy(&built.raw).contains(DRAFT_ANCHOR));
+        assert!(!valid_anchor("a b") && !valid_anchor("x\r\nBcc: y"));
         let parsed = Email::parse(&built.raw).unwrap();
         assert_eq!(parsed.subject, "季度计划");
         assert!(parsed.in_reply_to.is_empty() && parsed.references.is_empty());
@@ -293,7 +328,7 @@ mod tests {
             to: vec![],
             ..draft
         };
-        assert!(build_new(&me, "x", &empty).is_err());
+        assert!(build_new(&me, "x", &empty, None).is_err());
     }
 
     #[test]
@@ -315,7 +350,7 @@ mod tests {
         let subject = forward_subject(&original.subject);
         assert_eq!(subject, "Fwd: Plan");
         assert_eq!(forward_subject("FW: Plan"), "FW: Plan");
-        let built = build_forward(&original, &attachments, &me, &subject, &draft).unwrap();
+        let built = build_forward(&original, &attachments, &me, &subject, &draft, None).unwrap();
         let parsed = mail_parser::MessageParser::default()
             .parse(&built.raw)
             .unwrap();
