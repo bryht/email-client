@@ -133,3 +133,4 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .new-saved { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; max-height: 140px; overflow: auto; }
 .new-saved-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
 .new-saved-row > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-forward { margin-left: 6px; height: 24px; padding: 0 8px; font-size: 11px; }

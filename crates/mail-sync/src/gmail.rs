@@ -592,6 +592,23 @@ pub fn send_new_gmail(
     )
 }
 
+/// 转发 `original`：附上原信 MIME 中的附件。
+pub fn forward_gmail(
+    config: &GmailConfig,
+    original: &mail_core::Email,
+    raw: &[u8],
+    from: &mail_core::Mailbox,
+    subject: &str,
+    draft: &ReplyDraft,
+) -> Result<SendReport, SyncError> {
+    let attachments = crate::compose::original_attachments(raw);
+    send_built(
+        config,
+        from,
+        crate::compose::build_forward(original, &attachments, from, subject, draft)?,
+    )
+}
+
 fn send_built(
     config: &GmailConfig,
     from: &mail_core::Mailbox,

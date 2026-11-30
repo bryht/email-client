@@ -3225,11 +3225,13 @@ version = "0.1.0"
 dependencies = [
  "async-imap",
  "base64 0.22.1",
+ "conversation",
  "form_urlencoded",
  "futures-util",
  "keyring",
  "lettre",
  "mail-core",
+ "mail-parser",
  "mail-store",
  "mock-servers",
  "percent-encoding",

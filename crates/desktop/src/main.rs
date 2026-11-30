@@ -766,7 +766,7 @@ fn MailboxView(
             let Some(state) = state.as_mut() else {
                 return true;
             };
-            state.draft = live;
+            state.apply(&live);
             state.store(&all_sources.peek()).is_ok()
         } else {
             let draft = if only_idle {
@@ -777,10 +777,12 @@ fn MailboxView(
             draft.is_some_and(|d| flush.call(d))
         }
     };
-    // 新邮件默认从当前邮箱发出；当前邮箱没有账号时用第一个有账号的邮箱。
-    let mut open_new = move |draft: mail_store::compose::NewDraft| {
+    // 新邮件默认从当前邮箱发出；当前邮箱没有账号时用第一个有账号的邮箱。转发从收到原信的邮箱发出。
+    let mut open_new = move |draft: mail_store::compose::NewDraft, from: Option<usize>| {
         let sources = all_sources.peek();
-        let sender = if sources
+        let sender = if let Some(source) = from {
+            source
+        } else if sources
             .get(source_index)
             .is_some_and(|s| s.account.is_some())
         {
@@ -807,7 +809,7 @@ fn MailboxView(
         };
         spawn(async move {
             if save_editors(false).await {
-                open_new(draft);
+                open_new(draft, None);
             } else {
                 save_error.set(Some("保存当前草稿失败，未能打开邮件链接".into()));
             }
@@ -868,7 +870,7 @@ fn MailboxView(
                         onclick: move |_| {
                             spawn(async move {
                                 if save_editors(false).await {
-                                    open_new(Default::default());
+                                    open_new(Default::default(), None);
                                 } else {
                                     save_error.set(Some("保存当前回信失败，请重试".into()));
                                 }
@@ -948,7 +950,22 @@ fn MailboxView(
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
-                    active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)), disabled:sending() || syncing || ai_busy(),
+                    active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
+                    on_forward: move |i: usize| {
+                        if sending() || syncing || ai_busy() || new_busy() {
+                            return;
+                        }
+                        let draft = newmsg::forward_draft(&emails[i], &keys[i].id);
+                        let source = keys[i].source;
+                        spawn(async move {
+                            if save_editors(false).await {
+                                open_new(draft, Some(source));
+                            } else {
+                                save_error.set(Some("保存当前草稿失败，未能打开转发".into()));
+                            }
+                        });
+                    },
+                    disabled:sending() || syncing || ai_busy(),
                     remote_images,
                 }
                 if args.selftest {

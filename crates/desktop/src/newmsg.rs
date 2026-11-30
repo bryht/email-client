@@ -4,10 +4,11 @@
 //! 系统邮件程序，自定义协议才会进入应用的导航处理，再经 [`deliver`] 送到界面打开新邮件。
 use crate::collection::Source;
 use crate::composer::{Composer, EDITOR_ID, js_string, read_dom};
-use crate::html::{clean_composer_html, html_to_text, text_to_html};
+use crate::html::{clean_composer_html, escape, html_to_text, text_to_html};
 use crate::reply::parse_list;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use mail_core::Email;
 use mail_store::compose::{self as store, NewDraft};
 use mail_sync::compose::ReplyDraft;
 use mail_sync::credentials::KeyringStore;
@@ -132,6 +133,14 @@ impl Compose {
             && html_to_text(&draft.html).trim().is_empty()
     }
 
+    /// 采用面板中屏幕上的内容；转发的原信不随面板变化。
+    pub fn apply(&mut self, live: &NewDraft) {
+        self.draft = NewDraft {
+            forward: self.draft.forward.clone(),
+            ..live.clone()
+        };
+    }
+
     /// 把当前内容写入发件邮箱目录的本地草稿；全部为空时不保存。
     pub fn store(&mut self, sources: &[Source]) -> Result<(), String> {
         let Some(dir) = sources
@@ -214,6 +223,7 @@ pub async fn read_panel(only_idle: bool) -> Option<NewDraft> {
         cc,
         subject,
         html: clean_composer_html(&raw),
+        forward: None,
     })
 }
 
@@ -222,6 +232,55 @@ fn sender_label(source: &Source) -> String {
         .account
         .as_ref()
         .map_or_else(|| "未配置账号".to_owned(), |a| a.address().to_owned())
+}
+
+/// 转发的初始内容：主题加 `Fwd:`，正文为转发分隔行、原信抬头和原信正文（按写信框规则清洗）。
+pub fn forward_draft(email: &Email, id: &str) -> NewDraft {
+    let list = |v: &[mail_core::Mailbox]| {
+        v.iter()
+            .map(|m| m.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut header = vec![
+        "---------- Forwarded message ---------".to_owned(),
+        format!("From: {}", email.from),
+    ];
+    if let Some(date) = &email.date {
+        header.push(format!("Date: {date}"));
+    }
+    header.push(format!("Subject: {}", email.subject));
+    if !email.to.is_empty() {
+        header.push(format!("To: {}", list(&email.to)));
+    }
+    if !email.cc.is_empty() {
+        header.push(format!("Cc: {}", list(&email.cc)));
+    }
+    let header: Vec<String> = header.iter().map(|l| escape(l)).collect();
+    let body = if email.html.trim().is_empty() {
+        text_to_html(&email.body)
+    } else {
+        clean_composer_html(&email.html)
+    };
+    NewDraft {
+        subject: mail_sync::compose::forward_subject(&email.subject),
+        html: format!("<p><br></p><p>{}</p>{body}", header.join("<br>")),
+        forward: Some(id.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// 读取要转发的原信（MIME 原文和解析结果）。
+fn forwarded(sources: &[Source], source: usize, id: &str) -> Result<(Email, Vec<u8>), String> {
+    let dir = sources
+        .get(source)
+        .and_then(|s| s.directory.as_deref())
+        .ok_or("没有本地邮箱，无法转发")?;
+    let raw = mail_store::read_message(dir, &format!("{id}.eml"))
+        .map_err(|e| e.to_string())?
+        .ok_or("本地邮箱中找不到原信，可能已被删除")?;
+    let email = Email::parse(&raw).map_err(|e| e.to_string())?;
+    Ok((email, raw))
 }
 
 fn summary(draft: &NewDraft) -> String {
@@ -259,6 +318,27 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let initial = use_hook(|| compose.peek().clone().expect("compose is open"));
     let content = use_signal(|| clean_composer_html(&initial.draft.html));
     let my_name = use_signal(|| props.my_name.clone());
+    // 转发时说明原信附件的去向；找不到原信时提前提示。
+    let forward_note = use_hook(|| {
+        let id = initial.draft.forward.as_ref()?;
+        props.sources.get(initial.source)?.account.as_ref()?;
+        Some(match forwarded(&props.sources, initial.source, id) {
+            Ok((_, raw)) => {
+                let count = mail_parser::MessageParser::default()
+                    .parse(&raw)
+                    .map_or(0, |m| m.attachment_count());
+                if count == 0 {
+                    ("ai-note", "从收到原信的邮箱转发。".to_owned())
+                } else {
+                    (
+                        "ai-note",
+                        format!("从收到原信的邮箱转发，原信的 {count} 个附件会一并发出。"),
+                    )
+                }
+            }
+            Err(e) => ("send-status error", format!("无法转发：{e}")),
+        })
+    });
     let mut error = use_signal(|| None::<String>);
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut others = use_signal(|| saved_drafts(&sources.peek()));
@@ -318,7 +398,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         spawn(async move {
             // 读取屏幕上的内容，最后几个字可能还没有同步到 Rust。
             if let Some(live) = read_panel(false).await {
-                update(&|c| c.draft = live.clone());
+                update(&|c| c.apply(&live));
             }
             let Some(state) = compose.peek().clone() else {
                 busy.set(false);
@@ -343,13 +423,28 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             status.set(Some(("pending", "正在发送……".into(), false)));
             let subject = state.draft.subject.clone();
             let retry = state.pending.clone();
+            let forward = state.draft.forward.clone().map(|id| {
+                forwarded(&sources.peek(), state.source, &id).map(|(email, raw)| (email, raw, id))
+            });
+            let forward = match forward.transpose() {
+                Ok(forward) => forward,
+                Err(e) => {
+                    status.set(Some(("error", format!("无法转发：{e}"), false)));
+                    busy.set(false);
+                    return;
+                }
+            };
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
+                let forward = forward
+                    .as_ref()
+                    .map(|(original, raw, id)| mail_sync::account::Forward { original, id, raw });
                 let result = account.send_new(
                     KeyringStore::for_desktop_account(managed),
                     my_name.as_deref(),
                     &subject,
                     &draft,
+                    forward.as_ref(),
                     retry.as_ref(),
                 );
                 let _ = tx.send(result);
@@ -402,7 +497,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         }
         spawn(async move {
             if let Some(live) = read_panel(false).await {
-                update(&|c| c.draft = live.clone());
+                update(&|c| c.apply(&live));
             }
             compose.set(Some(Compose {
                 id,
@@ -423,11 +518,11 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     };
     rsx! {
         div { class: "new-head",
-            h2 { "新邮件" }
+            h2 { if current.draft.forward.is_some() { "转发" } else { "新邮件" } }
             button { class: "ghost small", disabled: busy(), onclick: move |_| {
                 spawn(async move {
                     if let Some(live) = read_panel(false).await {
-                        update(&|c| c.draft = live.clone());
+                        update(&|c| c.apply(&live));
                     }
                     if error.peek().is_none() { compose.set(None); }
                 });
@@ -456,11 +551,12 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 }
             }
         }
+        if let Some((class, note)) = forward_note.clone() { div { class: "{class}", "{note}" } }
         if let Some(e) = error() { div { class: "send-status error", "{e}" } }
         div { class: "reply-bar",
             label { class: "field",
                 span { "发件人" }
-                if senders.len() > 1 {
+                if senders.len() > 1 && current.draft.forward.is_none() {
                     select {
                         id: "new-from", disabled: busy(),
                         onchange: move |e| {
@@ -540,6 +636,37 @@ mod tests {
             "letterdesk-mailto:maya@example.com?subject=Hi"
         ));
         assert_eq!(rx.try_recv().unwrap(), "mailto:maya@example.com?subject=Hi");
+    }
+
+    #[test]
+    fn forward_draft_quotes_the_original() {
+        let email = Email::parse(
+            b"From: Maya <maya@example.com>\r\nTo: lin@example.com\r\nCc: a&b <ab@example.com>\r\nSubject: Re: Plan\r\n\r\nLine <1>",
+        )
+        .unwrap();
+        let draft = forward_draft(&email, "gm-3");
+        assert_eq!(draft.subject, "Fwd: Re: Plan");
+        assert_eq!(draft.forward.as_deref(), Some("gm-3"));
+        assert!(draft.to.is_empty());
+        assert!(
+            draft
+                .html
+                .starts_with("<p><br></p><p>---------- Forwarded message ---------<br>From: ")
+        );
+        assert!(
+            draft
+                .html
+                .contains("Cc: \"a&amp;b\" &lt;ab@example.com&gt;")
+                || draft.html.contains("Cc: a&amp;b &lt;ab@example.com&gt;"),
+            "{}",
+            draft.html
+        );
+        assert!(draft.html.contains("Line &lt;1&gt;"), "{}", draft.html);
+        let text = html_to_text(&draft.html);
+        assert!(
+            text.contains("---------- Forwarded message ---------"),
+            "{text}"
+        );
     }
 
     #[test]

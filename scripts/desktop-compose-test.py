@@ -3,7 +3,8 @@
 
 1. 在来信 iframe 中点击 mailto: 链接，应用内打开新邮件，收件人、抄送、主题和正文已预填；
 2. 补写正文后关闭程序，重启后从“写信”入口找回草稿并发送；
-3. 点“写信”从空白开始写一封并发送。
+3. 点“写信”从空白开始写一封并发送；
+4. 在时间线转发一封带附件的来信，附件和原信引用随转发发出。
 发出的邮件通过模拟 Gmail 的 IMAP 在“已发送”中核对，本地新邮件草稿随之删除。
 需要 Xvfb、xdotool、ImageMagick 和 AT-SPI：
   xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
@@ -29,10 +30,15 @@ IMAP, SMTP, GRAPH = 21610, 20610, 29610
 LINK_MAIL = (
     "From: Dana Wu <dana@example.com>\r\nTo: Lin Chen <lin@example.com>\r\n"
     "Subject: Contacts\r\nDate: Wed, 1 Apr 2026 09:00:00 +0000\r\n"
-    "Message-ID: <contacts@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+    "Message-ID: <contacts@example.com>\r\nMIME-Version: 1.0\r\n"
+    "Content-Type: multipart/mixed; boundary=BOUNDARY\r\n\r\n"
+    "--BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
     "<p>Budget questions go to Casey:</p>"
     "<p><a href=\"mailto:casey@example.com?cc=dana@example.com&amp;subject=Budget%20question"
-    "&amp;body=Hi%20Casey%2C\" style=\"font-size:28px\">Write to Casey</a></p>"
+    "&amp;body=Hi%20Casey%2C\" style=\"font-size:28px\">Write to Casey</a></p>\r\n"
+    "--BOUNDARY\r\nContent-Type: text/csv; name=\"budget.csv\"\r\n"
+    "Content-Disposition: attachment; filename=\"budget.csv\"\r\n\r\nquarter,amount\r\nQ2,120\r\n"
+    "--BOUNDARY--\r\n"
 )
 
 
@@ -213,6 +219,28 @@ def run(root):
             wait_for("第二封新邮件发出", lambda: sent("Kickoff") is not None)
             assert "See you Monday." in sent("Kickoff").get_body(preferencelist=("plain",)).get_content()
             wait_for("草稿全部清理", lambda: not new_drafts(mail))
+
+            # 转发 Dana 的来信：从收到它的邮箱发出，附上原信附件，并引用原信。
+            press("打开与 Dana Wu 的对话")
+            press("转发 Contacts")
+            control("heading", "转发")
+            control("entry", "主题 Fwd: Contacts")
+            type_into("entry", "收件人", "frank@example.com")
+            type_into("entry|text", "回复正文", "Please review.")
+            wait_for("转发草稿保存到本地", lambda: any(
+                s == "Fwd: Contacts" and "Please review." in h for _, _, s, h in new_drafts(mail)))
+            press("发送")
+            wait_for("转发发出", lambda: sent("Fwd: Contacts") is not None)
+            message = sent("Fwd: Contacts")
+            assert message["To"].addresses[0].addr_spec == "frank@example.com", message["To"]
+            assert message["In-Reply-To"] == "<contacts@example.com>", message["In-Reply-To"]
+            body = message.get_body(preferencelist=("plain",)).get_content()
+            assert "---------- Forwarded message ---------" in body, body
+            assert "Budget questions go to Casey" in body and "Please review." in body, body
+            attachments = list(message.iter_attachments())
+            assert [a.get_filename() for a in attachments] == ["budget.csv"], attachments
+            assert "Q2,120" in attachments[0].get_content()
+            wait_for("转发后删除本地草稿", lambda: not new_drafts(mail))
 
 
 def main():

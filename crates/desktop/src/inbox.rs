@@ -136,6 +136,8 @@ pub struct TimelineProps {
     pub focus: Option<usize>,
     pub origins: Vec<String>,
     pub on_message: EventHandler<usize>,
+    /// 在新邮件面板中转发这封邮件。
+    pub on_forward: EventHandler<usize>,
     pub disabled: bool,
     pub remote_images: Signal<bool>,
 }
@@ -216,6 +218,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                     }
                                     div { class: "conv-date",
                                         "{date_of(e)}"
+                                        button { class: "ghost small msg-forward", disabled: props.disabled,
+                                            aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i), "转发" }
                                         if props.unread[i] {
                                             div { class:"unread-count", "未读" }
                                             if props.can_mark_read {

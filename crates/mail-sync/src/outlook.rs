@@ -375,18 +375,58 @@ impl OutlookClient {
     /// 新邮件：在草稿箱创建一封带主题、收件人和正文的草稿，再发送。
     /// 发送失败时返回的 `draft_id` 可用于 [`Self::send_draft`] 重试，不会留下重复草稿。
     pub fn send_new(&mut self, subject: &str, draft: &ReplyDraft) -> Result<SendReport, SyncError> {
+        self.create_and_send(None, subject, draft)
+    }
+
+    /// 转发：`createForward` 生成的草稿保留原信的附件和线程信息，再写入收件人、主题和正文后发送。
+    pub fn forward(
+        &mut self,
+        original_id: &str,
+        subject: &str,
+        draft: &ReplyDraft,
+    ) -> Result<SendReport, SyncError> {
+        self.create_and_send(Some(original_id), subject, draft)
+    }
+
+    fn create_and_send(
+        &mut self,
+        forward_of: Option<&str>,
+        subject: &str,
+        draft: &ReplyDraft,
+    ) -> Result<SendReport, SyncError> {
         if draft.to.is_empty() && draft.cc.is_empty() {
             return Err(SyncError::Protocol("新邮件没有收件人".into()));
         }
         let mut fields = Self::draft_fields(draft);
         fields["subject"] = json!(subject.trim());
-        let url = format!("{}/v1.0/me/messages", self.config.graph);
-        let (status, created) = self.call("POST", &url, Some(&fields))?;
+        let base = format!("{}/v1.0/me/messages", self.config.graph);
+        let (status, created) = match forward_of {
+            None => self.call("POST", &base, Some(&fields))?,
+            Some(id) => self.call(
+                "POST",
+                &format!("{base}/{}/createForward", message_path_id(id)),
+                Some(&json!({})),
+            )?,
+        };
         if status != 201 && status != 200 {
             return Err(SyncError::Protocol(format!(
                 "无法创建新邮件草稿：{status} {}",
                 created["error"]["code"]
             )));
+        }
+        if forward_of.is_some() {
+            let id = created["id"].as_str().unwrap_or_default();
+            let (status, body) = self.call(
+                "PATCH",
+                &format!("{base}/{}", message_path_id(id)),
+                Some(&fields),
+            )?;
+            if status != 200 {
+                return Err(SyncError::Protocol(format!(
+                    "无法保存转发草稿：{status} {}",
+                    body["error"]["code"]
+                )));
+            }
         }
         let draft_id = created["id"].as_str().unwrap_or_default().to_string();
         let message_id = created["internetMessageId"]

@@ -13,7 +13,7 @@ use crate::compose::ReplyDraft;
 use crate::credentials::{
     SecretStore, load_outlook_tokens, save_gmail_password, save_outlook_tokens,
 };
-use crate::gmail::{GmailConfig, reply_gmail, send_new_gmail, sync_gmail_to_dir};
+use crate::gmail::{GmailConfig, forward_gmail, reply_gmail, send_new_gmail, sync_gmail_to_dir};
 use crate::maildir::{SyncStats, sync_outlook_to_dir};
 use crate::oauth::{OutlookConfig, begin_login};
 use crate::outlook::OutlookClient;
@@ -256,7 +256,7 @@ impl AccountConfig {
         result
     }
 
-    /// 发出一封新邮件。`retry` 是上一次未确认发出的结果：Outlook 沿用已创建的草稿重新发送，
+    /// 发出一封新邮件或转发。`retry` 是上一次未确认发出的结果：Outlook 沿用已创建的草稿重新发送，
     /// 避免在草稿箱留下重复的邮件；Gmail 重新生成并发出。
     pub fn send_new(
         &self,
@@ -264,6 +264,7 @@ impl AccountConfig {
         from_name: Option<&str>,
         subject: &str,
         draft: &ReplyDraft,
+        forward: Option<&Forward<'_>>,
         retry: Option<&SendReport>,
     ) -> Result<SendReport, SyncError> {
         match self {
@@ -279,7 +280,10 @@ impl AccountConfig {
                         message_id: message_id.clone(),
                         draft_id: Some(id.clone()),
                     },
-                    _ => client.send_new(subject, draft)?,
+                    _ => match forward {
+                        Some(f) => client.forward(f.id, subject, draft)?,
+                        None => client.send_new(subject, draft)?,
+                    },
                 };
                 let _ = save_outlook_tokens(store, self.address(), client.tokens());
                 Ok(report)
@@ -287,7 +291,10 @@ impl AccountConfig {
             AccountConfig::Gmail { .. } => {
                 let config = self.gmail_config(store)?.expect("gmail account");
                 let from = Mailbox::new(from_name, self.address());
-                send_new_gmail(&config, &from, subject, draft)
+                match forward {
+                    Some(f) => forward_gmail(&config, f.original, f.raw, &from, subject, draft),
+                    None => send_new_gmail(&config, &from, subject, draft),
+                }
             }
         }
     }
@@ -315,6 +322,13 @@ impl AccountConfig {
             }
         }
     }
+}
+
+/// 要转发的原信：Outlook 按服务端标识转发，Gmail 用原信 MIME 生成转发并附上附件。
+pub struct Forward<'a> {
+    pub original: &'a Email,
+    pub id: &'a str,
+    pub raw: &'a [u8],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

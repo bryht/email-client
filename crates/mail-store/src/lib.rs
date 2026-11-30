@@ -222,6 +222,20 @@ fn read_state(conn: &Connection) -> Result<SyncState, Error> {
     Ok(serde_json::from_str(&json)?)
 }
 
+/// 读取一封邮件的 MIME 原文（键含 `.eml`）。
+pub fn read_message(dir: &Path, key: &str) -> Result<Option<Vec<u8>>, Error> {
+    let Some((conn, _)) = read_connection(dir)? else {
+        return Ok(None);
+    };
+    match conn.query_row("SELECT mime FROM messages WHERE key=?1", [key], |row| {
+        row.get(0)
+    }) {
+        Ok(mime) => Ok(Some(mime)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// 读取最近一次成功同步的收件箱未读标记，无需加载 MIME。
 pub fn inbox_unread(dir: &Path) -> Result<BTreeSet<String>, Error> {
     let Some((conn, _)) = read_connection(dir)? else {
@@ -407,6 +421,11 @@ mod tests {
         assert_eq!(read_messages(dir).len(), 1);
         assert_eq!(found(dir, "pilot"), None);
         assert!(!has_search_index(dir).unwrap());
+        assert_eq!(
+            read_message(dir, "old.eml").unwrap(),
+            Some(mail("Pilot pricing", "最多优惠 5%"))
+        );
+        assert_eq!(read_message(dir, "none.eml").unwrap(), None);
         let mut store = Store::open(dir).unwrap();
         assert_eq!(found(dir, "优惠"), Some(vec!["old.eml".into()]));
         assert!(has_search_index(dir).unwrap());

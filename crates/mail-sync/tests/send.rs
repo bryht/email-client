@@ -2,7 +2,7 @@
 
 use mail_core::{Email, Mailbox as Addr};
 use mail_sync::compose::ReplyDraft;
-use mail_sync::gmail::{GmailConfig, reply_gmail, send_new_gmail};
+use mail_sync::gmail::{GmailConfig, forward_gmail, reply_gmail, send_new_gmail};
 use mail_sync::oauth::{OutlookConfig, begin_login};
 use mail_sync::outlook::OutlookClient;
 use mail_sync::send::SendStatus;
@@ -211,5 +211,58 @@ fn new_messages_through_outlook_and_gmail() {
     assert_eq!(
         smtp.sent().last().unwrap().recipients,
         vec!["maya@example.com", "alex@example.com"]
+    );
+}
+
+#[test]
+fn forwards_through_outlook_and_gmail() {
+    let mb = mailbox();
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let mut client = outlook_client(&mock.base_url);
+    let (n, original) = maya(&mb);
+    let forward = ReplyDraft {
+        to: vec![Addr::new(Some("Casey"), "casey@example.com")],
+        cc: vec![],
+        text: "FYI\n\n---------- Forwarded message ---------\nWould Thursday work?".into(),
+        html: "<p>FYI</p><p>---------- Forwarded message ---------</p><blockquote>Would Thursday work?</blockquote>".into(),
+    };
+    let report = client
+        .forward(&format!("AAMkAG{n:08}"), "Fwd: Re: Pilot meeting", &forward)
+        .unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let sent = sent_with_id(&mb, &report.message_id).expect("in sent items");
+    assert_eq!(sent.subject, "Fwd: Re: Pilot meeting");
+    assert_eq!(sent.to[0].address, "casey@example.com");
+    assert!(sent.cc.is_empty());
+    assert_eq!(sent.in_reply_to, vec!["maya-2@example.com"]);
+    assert!(sent.html.contains("FYI"));
+
+    let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let smtp = smtp::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let config = GmailConfig::plain(
+        "127.0.0.1",
+        imap.port,
+        smtp.port,
+        "lin@example.com",
+        APP_PASSWORD,
+    );
+    let raw = mb.snapshot().0.into_iter().find(|m| m.n == n).unwrap().raw;
+    let me = Addr::new(Some("Lin Chen"), "lin@example.com");
+    let report = forward_gmail(
+        &config,
+        &original,
+        &raw,
+        &me,
+        "Fwd: Re: Pilot meeting",
+        &forward,
+    )
+    .unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let sent = sent_with_id(&mb, &report.message_id).expect("gmail saved it to Sent");
+    assert_eq!(sent.in_reply_to, vec!["maya-2@example.com"]);
+    assert!(conversation::is_forward(&sent));
+    assert_eq!(
+        smtp.sent().last().unwrap().recipients,
+        vec!["casey@example.com"]
     );
 }

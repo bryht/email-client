@@ -104,7 +104,7 @@ pub fn clean_composer_html(html: &str) -> String {
     b.clean(html).to_string()
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

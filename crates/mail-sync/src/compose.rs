@@ -7,7 +7,9 @@
 //! - `Message-ID` 事先生成并返回，发送结果不明时据此到“已发送”核对。
 
 use crate::SyncError;
-use lettre::message::{Mailbox as LMailbox, MultiPart};
+use lettre::message::{
+    Attachment as LAttachment, Mailbox as LMailbox, MultiPart, header::ContentType,
+};
 use lettre::{Address, Message};
 use mail_core::{Email, Mailbox};
 
@@ -31,6 +33,55 @@ pub struct BuiltMessage {
     pub raw: Vec<u8>,
     /// 信封收件人（To + Cc 的地址）。
     pub recipients: Vec<String>,
+}
+
+/// 随邮件发出的附件（转发时取自原信）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+/// 原信中的附件（含内嵌图片），按原顺序。没有文件名的用“附件 N”。
+pub fn original_attachments(raw: &[u8]) -> Vec<Attachment> {
+    let Some(message) = mail_parser::MessageParser::default().parse(raw) else {
+        return Vec::new();
+    };
+    message
+        .attachments()
+        .enumerate()
+        .map(|(i, part)| {
+            use mail_parser::MimeHeaders;
+            let content_type = part.content_type().map_or_else(
+                || "application/octet-stream".to_owned(),
+                |t| match t.subtype() {
+                    Some(sub) => format!("{}/{sub}", t.ctype()),
+                    None => t.ctype().to_owned(),
+                },
+            );
+            Attachment {
+                name: part
+                    .attachment_name()
+                    .map_or_else(|| format!("附件 {}", i + 1), str::to_owned),
+                content_type,
+                data: part.contents().to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// 转发主题：已有 `Fwd:` / `FW:` / `转发：` 等前缀时保持原样。
+pub fn forward_subject(subject: &str) -> String {
+    let lower = subject.trim().to_lowercase();
+    if ["fwd:", "fw:", "转发:", "转发："]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        subject.trim().to_string()
+    } else {
+        format!("Fwd: {}", subject.trim())
+    }
 }
 
 /// 回信主题：已有 `Re:` / `回复：` 等前缀时保持原样。
@@ -78,6 +129,27 @@ pub fn build_reply(
         reply_subject(&original.subject),
         Some(original),
         draft,
+        &[],
+    )
+}
+
+/// 生成转发：带原信的线程引用（收件方据此知道来源），并附上原信的附件。
+pub fn build_forward(
+    original: &Email,
+    attachments: &[Attachment],
+    from: &Mailbox,
+    subject: &str,
+    draft: &ReplyDraft,
+) -> Result<BuiltMessage, SyncError> {
+    if draft.to.is_empty() && draft.cc.is_empty() {
+        return Err(SyncError::Protocol("转发没有收件人".into()));
+    }
+    build(
+        from,
+        subject.trim().to_owned(),
+        Some(original),
+        draft,
+        attachments,
     )
 }
 
@@ -90,7 +162,7 @@ pub fn build_new(
     if draft.to.is_empty() && draft.cc.is_empty() {
         return Err(SyncError::Protocol("新邮件没有收件人".into()));
     }
-    build(from, subject.trim().to_owned(), None, draft)
+    build(from, subject.trim().to_owned(), None, draft, &[])
 }
 
 fn build(
@@ -98,6 +170,7 @@ fn build(
     subject: String,
     original: Option<&Email>,
     draft: &ReplyDraft,
+    attachments: &[Attachment],
 ) -> Result<BuiltMessage, SyncError> {
     let message_id = new_message_id(from);
     let mut builder = Message::builder()
@@ -122,11 +195,21 @@ fn build(
     for m in &draft.cc {
         builder = builder.cc(mailbox(m)?);
     }
+    let body = MultiPart::alternative_plain_html(draft.text.clone(), draft.html.clone());
+    let body = if attachments.is_empty() {
+        body
+    } else {
+        let mut mixed = MultiPart::mixed().multipart(body);
+        for a in attachments {
+            let content_type = ContentType::parse(&a.content_type)
+                .unwrap_or(ContentType::parse("application/octet-stream").expect("valid type"));
+            mixed = mixed
+                .singlepart(LAttachment::new(a.name.clone()).body(a.data.clone(), content_type));
+        }
+        mixed
+    };
     let message = builder
-        .multipart(MultiPart::alternative_plain_html(
-            draft.text.clone(),
-            draft.html.clone(),
-        ))
+        .multipart(body)
         .map_err(|e| SyncError::Protocol(format!("无法生成邮件：{e}")))?;
     let recipients = draft
         .to
@@ -211,6 +294,37 @@ mod tests {
             ..draft
         };
         assert!(build_new(&me, "x", &empty).is_err());
+    }
+
+    #[test]
+    fn forward_keeps_thread_reference_and_attachments() {
+        let raw = b"From: Maya <maya@example.com>\r\nTo: lin@example.com\r\nSubject: Plan\r\nMessage-ID: <plan@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n--B\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--B--\r\n";
+        let original = Email::parse(raw).unwrap();
+        let attachments = original_attachments(raw);
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].name, "plan.pdf");
+        assert_eq!(attachments[0].content_type, "application/pdf");
+        assert_eq!(attachments[0].data, b"%PDF-1.4");
+        let me = Mailbox::new(None, "lin@example.com");
+        let draft = ReplyDraft {
+            to: vec![Mailbox::new(None, "casey@example.com")],
+            cc: vec![],
+            text: "FYI".into(),
+            html: "<p>FYI</p>".into(),
+        };
+        let subject = forward_subject(&original.subject);
+        assert_eq!(subject, "Fwd: Plan");
+        assert_eq!(forward_subject("FW: Plan"), "FW: Plan");
+        let built = build_forward(&original, &attachments, &me, &subject, &draft).unwrap();
+        let parsed = mail_parser::MessageParser::default()
+            .parse(&built.raw)
+            .unwrap();
+        assert_eq!(parsed.subject(), Some("Fwd: Plan"));
+        assert_eq!(parsed.in_reply_to().as_text(), Some("plan@example.com"));
+        assert_eq!(parsed.attachment_count(), 1);
+        let copy = original_attachments(&built.raw);
+        assert_eq!(copy, attachments);
+        assert!(parsed.body_text(0).unwrap().contains("FYI"));
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
 //!
 //! - `POST /v1.0/me/messages`：新建草稿（主题、收件人、正文）
+//! - `POST /v1.0/me/messages/{id}/createForward`：生成引用原信的转发草稿
 //! - `POST /v1.0/me/messages/{id}/createReplyAll`：生成带线程信息的回复草稿
 //! - `PATCH /v1.0/me/messages/{id}`：草稿可改 `toRecipients`、`ccRecipients`、`subject`、`body`
 //! - `POST /v1.0/me/messages/{id}/send`：发送草稿（移入“已发送”）
@@ -322,6 +323,9 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                 serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
             create_draft(mailbox, &fields)
         }
+        (Method::Post, ["v1.0", "me", "messages", id, "createForward"]) => {
+            create_forward(mailbox, id)
+        }
         (Method::Post, ["v1.0", "me", "messages", id, "createReplyAll"]) => {
             let request_body: Value =
                 serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
@@ -593,6 +597,41 @@ fn recipients_of(list: &[mail_core::Mailbox]) -> Value {
             .map(|m| json!({ "emailAddress": { "name": m.display_name(), "address": m.address } }))
             .collect(),
     )
+}
+
+/// 转发草稿：主题加 `FW: `，正文为原信，引用原信的 Message-ID；收件人待用户填写。
+/// 模拟服务不保存附件，真实 Graph 会把原信附件复制到草稿。
+fn create_forward(mailbox: &Mailbox, id: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let (messages, _) = mailbox.snapshot();
+    let Some(orig) = parse_id(id).and_then(|n| messages.iter().find(|m| m.n == n && !m.deleted))
+    else {
+        return graph_error(404, "ErrorItemNotFound", "not found");
+    };
+    let owner = mailbox.owner();
+    // 模拟服务生成 MIME 需要收件人：先填自己，客户端随后写入真正的收件人。
+    let message = json!({
+        "subject": format!("FW: {}", orig.email.subject),
+        "body": { "contentType": "HTML", "content": orig.email.html },
+        "toRecipients": [{ "emailAddress": { "address": owner.0 } }],
+    });
+    let mut references = orig.email.references.clone();
+    references.extend(orig.email.message_id.clone());
+    let threading = Threading {
+        message_id: format!("{}@mock.graph", token()),
+        in_reply_to: orig.email.message_id.clone(),
+        references,
+    };
+    let Some(raw) = build_mime(&message, &owner, &threading) else {
+        return graph_error(500, "ErrorInternalServerError", "could not create draft");
+    };
+    match mailbox.append(Folder::Drafts, raw) {
+        Some(n) => {
+            let (messages, _) = mailbox.snapshot();
+            let m = messages.iter().find(|m| m.n == n).expect("just added");
+            json_response(201, &message_json(m))
+        }
+        None => graph_error(500, "ErrorInternalServerError", "could not create draft"),
+    }
 }
 
 /// 新建草稿：使用请求中的主题、收件人和正文，生成新的 Message-ID。
