@@ -69,19 +69,27 @@ fn SignatureForm(
     on_selected: EventHandler<Accounts>,
     mut error: Signal<Option<String>>,
 ) -> Element {
-    let mut signature = use_signal(|| profile.signature.clone());
+    let key = profile.key();
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        let Some(FormValue::Text(signature)) = event.get_first("signature") else {
+            error.set(Some("读取签名失败，请重试".into()));
+            return;
+        };
+        match Accounts::set_signature(&key, &signature) {
+            Ok(all) => on_selected.call(all),
+            Err(message) => error.set(Some(message)),
+        }
+    };
     rsx! {
         details {
             summary { aria_label: "编辑 {profile.account.address()} 的签名", "签名" }
-            label { "邮件签名"
-                textarea { disabled: busy(), value: signature, oninput: move |e| signature.set(e.value()) }
-            }
-            button { class: "ghost small", disabled: busy(), onclick: move |_| {
-                match Accounts::set_signature(&profile.key(), &signature.peek()) {
-                    Ok(all) => on_selected.call(all),
-                    Err(message) => error.set(Some(message)),
+            form { onsubmit: save,
+                label { "邮件签名"
+                    textarea { name: "signature", disabled: busy(), initial_value: profile.signature.clone() }
                 }
-            }, "保存签名" }
+                button { r#type: "submit", class: "ghost small", disabled: busy(), "保存签名" }
+            }
         }
     }
 }
