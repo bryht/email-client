@@ -55,17 +55,25 @@ def run(root):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi
 
+    from gi.repository import GLib
+
     def nodes():
+        """遍历可访问性树。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
         pending = [Atspi.get_desktop(0)]
         while pending:
             node = pending.pop()
             if node is None:
                 continue
-            yield node
-            pending.extend(node.get_child_at_index(i) for i in reversed(range(node.get_child_count())))
+            try:
+                role, name = node.get_role_name(), node.get_name().strip()
+                children = [node.get_child_at_index(i) for i in reversed(range(node.get_child_count()))]
+            except GLib.Error:
+                continue
+            yield node, role, name
+            pending.extend(children)
 
     def find(role, name):
-        return [n for n in nodes() if n.get_role_name() in role.split("|") and n.get_name().strip() == name]
+        return [n for n, r, label in nodes() if r in role.split("|") and label == name]
 
     def control(role, name, timeout=15):
         found = []
@@ -75,7 +83,7 @@ def run(root):
         try:
             wait_for(name, locate, timeout)
         except RuntimeError:
-            print(sorted({(n.get_role_name(), n.get_name()) for n in nodes() if n.get_name().strip()}),
+            print(sorted({(r, label) for _, r, label in nodes() if label}),
                   file=sys.stderr)
             raise
         return found[0]
@@ -95,7 +103,7 @@ def run(root):
         command("xdotool", "type", "--delay", "40", text)
 
     def open_result(sender, subject, heading):
-        click_node(control("push button", f"打开 {sender} 的邮件：{subject}"))
+        click_node(control("button|push button", f"打开 {sender} 的邮件：{subject}"))
         # 时间线标题是对话参与人，从结果打开的那封邮件展开原文并带有“搜索结果”标记。
         control("heading", heading)
         found = control("article", f"搜索结果：{subject}")
@@ -125,12 +133,12 @@ def run(root):
         search("合同")
         open_result("王磊", "合同第三条修改意见", "王磊")
         search("thursday PILOT")
-        control("push button", "打开 Maya Patel 的邮件：Pilot rollout plan (HTML)")
+        control("button|push button", "打开 Maya Patel 的邮件：Pilot rollout plan (HTML)")
         open_result("Maya Patel", "Re: Pilot meeting", "Maya Patel")
         search("no-such-words")
         control("landmark", "搜索结果 · 0 封")
         command("xdotool", "key", "Escape")
-        control("push button", "打开与 王磊 的对话")
+        control("button|push button", "打开与 王磊 的对话")
 
     mail = root / "mail"
     with process([BIN / "letterdesk-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
