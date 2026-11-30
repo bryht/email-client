@@ -118,7 +118,19 @@ pub struct Compose {
 }
 
 impl Compose {
-    pub fn new(source: usize, draft: NewDraft) -> Self {
+    pub fn new(source: usize, mut draft: NewDraft, signature: &str) -> Self {
+        let footer = crate::html::signature_html(signature);
+        if !footer.is_empty() {
+            if draft.forward.is_some() {
+                let quote = draft
+                    .html
+                    .strip_prefix("<p><br></p>")
+                    .unwrap_or(&draft.html);
+                draft.html = format!("<p><br></p>{footer}{quote}");
+            } else {
+                draft.html = crate::html::signed_body(&draft.html, &footer);
+            }
+        }
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             source,
@@ -154,11 +166,11 @@ impl Compose {
         }
     }
 
-    fn is_blank(draft: &NewDraft) -> bool {
+    fn is_blank(draft: &NewDraft, signature: &str) -> bool {
         draft.to.trim().is_empty()
             && draft.cc.trim().is_empty()
             && draft.subject.trim().is_empty()
-            && html_to_text(&draft.html).trim().is_empty()
+            && crate::html::empty_signed_body(&draft.html, &crate::html::signature_html(signature))
     }
 
     /// 采用面板中屏幕上的内容；转发的原信不随面板变化。
@@ -177,7 +189,8 @@ impl Compose {
         else {
             return Ok(());
         };
-        let next = (!Self::is_blank(&self.draft)).then(|| self.draft.clone());
+        let next = (!Self::is_blank(&self.draft, &sources[self.source].signature))
+            .then(|| self.draft.clone());
         if next == self.saved {
             return Ok(());
         }
@@ -202,6 +215,12 @@ impl Compose {
         }
         self.saved = None;
         self.pending = None;
+        let old_signature = crate::html::signature_html(&sources[self.source].signature);
+        let (body, current) = crate::html::split_signature(&self.draft.html);
+        if current == old_signature {
+            let new_signature = crate::html::signature_html(&sources[source].signature);
+            self.draft.html = crate::html::signed_body(body, &new_signature);
+        }
         self.source = source;
         self.store(sources)
     }
@@ -344,7 +363,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let sources = use_signal(|| props.sources.clone());
     let mut busy = props.busy;
     let initial = use_hook(|| compose.peek().clone().expect("compose is open"));
-    let content = use_signal(|| clean_composer_html(&initial.draft.html));
+    let mut content = use_signal(|| clean_composer_html(&initial.draft.html));
     let my_name = use_signal(|| props.my_name.clone());
     // 转发时说明原信附件的去向；找不到原信时提前提示。
     let forward_note = use_hook(|| {
@@ -436,7 +455,12 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             let text = html_to_text(&html);
             let checked = match (parse_list(&state.draft.to), parse_list(&state.draft.cc)) {
                 (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => Err("请填写收件人。".into()),
-                _ if text.trim().is_empty() => Err("正文是空的。".into()),
+                _ if html_to_text(crate::html::split_signature(&html).0)
+                    .trim()
+                    .is_empty() =>
+                {
+                    Err("正文是空的。".into())
+                }
                 (Ok(to), Ok(cc)) => Ok(ReplyDraft { to, cc, text, html }),
                 (Err(e), _) | (_, Err(e)) => Err(e),
             };
@@ -598,8 +622,15 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                         onchange: move |e| {
                             let Ok(source) = e.value().parse::<usize>() else { return };
                             let mut state = compose.write();
-                            if let Some(c) = state.as_mut() && let Err(e) = c.move_to(source, &sources.peek()) {
-                                error.set(Some(format!("切换发件邮箱失败：{e}")));
+                            if let Some(c) = state.as_mut() {
+                                match c.move_to(source, &sources.peek()) {
+                                    Ok(()) if c.draft.html != *content.peek() => {
+                                        crate::composer::write_editor_html(&c.draft.html);
+                                        content.set(c.draft.html.clone());
+                                    }
+                                    Ok(()) => (),
+                                    Err(e) => error.set(Some(format!("切换发件邮箱失败：{e}"))),
+                                }
                             }
                             drop(state);
                             others.set(saved_drafts(&sources.peek()));
@@ -698,7 +729,9 @@ mod tests {
             draft.html
         );
         assert!(draft.html.contains("Line &lt;1&gt;"), "{}", draft.html);
-        let text = html_to_text(&draft.html);
+        let signed = Compose::new(0, draft.clone(), "My signature");
+        let text = html_to_text(&signed.draft.html);
+        assert!(text.starts_with("My signature"), "{text}");
         assert!(
             text.contains("---------- Forwarded message ---------"),
             "{text}"
@@ -709,14 +742,18 @@ mod tests {
     fn stores_moves_and_discards_local_drafts() {
         let one = tempfile::tempdir().unwrap();
         let two = tempfile::tempdir().unwrap();
-        let sources: Vec<Source> = [one.path(), two.path()]
+        let mut sources: Vec<Source> = [one.path(), two.path()]
             .iter()
             .map(|d| Source {
                 account: None,
                 directory: Some(d.to_path_buf()),
+                signature: String::new(),
             })
             .collect();
-        let mut compose = Compose::new(0, NewDraft::default());
+        sources[0].signature = "林 & Team".into();
+        sources[1].signature = "Lin".into();
+        let mut compose = Compose::new(0, NewDraft::default(), &sources[0].signature);
+        assert!(compose.draft.html.contains("林 &amp; Team"));
         compose.store(&sources).unwrap();
         assert!(store::list(one.path()).unwrap().is_empty());
         compose.draft.subject = "Plan".into();
@@ -724,7 +761,9 @@ mod tests {
         assert_eq!(saved_drafts(&sources).unwrap().len(), 1);
         compose.move_to(1, &sources).unwrap();
         assert!(store::list(one.path()).unwrap().is_empty());
-        assert_eq!(store::list(two.path()).unwrap()[0].1.subject, "Plan");
+        let moved = store::list(two.path()).unwrap().remove(0).1;
+        assert_eq!(moved.subject, "Plan");
+        assert_eq!(html_to_text(&moved.html).trim(), "Lin");
         compose.discard(&sources).unwrap();
         assert!(saved_drafts(&sources).unwrap().is_empty());
     }

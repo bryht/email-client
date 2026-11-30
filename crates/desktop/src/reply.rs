@@ -145,7 +145,10 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             cc.set(snapshot.cc.clone());
             let text = html_to_text(&html);
             let fail = |msg: String| (Some(("error", msg, false)), None);
-            let checked = if text.trim().is_empty() {
+            let checked = if html_to_text(crate::html::split_signature(&html).0)
+                .trim()
+                .is_empty()
+            {
                 fail("写信框是空的。".into())
             } else {
                 match (parse_list(&to.read()), parse_list(&cc.read())) {

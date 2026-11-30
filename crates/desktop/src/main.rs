@@ -282,6 +282,7 @@ fn App() -> Element {
         .flatten()
         .map(|(account, dir)| Profile {
             account,
+            signature: String::new(),
             dir: std::path::absolute(&dir).unwrap_or(dir),
         });
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto} };
@@ -794,12 +795,18 @@ fn MailboxView(
             .as_ref()
             .map_or_else(|| default_cc.clone(), |d| d.cc.clone())
     });
+    let signature = use_signal(|| html::signature_html(&session.peek().signature));
     let mut content = use_signal(|| {
         saved
             .as_ref()
             .map(|d| html::clean_composer_html(&d.html))
-            .or_else(|| cli_draft.as_deref().map(html::text_to_html))
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                let body = cli_draft
+                    .as_deref()
+                    .map(html::text_to_html)
+                    .unwrap_or_default();
+                html::signed_body(&body, &signature.peek())
+            })
     });
     let sending = use_signal(|| false);
     let mut previous = use_signal(|| saved.clone());
@@ -812,7 +819,7 @@ fn MailboxView(
         };
         let changed = draft.to != default_to
             || draft.cc != default_cc
-            || !html::html_to_text(&draft.html).trim().is_empty();
+            || !html::empty_signed_body(&draft.html, &signature.peek());
         if load_error.is_some() {
             return !changed;
         }
@@ -890,8 +897,8 @@ fn MailboxView(
                 .position(|s| s.account.is_some())
                 .unwrap_or(source_index)
         };
+        let mut state = newmsg::Compose::new(sender, draft, &sources[sender].signature);
         drop(sources);
-        let mut state = newmsg::Compose::new(sender, draft);
         if let Err(e) = state.store(&all_sources.peek()) {
             save_error.set(Some(e));
         }
@@ -1170,13 +1177,14 @@ fn MailboxView(
                             }
                             previous.set(None);
                         }
-                        write_editor_html("");
-                        content.set(String::new());
+                        let blank = html::signed_body("", &signature.peek());
+                        write_editor_html(&blank);
+                        content.set(blank.clone());
                         let defaults = active_email.reply_all_recipients(&me.peek());
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
                         reply::reset_recipients(&to.peek(), &cc.peek());
-                        persist.call(LocalDraft { to: to(), cc: cc(), html: String::new() });
+                        persist.call(LocalDraft { to: to(), cc: cc(), html: blank });
                         on_sync.call(LoginMode::Interactive);
                     },
                 }

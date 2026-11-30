@@ -55,7 +55,14 @@ fn write_js(html: &str) -> String {
          if (!el) {{ return null; }}
          el.innerHTML = {html};
          el.focus();
-         const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+         const r = document.createRange();
+         const sig = el.querySelector(':scope > p.letterdesk-signature');
+         if (sig?.previousElementSibling) {{
+             r.selectNodeContents(sig.previousElementSibling);
+         }} else {{
+             r.selectNodeContents(el);
+         }}
+         r.collapse(false);
          const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
          return el.innerHTML;",
         id = js_string(EDITOR_ID),

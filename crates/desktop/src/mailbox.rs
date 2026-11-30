@@ -470,7 +470,10 @@ mod tests {
         let edit = |body: &str| LocalDraft {
             to: "maya@example.com".into(),
             cc: "copy@example.com".into(),
-            html: format!("<p>{body}</p>"),
+            html: html::signed_body(
+                &format!("<p>{body}</p>"),
+                &html::signature_html("Lin & Co."),
+            ),
         };
         let draft = edit("First revision");
         drafts::save(dir, parent, None, Some(&draft)).unwrap();
@@ -545,6 +548,18 @@ mod tests {
                 .0
                 .iter()
                 .filter(|m| m.folder == Folder::Sent && !m.deleted)
+                .count(),
+            1
+        );
+        let sent = mb
+            .snapshot()
+            .0
+            .into_iter()
+            .find(|m| m.folder == Folder::Sent && !m.deleted)
+            .unwrap();
+        assert_eq!(
+            html::html_to_text(&sent.email.html)
+                .matches("Lin & Co.")
                 .count(),
             1
         );

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub struct Profile {
     pub account: AccountConfig,
     pub dir: PathBuf,
+    #[serde(default)]
+    pub signature: String,
 }
 
 impl Profile {
@@ -93,7 +95,11 @@ impl Profile {
             }
             path
         };
-        Ok(Self { account, dir })
+        Ok(Self {
+            account,
+            dir,
+            signature: String::new(),
+        })
     }
 }
 
@@ -149,6 +155,40 @@ impl Accounts {
     }
 
     fn update(path: &Path, key: &str, profile: Option<&Profile>) -> Result<Self, String> {
+        Self::edit(path, |all| {
+            if let Some(profile) = profile {
+                if let Some(old) = all.profiles.iter_mut().find(|p| p.key() == key) {
+                    old.account = profile.account.clone();
+                    old.dir.clone_from(&profile.dir);
+                } else {
+                    all.profiles.push(profile.clone())
+                }
+            } else if !(all.profiles.iter().any(|p| p.key() == key)
+                || key == ALL_MAILBOXES && all.profiles.len() >= 2)
+            {
+                return Err("此账号已从账号清单移除，请重新连接".into());
+            }
+            all.active = Some(key.to_owned());
+            Ok(())
+        })
+    }
+
+    pub fn set_signature(key: &str, signature: &str) -> Result<Self, String> {
+        Self::edit(&Self::path()?, |all| {
+            let profile = all
+                .profiles
+                .iter_mut()
+                .find(|p| p.key() == key)
+                .ok_or("此账号已从账号清单移除")?;
+            profile.signature = signature.trim().to_owned();
+            Ok(())
+        })
+    }
+
+    fn edit(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let parent = path.parent().ok_or("账号清单目录无效")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -159,18 +199,7 @@ impl Accounts {
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let mut all = Self::read(path)?;
-        if let Some(profile) = profile {
-            if let Some(old) = all.profiles.iter_mut().find(|p| p.key() == key) {
-                *old = profile.clone()
-            } else {
-                all.profiles.push(profile.clone())
-            }
-        } else if !(all.profiles.iter().any(|p| p.key() == key)
-            || key == ALL_MAILBOXES && all.profiles.len() >= 2)
-        {
-            return Err("此账号已从账号清单移除，请重新连接".into());
-        }
-        all.active = Some(key.to_owned());
+        change(&mut all)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(&mut temp, &all).map_err(|e| e.to_string())?;
         temp.flush()

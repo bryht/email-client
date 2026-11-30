@@ -98,6 +98,7 @@ pub fn clean_composer_html(html: &str) -> String {
         "blockquote",
     ])
     .add_clean_content_tags(&["script", "style"])
+    .add_allowed_classes("p", &["letterdesk-signature"])
     .add_tag_attributes("a", &["href"])
     .url_schemes(HashSet::from(["http", "https", "mailto"]))
     .link_rel(Some("noopener noreferrer"));
@@ -123,6 +124,59 @@ pub fn text_to_html(text: &str) -> String {
             format!("<p>{}</p>", lines.join("<br>"))
         })
         .collect()
+}
+
+/// 签名是可编辑的普通段落。只保留这个类名，方便改写时原样留下落款。
+const SIGNATURE_START: &str = "<p class=\"letterdesk-signature\">";
+
+pub fn signature_html(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<_> = value.lines().map(escape).collect();
+    clean_composer_html(&format!("{SIGNATURE_START}{}</p>", lines.join("<br>")))
+}
+
+/// 返回正文与末尾的签名段。用户删除签名后不会在发送或恢复时再次补上。
+pub fn split_signature(html: &str) -> (&str, &str) {
+    if let Some((body, tail)) = html.rsplit_once(SIGNATURE_START)
+        && tail
+            .strip_suffix("</p>")
+            .is_some_and(|inside| !inside.contains("</p>"))
+    {
+        (body, &html[body.len()..])
+    } else {
+        (html, "")
+    }
+}
+
+pub fn signed_body(body: &str, signature: &str) -> String {
+    if !signature.is_empty() && body.is_empty() {
+        format!("<p><br></p>{signature}")
+    } else {
+        format!("{body}{signature}")
+    }
+}
+
+/// 模型偶尔会自行落款。只移除末尾单独成行、与当前完整签名相同的文本。
+pub fn without_generated_signature<'a>(generated: &'a str, signature: &str) -> &'a str {
+    if !signature.is_empty() {
+        let footer = html_to_text(signature);
+        let text = generated.trim_end();
+        if let Some(prefix) = text.strip_suffix(footer.trim())
+            && (prefix.is_empty() || prefix.ends_with('\n'))
+        {
+            return prefix.trim_end();
+        }
+    }
+    generated
+}
+
+/// 配置的落款本身不算已撰写正文；用户手改了落款则正常保存草稿。
+pub fn empty_signed_body(html: &str, signature: &str) -> bool {
+    let (body, footer) = split_signature(html);
+    (footer.is_empty() || footer == signature) && html_to_text(body).trim().is_empty()
 }
 
 fn decode_entities(s: &str) -> String {
@@ -368,6 +422,31 @@ pub fn merge_formatting(old_html: &str, new_text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signature_survives_editing_and_stays_out_of_ai_revisions() {
+        let sig = super::signature_html("Lin & Co.\r\n<市场部> \"A\"");
+        let blank = super::signed_body("", &sig);
+        assert!(super::empty_signed_body(
+            &super::clean_composer_html(&blank),
+            &sig
+        ));
+        let html = super::signed_body("<p>初稿</p>", &sig).replace("Lin", "Maya");
+        let (body, edited) = super::split_signature(&html);
+        assert_eq!(body, "<p>初稿</p>");
+        let repeated = format!("定稿\n\n{}", super::html_to_text(edited));
+        assert_eq!(
+            super::without_generated_signature(&repeated, edited),
+            "定稿"
+        );
+        let revised = super::signed_body("<p>定稿</p>", edited);
+        assert_eq!(
+            super::html_to_text(&revised).matches("Maya & Co.").count(),
+            1
+        );
+        assert!(!sig.contains("<市场部>"));
+        assert_eq!(super::split_signature("<p>手动删除了签名</p>").1, "");
+    }
+
     use super::*;
 
     const MALICIOUS: &str = r##"<p>Hello</p>

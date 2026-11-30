@@ -67,7 +67,7 @@ def draft_contains(directory, text):
     if not path.exists():
         return False
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-        return bool(db.execute("select count(*) from drafts where html=?", (text,)).fetchone()[0])
+        return bool(db.execute("select count(*) from drafts where instr(html, ?) > 0", (text,)).fetchone()[0])
 
 
 def run(root):
@@ -157,6 +157,7 @@ def run(root):
 
     def write_reply(text):
         focus_entry("entry|text", "回复正文")
+        command("xdotool", "key", "ctrl+Home")
         command("xdotool", "type", "--delay", "30", text)
 
     def sent(port, address):
@@ -205,6 +206,16 @@ def run(root):
                 press("连接邮箱")
                 wait_for("在桌面保存 " + address, lambda: active(address))
                 assert PASSWORD not in registry.read_text()
+                if i == 0:
+                    open_panel()
+                    wait_for("账号签名入口", lambda: any(n.get_name() == f"编辑 {address} 的签名" for n in nodes()))
+                    click_node(next(n for n in nodes() if n.get_name() == f"编辑 {address} 的签名"))
+                    focus_entry("entry|text", "邮件签名")
+                    command("xdotool", "type", "First account signature")
+                    press("保存签名")
+                    wait_for("签名已保存", lambda: json.loads(registry.read_text())["profiles"][0]
+                             .get("signature") == "First account signature")
+
 
         with desktop(interval=3):
             deliver(29411, "after-restart", addresses[1])
@@ -226,7 +237,11 @@ def run(root):
             wait_for("从当前账号发出回信", lambda: sent(21410, addresses[0]) is not None)
             message = sent(21410, addresses[0])
             assert message["From"].addresses[0].addr_spec == addresses[0]
-            assert "Reply from first." in message.get_body(preferencelist=("plain",)).get_content()
+            plain = message.get_body(preferencelist=("plain",)).get_content()
+            assert "Reply from first." in plain
+            assert plain.count("First account signature") == 1
+            assert plain.index("Reply from first.") < plain.index("First account signature")
+            assert not draft_contains(directories[1], "First account signature")
             assert sent(21411, addresses[1]) is None
             assert not draft_contains(directories[0], "Keep this draft.")
             assert draft_contains(directories[1], "Keep this draft.")

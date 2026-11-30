@@ -235,10 +235,12 @@ mod tests {
             Source {
                 account: None,
                 directory: Some(synced.path().to_owned()),
+                signature: String::new(),
             },
             Source {
                 account: None,
                 directory: Some(plain.path().to_owned()),
+                signature: String::new(),
             },
         ];
         let newer = email("Re: Pilot", "second", "Tue, 3 Mar 2026 09:00:00 +0000");

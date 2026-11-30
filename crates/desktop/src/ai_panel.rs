@@ -188,7 +188,10 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             settings: settings.read().clone(),
         };
         let base = basis.read().clone();
-        let current = html_to_text(&content.read());
+        let current_html = content.peek().clone();
+        let (body, signature) = crate::html::split_signature(&current_html);
+        let current = html_to_text(body);
+        let signature = signature.to_owned();
         busy.set(true);
         error.set(None);
         pending.set(None);
@@ -225,9 +228,18 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         spawn(async move {
             while let Some(msg) = rx.next().await {
                 match msg {
-                    Msg::Body(body) => write_editor_html(&text_to_html(&body)),
+                    Msg::Body(body) => write_editor_html(&crate::html::signed_body(
+                        &text_to_html(crate::html::without_generated_signature(&body, &signature)),
+                        &signature,
+                    )),
                     Msg::Drafted(Ok((draft, new_basis))) => {
-                        let html = text_to_html(&draft.body);
+                        let html = crate::html::signed_body(
+                            &text_to_html(crate::html::without_generated_signature(
+                                &draft.body,
+                                &signature,
+                            )),
+                            &signature,
+                        );
                         write_editor_html(&html);
                         content.set(html);
                         back_translation.set(draft.back_translation);
@@ -252,7 +264,15 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             return;
         };
         // 没变的段落沿用原来的格式，只重建改动的段落。
-        let html = merge_formatting(&content.read(), &rev.draft.body);
+        let current = content.peek().clone();
+        let (body, signature) = crate::html::split_signature(&current);
+        let html = crate::html::signed_body(
+            &merge_formatting(
+                body,
+                crate::html::without_generated_signature(&rev.draft.body, signature),
+            ),
+            signature,
+        );
         write_editor_html(&html);
         content.set(html);
         back_translation.set(rev.draft.back_translation);

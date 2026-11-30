@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub struct Source {
     pub account: Option<AccountConfig>,
     pub directory: Option<PathBuf>,
+    pub signature: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +112,7 @@ impl Collection {
                 sources: vec![Source {
                     account: args.account.clone(),
                     directory: args.mailbox_dir.clone(),
+                    signature: String::new(),
                 }],
                 me: args.me.clone(),
             };
@@ -121,6 +123,7 @@ impl Collection {
                 .map(|p| Source {
                     account: Some(p.account.clone()),
                     directory: Some(p.dir.clone()),
+                    signature: p.signature.clone(),
                 })
                 .collect(),
             me: profiles
@@ -181,6 +184,7 @@ mod tests {
         let sources = [one.path(), two.path()].map(|dir| Source {
             account: None,
             directory: Some(dir.to_owned()),
+            signature: String::new(),
         });
         let messages = Messages::collect(&[
             vec![(

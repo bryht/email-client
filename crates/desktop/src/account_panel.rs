@@ -48,6 +48,7 @@ pub fn AccountPanel(
                                 move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
                             },"切换" }
                         }
+                        SignatureForm { profile: profile.clone(), busy, on_selected, error }
                         button { class:"ghost small", disabled:busy(), onclick:move |_| {
                             source.set(Some(profile.clone()));
                             form_version+=1;
@@ -57,6 +58,30 @@ pub fn AccountPanel(
                 }
                 {form}
             }
+        }
+    }
+}
+
+#[component]
+fn SignatureForm(
+    profile: Profile,
+    busy: Signal<bool>,
+    on_selected: EventHandler<Accounts>,
+    mut error: Signal<Option<String>>,
+) -> Element {
+    let mut signature = use_signal(|| profile.signature.clone());
+    rsx! {
+        details {
+            summary { aria_label: "编辑 {profile.account.address()} 的签名", "签名" }
+            label { "邮件签名"
+                textarea { disabled: busy(), value: signature, oninput: move |e| signature.set(e.value()) }
+            }
+            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+                match Accounts::set_signature(&profile.key(), &signature.peek()) {
+                    Ok(all) => on_selected.call(all),
+                    Err(message) => error.set(Some(message)),
+                }
+            }, "保存签名" }
         }
     }
 }
