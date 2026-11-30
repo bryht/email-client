@@ -134,6 +134,13 @@ pub struct ResultsProps {
     /// 当前在时间线中打开的结果。
     pub focus: Option<MessageKey>,
     pub on_open: EventHandler<usize>,
+    /// 有可连接的账号时提供“在服务器上搜索更早邮件”。
+    pub can_search_server: bool,
+    /// 正在同步或在服务器上搜索。
+    pub busy: bool,
+    /// 上一次服务器搜索的（搜索词, 结果说明）。
+    pub server_status: Option<(String, String)>,
+    pub on_search_server: EventHandler<()>,
 }
 
 #[component]
@@ -185,7 +192,18 @@ pub fn Results(props: ResultsProps) -> Element {
                     }
                 }
             }
-            p { class:"ai-note search-scope", "只搜索本机已同步的邮件。" }
+            if props.can_search_server {
+                div { class: "search-server",
+                    button { class: "ghost small", disabled: props.busy,
+                        onclick: move |_| props.on_search_server.call(()),
+                        if props.busy { "正在服务器上搜索……" } else { "在服务器上搜索更早邮件" } }
+                    if let Some((query, status)) = props.server_status.as_ref().filter(|(q, _)| *q == outcome.query) {
+                        p { class: "ai-note", role: "status", aria_label: "服务器搜索：{query}", "{status}" }
+                    }
+                }
+            } else {
+                p { class:"ai-note search-scope", "只搜索本机已同步的邮件。" }
+            }
         }
     }
 }

@@ -431,6 +431,29 @@ impl OutlookClient {
         })
     }
 
+    /// 用 Graph 的 `$search` 在整个邮箱中查找，返回最新若干封非草稿邮件的 ID。
+    pub fn search(&mut self, query: &str, limit: usize) -> Result<Vec<String>, SyncError> {
+        // `$search` 的值本身要放在双引号里；用户输入的引号和反斜杠去掉，按词搜索。
+        let cleaned: String = query
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\\') && !c.is_control())
+            .collect();
+        let value = format!("\"{}\"", cleaned.trim());
+        let encoded: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        let url = format!(
+            "{}/v1.0/me/messages?$search={encoded}&$top={limit}&$select=id,isDraft",
+            self.config.graph
+        );
+        let body = self.get_json(&url)?;
+        Ok(body["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["isDraft"].as_bool() != Some(true))
+            .filter_map(|m| m["id"].as_str().map(String::from))
+            .collect())
+    }
+
     /// 新邮件：在草稿箱创建一封带主题、收件人和正文的草稿，再发送。
     /// 发送失败时返回的 `draft_id` 可用于 [`Self::send_draft`] 重试，不会留下重复草稿。
     pub fn send_new(&mut self, subject: &str, draft: &ReplyDraft) -> Result<SendReport, SyncError> {

@@ -13,6 +13,7 @@
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
 //!
+//! - `GET  /v1.0/me/messages?$search="…"&$top=N`：在整个邮箱中按词搜索
 //! - `POST /v1.0/me/messages`：新建草稿（主题、收件人、正文）
 //! - `POST /v1.0/me/messages/{id}/createForward`：生成引用原信的转发草稿
 //! - `POST /v1.0/me/messages/{id}/createReplyAll`：生成带线程信息的回复草稿
@@ -317,6 +318,27 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         (Method::Patch, ["v1.0", "me", "messages", id]) => {
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
             patch_message(mailbox, id, &body)
+        }
+        (Method::Get, ["v1.0", "me", "messages"]) => {
+            // `$search="词 词"`：所有词都出现在主题、人名地址或正文中；按时间从新到旧。
+            let terms: Vec<String> = params
+                .get("$search")
+                .map(|q| {
+                    q.trim_matches('"')
+                        .split_whitespace()
+                        .map(str::to_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let top = params
+                .get("$top")
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(DEFAULT_PAGE_SIZE);
+            let (mut messages, _) = mailbox.snapshot();
+            messages.retain(|m| !m.deleted && crate::imap::matches_terms(m, &terms));
+            messages.sort_by_key(|m| std::cmp::Reverse(m.email.timestamp));
+            let items: Vec<Value> = messages.iter().take(top).map(message_json).collect();
+            json_response(200, &json!({ "value": items }))
         }
         (Method::Post, ["v1.0", "me", "messages"]) => {
             let fields: Value =

@@ -314,6 +314,113 @@ async fn sync_session(
     Ok(stats)
 }
 
+/// 在 Gmail 的“所有邮件”中用 Gmail 搜索语法（`X-GM-RAW`）查找，不含草稿；
+/// 取最新的若干封，把本地还没有的下载进邮箱数据库（随即进入全文索引）。
+/// 这些邮件不属于任何已同步文件夹的检查点，之后的增量同步不会删除它们。
+pub fn search_server_gmail(
+    config: &GmailConfig,
+    dir: &Path,
+    query: &str,
+) -> Result<crate::ServerSearch, SyncError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Default::default());
+    }
+    if query.chars().any(char::is_control) {
+        return Err(SyncError::Protocol("搜索词不能包含控制字符".into()));
+    }
+    runtime()?.block_on(async {
+        let mut session = login(config).await?;
+        let mut all = None;
+        {
+            let mut names = session.list(None, Some("*")).await.map_err(imap_err)?;
+            while let Some(name) = names.next().await {
+                let name = name.map_err(imap_err)?;
+                if name
+                    .attributes()
+                    .iter()
+                    .any(|a| matches!(a, NameAttribute::All))
+                {
+                    all = Some(name.name().to_string());
+                }
+            }
+        }
+        let all = all.ok_or_else(|| SyncError::Protocol("找不到“所有邮件”文件夹".into()))?;
+        if !query.is_ascii() {
+            // 非 ASCII 的搜索词需要 UTF8=ACCEPT（RFC 6855）才能放进带引号的字符串。
+            session
+                .run_command_and_check_ok("ENABLE UTF8=ACCEPT")
+                .await
+                .map_err(imap_err)?;
+        }
+        session.select(&all).await.map_err(imap_err)?;
+        let escaped = query.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut uids: Vec<u32> = session
+            .uid_search(format!("X-GM-RAW \"{escaped} -in:drafts\""))
+            .await
+            .map_err(imap_err)?
+            .into_iter()
+            .collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(crate::SERVER_SEARCH_LIMIT);
+        let mut result = crate::ServerSearch {
+            found: uids.len(),
+            downloaded: 0,
+        };
+        if uids.is_empty() {
+            let _ = session.logout().await;
+            return Ok(result);
+        }
+        let mut store = Store::open(dir)?;
+        store.bind_account("gmail", &config.user)?;
+        let update = store.begin_folder()?;
+        let set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut missing = Vec::new();
+        {
+            let mut fetches = session
+                .uid_fetch(&set, "(UID X-GM-MSGID)")
+                .await
+                .map_err(imap_err)?;
+            while let Some(fetch) = fetches.next().await {
+                let fetch = fetch.map_err(imap_err)?;
+                let Some(uid) = fetch.uid else { continue };
+                let name = file_name(fetch.gmail_msg_id().copied(), &all, 0, uid);
+                if !update.contains(&name)? {
+                    missing.push(uid);
+                }
+            }
+        }
+        for chunk in missing.chunks(25) {
+            let set = chunk
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut fetches = session
+                .uid_fetch(&set, "(UID X-GM-MSGID BODY.PEEK[])")
+                .await
+                .map_err(imap_err)?;
+            while let Some(fetch) = fetches.next().await {
+                let fetch = fetch.map_err(imap_err)?;
+                let (Some(uid), Some(body)) = (fetch.uid, fetch.body()) else {
+                    continue;
+                };
+                let name = file_name(fetch.gmail_msg_id().copied(), &all, 0, uid);
+                if update.insert(&name, body)? {
+                    result.downloaded += 1;
+                }
+            }
+        }
+        update.commit()?;
+        let _ = session.logout().await;
+        Ok(result)
+    })
+}
+
 /// UID 仅在已同步且 UIDVALIDITY 一致的收件箱内有效。
 pub(crate) fn mark_inbox_read(
     config: &GmailConfig,

@@ -7,6 +7,10 @@
   xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
 """
 import contextlib
+import datetime
+import email.utils
+import json
+import urllib.request
 import os
 import pathlib
 import subprocess
@@ -102,6 +106,15 @@ def run(root):
         command("xdotool", "key", "ctrl+a", "BackSpace")
         command("xdotool", "type", "--delay", "40", text)
 
+    def press_button(name):
+        def enabled():
+            node = control("button|push button", name)
+            if not node.get_state_set().contains(Atspi.StateType.ENABLED):
+                return False
+            click_node(node)
+            return True
+        wait_for(name + "可点击", enabled)
+
     def open_result(sender, subject, heading):
         click_node(control("button|push button", f"打开 {sender} 的邮件：{subject}"))
         # 时间线标题是对话参与人，从结果打开的那封邮件展开原文并带有“搜索结果”标记。
@@ -141,16 +154,39 @@ def run(root):
         control("button|push button", "打开与 王磊 的对话")
 
     mail = root / "mail"
+    recent = root / "recent"
+    account = root / "account.json"
+    account.write_text(json.dumps(dict(kind="gmail", address="lin@example.com",
+                                       mock=f"127.0.0.1:{IMAP}:{SMTP}", days=90)))
+    env = dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
     with process([BIN / "letterdesk-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
                   "--imap-port", str(IMAP), "--smtp-port", str(SMTP)], root / "mock.log"):
         wait_for("模拟邮箱启动", lambda: "IMAP" in (root / "mock.log").read_text())
         subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
-                        f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail],
-                       env=dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD), check=True)
-    with desktop("--mailbox", mail, "--me", "lin@example.com"):
-        scenario()
-    with desktop("--mailbox", SAMPLES, "--me", "lin@example.com"):
-        scenario()
+                        f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail], env=env, check=True)
+        with desktop("--mailbox", mail, "--me", "lin@example.com"):
+            scenario()
+        with desktop("--mailbox", SAMPLES, "--me", "lin@example.com"):
+            scenario()
+
+        # 只同步最近 90 天：三月的样例不在本地，在服务器上搜索后下载并打开。
+        today = email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc))
+        recent_mail = (f"From: Nora <nora@example.com>\r\nTo: lin@example.com\r\nSubject: Today\r\n"
+                       f"Date: {today}\r\nMessage-ID: <today@example.com>\r\n\r\nHello")
+        with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/deliver", recent_mail.encode(),
+                                    timeout=3):
+            pass
+        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+                        f"127.0.0.1:{IMAP}:{SMTP}", "--days", "90", "--out", recent], env=env, check=True)
+        os.environ["LETTERDESK_GMAIL_APP_PASSWORD"] = PASSWORD
+        with desktop("--mailbox", recent, "--account", account):
+            search("合同")
+            control("landmark", "搜索结果 · 0 封")
+            press_button("在服务器上搜索更早邮件")
+            control("status bar|status|static|label", "服务器搜索：合同")
+            open_result("王磊", "合同第三条修改意见", "王磊")
+            search("合同")
+            control("landmark", "搜索结果 · 1 封")
 
 
 def main():

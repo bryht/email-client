@@ -282,6 +282,14 @@ impl FolderUpdate<'_> {
         Ok(inserted)
     }
 
+    pub fn contains(&self, key: &str) -> Result<bool, Error> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE key=?1)",
+            [key],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn replace(&self, key: &str, mime: &[u8]) -> Result<(), Error> {
         self.tx.execute("INSERT INTO messages VALUES (?1, ?2, 0) ON CONFLICT(key) DO UPDATE SET mime=excluded.mime, legacy=0", params![key, mime])?;
         search::index(&self.tx, key, mime)

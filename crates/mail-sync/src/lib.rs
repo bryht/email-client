@@ -17,6 +17,16 @@ pub mod oauth;
 pub mod outlook;
 pub mod send;
 
+/// 在服务器上搜索的结果：`found` 封符合条件（最多取前若干封），其中 `downloaded` 封此前不在本地。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerSearch {
+    pub found: usize,
+    pub downloaded: usize,
+}
+
+/// 每次在服务器上搜索最多取回的邮件数（从新到旧）。
+pub const SERVER_SEARCH_LIMIT: usize = 50;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     #[error(transparent)]

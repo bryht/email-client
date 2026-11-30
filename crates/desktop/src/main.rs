@@ -417,6 +417,85 @@ fn MailboxSession(
             syncing.set(false);
         });
     });
+    // 在服务器上搜索更早的邮件：下载本地还没有的结果后重新读取邮箱，结果随即出现在本地搜索中。
+    let mut server_status = use_signal(|| None::<(String, String)>);
+    let search_server = use_callback(move |(query, anchor): (String, Option<MessageKey>)| {
+        let sources = collection.peek().sources.clone();
+        let query = query.trim().to_owned();
+        if syncing() || *dialog.peek() || query.is_empty() {
+            return;
+        }
+        syncing.set(true);
+        server_status.set(None);
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            let asked = query.clone();
+            std::thread::spawn(move || {
+                let (mut found, mut downloaded) = (0, 0);
+                let mut updates = Vec::new();
+                let mut errors = Vec::new();
+                for (i, source) in sources.iter().enumerate() {
+                    let (Some(account), Some(dir)) = (&source.account, &source.directory) else {
+                        continue;
+                    };
+                    let credentials =
+                        mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                    let result = account
+                        .connection(credentials, LoginMode::Interactive)
+                        .and_then(|mut c| c.search_server(dir, &query));
+                    match result {
+                        Ok(r) => {
+                            found += r.found;
+                            downloaded += r.downloaded;
+                            if r.downloaded > 0 {
+                                match load_mailbox(dir) {
+                                    Ok(messages) => updates.push((i, messages)),
+                                    Err(e) => errors.push(format!("{}：{e}", account.address())),
+                                }
+                            }
+                        }
+                        Err(e) => errors.push(format!("{}：{e}", account.address())),
+                    }
+                }
+                let mut status = if found == 0 {
+                    "服务器上也没有找到。".to_owned()
+                } else {
+                    format!(
+                        "服务器上找到 {found} 封（每个邮箱最多取最新 {} 封），新下载 {downloaded} 封。",
+                        mail_sync::SERVER_SEARCH_LIMIT
+                    )
+                };
+                if !errors.is_empty() {
+                    status.push_str(&format!("搜索失败：{}", errors.join(" · ")));
+                }
+                let _ = tx.send((updates, status));
+            });
+            match rx.await {
+                Ok((updates, status)) => {
+                    if !updates.is_empty() {
+                        let mut current = batches.write();
+                        for (i, messages) in updates {
+                            current[i] = messages;
+                        }
+                        // 新下载的邮件会改变对话顺序，按原信重新定位当前对话。
+                        if let Some(key) = anchor {
+                            let mail = Messages::collect(&current);
+                            let conversations =
+                                conversation::group(&mail.emails, &collection.peek().me);
+                            if let Some(i) = mail.conversation_for(&key, &conversations) {
+                                selected.set(i);
+                            }
+                        }
+                        drop(current);
+                        revision += 1;
+                    }
+                    server_status.set(Some((asked, status)));
+                }
+                Err(_) => server_status.set(Some((asked, "后台任务意外结束".into()))),
+            }
+            syncing.set(false);
+        });
+    });
     let sync = use_callback(move |(login, anchor): (LoginMode, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
         if syncing()
@@ -634,7 +713,9 @@ fn MailboxSession(
                 }
             },
             on_message:move |i:usize| {initial.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
-            syncing: syncing(), sync_status: sync_status(), on_sync: move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); },
+            syncing: syncing(), sync_status: sync_status(), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
+            server_status: server_status(),
+            on_search_server: move |query: String| search_server.call((query, Some(key.clone()))),
             background_tick:tick(),dialog,managed,
             remote_images,
             compose, incoming: mailto, sources: collection.peek().sources.clone(), source_index,
@@ -686,6 +767,8 @@ fn MailboxView(
     mut incoming: Signal<Option<mail_store::compose::NewDraft>>,
     sources: Vec<Source>,
     source_index: usize,
+    server_status: Option<(String, String)>,
+    on_search_server: EventHandler<String>,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
@@ -960,6 +1043,18 @@ fn MailboxView(
                         outcome: search_outcome, emails: emails.clone(), keys: keys.clone(),
                         origins: origins.clone(), focus: focus.clone(),
                         on_open: move |i| navigate.call((i, Navigate::Found)),
+                        can_search_server: all_sources.peek().iter().any(|s| s.account.is_some() && s.directory.is_some()),
+                        busy: syncing || sending() || ai_busy() || new_busy(),
+                        server_status,
+                        on_search_server: move |_| {
+                            spawn(async move {
+                                if save_editors(false).await {
+                                    on_search_server.call(search_query.peek().clone());
+                                } else {
+                                    save_error.set(Some("保存当前草稿失败，未在服务器上搜索".into()));
+                                }
+                            });
+                        },
                     }
                 }
             }

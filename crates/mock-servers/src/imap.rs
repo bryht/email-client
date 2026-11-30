@@ -8,7 +8,7 @@
 //! - `X-GM-LABELS`、`X-GM-THRID`。
 //!
 //! 支持的命令：CAPABILITY、ID、ENABLE、LOGIN、AUTHENTICATE PLAIN、LIST、SELECT、EXAMINE、
-//! [UID] SEARCH（ALL / SINCE / UID 范围）、[UID] FETCH、[UID] STORE ±FLAGS (\Seen)、APPEND、
+//! [UID] SEARCH（ALL / SINCE / UID 范围 / HEADER / X-GM-RAW）、[UID] FETCH、[UID] STORE ±FLAGS (\Seen)、APPEND、
 //! NOOP、CHECK、IDLE、CLOSE、LOGOUT。
 
 use crate::store::{Folder, MONTHS, Mailbox, StoredMessage, days_to_ts, imap_date};
@@ -223,6 +223,24 @@ fn parse_imap_day(s: &str) -> Option<i64> {
 }
 
 /// `SEARCH HEADER 字段 值`：Message-ID 按值精确比较（忽略尖括号），其他字段按子串匹配。
+/// 模拟服务的简单全文匹配：所有词（已转小写）都出现在主题、发件人、收件人或正文中。
+pub(crate) fn matches_terms(m: &StoredMessage, terms: &[String]) -> bool {
+    let e = &m.email;
+    let haystack = format!(
+        "{} {} {} {} {}",
+        e.subject,
+        e.from,
+        e.to.iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
+        e.body,
+        e.html
+    )
+    .to_lowercase();
+    terms.iter().all(|t| haystack.contains(t.as_str()))
+}
+
 fn header_matches(m: &StoredMessage, field: &str, value: &str) -> bool {
     if field == "message-id" {
         let want = value.trim().trim_start_matches('<').trim_end_matches('>');
@@ -485,6 +503,7 @@ impl Session {
         let mut unseen = false;
         let mut uid_ranges: Option<Vec<(u64, u64)>> = None;
         let mut header: Option<(String, String)> = None;
+        let mut raw: Option<Vec<String>> = None;
         let mut i = 0;
         while i < args.len() {
             match args[i].to_ascii_uppercase().as_str() {
@@ -499,6 +518,21 @@ impl Session {
                 }
                 "UID" => {
                     uid_ranges = args.get(i + 1).map(|s| parse_set(s, max_uid));
+                    i += 1;
+                }
+                "CHARSET" => i += 1,
+                "X-GM-RAW" => {
+                    // 只模拟最常见的用法：每个词都出现在主题、人名地址或正文中；`-xx` 和 `xx:yy` 运算符忽略。
+                    let Some(query) = args.get(i + 1) else {
+                        return self.send(&format!("{tag} BAD Could not parse command"));
+                    };
+                    raw = Some(
+                        query
+                            .split_whitespace()
+                            .map(|t| t.trim_matches('"').to_lowercase())
+                            .filter(|t| !t.is_empty() && !t.starts_with('-') && !t.contains(':'))
+                            .collect(),
+                    );
                     i += 1;
                 }
                 "HEADER" => {
@@ -521,6 +555,7 @@ impl Session {
             .filter(|(_, m)| since.is_none_or(|s| m.email.timestamp.unwrap_or(0) >= s))
             .filter(|(_, m)| uid_ranges.as_ref().is_none_or(|r| in_set(r, m.n)))
             .filter(|(_, m)| header.as_ref().is_none_or(|(f, v)| header_matches(m, f, v)))
+            .filter(|(_, m)| raw.as_ref().is_none_or(|terms| matches_terms(m, terms)))
             .map(|(pos, m)| if uid { m.n } else { pos as u64 + 1 }.to_string())
             .collect();
         if hits.is_empty() {

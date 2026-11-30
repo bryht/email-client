@@ -395,6 +395,41 @@ impl SyncConnection<'_> {
             Provider::Gmail(config) => sync_gmail_to_dir(config, dir),
         }
     }
+    /// 在服务器上搜索更早的邮件，把本地还没有的下载进邮箱数据库。
+    pub fn search_server(
+        &mut self,
+        dir: &Path,
+        query: &str,
+    ) -> Result<crate::ServerSearch, SyncError> {
+        match &mut self.provider {
+            Provider::Gmail(config) => crate::gmail::search_server_gmail(config, dir, query),
+            Provider::Outlook(client) => {
+                if query.trim().is_empty() {
+                    return Ok(Default::default());
+                }
+                let ids = client.search(query, crate::SERVER_SEARCH_LIMIT)?;
+                let mut store = mail_store::Store::open(dir)?;
+                store.bind_account("outlook", self.address)?;
+                let update = store.begin_folder()?;
+                let mut result = crate::ServerSearch {
+                    found: ids.len(),
+                    downloaded: 0,
+                };
+                for id in ids {
+                    let key = format!("{id}.eml");
+                    if !update.contains(&key)? {
+                        let raw = client.download(&id)?;
+                        if update.insert(&key, &raw)? {
+                            result.downloaded += 1;
+                        }
+                    }
+                }
+                update.commit()?;
+                Ok(result)
+            }
+        }
+    }
+
     /// 服务商确认成功后，在同一邮箱的检查点中移除未读标记。
     pub fn mark_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
         let mut store = mail_store::Store::open(dir)?;
