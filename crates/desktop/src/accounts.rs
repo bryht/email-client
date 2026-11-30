@@ -12,11 +12,26 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn provider(&self) -> &'static str {
+        match self.account {
+            AccountConfig::Gmail { .. } => "Gmail",
+            AccountConfig::Outlook { .. } => "Outlook",
+        }
+    }
+
+    pub fn label(&self, profiles: &[Profile]) -> String {
+        let address = self.account.address();
+        if profiles.iter().any(|p| {
+            p.account.address().eq_ignore_ascii_case(address) && p.provider() != self.provider()
+        }) {
+            format!("{address}（{}）", self.provider())
+        } else {
+            address.to_owned()
+        }
+    }
+
     pub fn key(&self) -> String {
-        let kind = match self.account {
-            AccountConfig::Gmail { .. } => "gmail",
-            AccountConfig::Outlook { .. } => "outlook",
-        };
+        let kind = self.provider().to_ascii_lowercase();
         format!("{kind}-{}", self.account.address().to_lowercase())
     }
 
@@ -82,6 +97,8 @@ impl Profile {
     }
 }
 
+pub const ALL_MAILBOXES: &str = "all";
+
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Accounts {
     pub profiles: Vec<Profile>,
@@ -115,6 +132,14 @@ impl Accounts {
             .find(|p| self.active.as_ref() == Some(&p.key()))
     }
 
+    pub fn selected_profiles(&self) -> Vec<Profile> {
+        if self.active.as_deref() == Some(ALL_MAILBOXES) {
+            self.profiles.clone()
+        } else {
+            self.current().cloned().into_iter().collect()
+        }
+    }
+
     pub fn register(profile: &Profile) -> Result<Self, String> {
         Self::update(&Self::path()?, &profile.key(), Some(profile))
     }
@@ -140,7 +165,9 @@ impl Accounts {
             } else {
                 all.profiles.push(profile.clone())
             }
-        } else if !all.profiles.iter().any(|p| p.key() == key) {
+        } else if !(all.profiles.iter().any(|p| p.key() == key)
+            || key == ALL_MAILBOXES && all.profiles.len() >= 2)
+        {
             return Err("此账号已从账号清单移除，请重新连接".into());
         }
         all.active = Some(key.to_owned());
@@ -171,8 +198,17 @@ mod tests {
         Accounts::update(&path, &second.key(), Some(&second)).unwrap();
         Accounts::update(&path, &first.key(), None).unwrap();
         let restored = Accounts::read(&path).unwrap();
-        assert_eq!(restored.profiles, vec![first.clone(), second]);
+        assert_eq!(restored.profiles, vec![first.clone(), second.clone()]);
         assert_eq!(restored.current(), Some(&first));
+        assert_eq!(
+            restored.selected_profiles().as_slice(),
+            std::slice::from_ref(&first)
+        );
+        Accounts::update(&path, ALL_MAILBOXES, None).unwrap();
+        assert_eq!(
+            Accounts::read(&path).unwrap().selected_profiles(),
+            [first.clone(), second]
+        );
         std::fs::write(&path, b"{").unwrap();
         assert!(Accounts::update(&path, &first.key(), None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{");

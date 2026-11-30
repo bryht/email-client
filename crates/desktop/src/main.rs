@@ -13,6 +13,7 @@
 mod account_panel;
 mod accounts;
 mod ai_panel;
+mod collection;
 mod composer;
 mod html;
 mod inbox;
@@ -21,13 +22,14 @@ mod reply;
 mod selftest;
 mod settings;
 
-use accounts::{Accounts, Profile};
+use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai::cli::{CliKind, Login};
 use ai_panel::{AiPanel, AiSettings};
+use collection::{Collection, MessageKey, Messages, Source};
 use composer::{Composer, write_editor_html};
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
-use inbox::{ConversationList, Timeline, active_message};
+use inbox::{ConversationList, Timeline};
 use mail_core::Email;
 use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
@@ -248,23 +250,25 @@ fn App() -> Element {
     let initial = use_hook(Accounts::load);
     let mut all = use_signal(|| initial.clone().unwrap_or_default());
     let mut selected = use_signal(|| {
-        boot.restore_account
-            .then(|| all.peek().current().cloned())
-            .flatten()
+        if boot.restore_account {
+            all.peek().selected_profiles()
+        } else {
+            Vec::new()
+        }
     });
     let mut generation = use_signal(|| 0u64);
     let mut dialog = use_signal(|| false);
     let panel = dialog();
     let current = selected();
     let suggested = current
-        .is_none()
+        .is_empty()
         .then(|| boot.account.clone().zip(boot.mailbox_dir.clone()))
         .flatten()
         .map(|(account, dir)| Profile {
             account,
             dir: std::path::absolute(&dir).unwrap_or(dir),
         });
-    let view = rsx! { MailboxSession {key:"{generation}",profile:current.clone(),dialog} };
+    let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog} };
     rsx! {
         div { inert:panel.then_some(""), style:"display:contents", {view} }
         if panel {
@@ -273,10 +277,10 @@ fn App() -> Element {
                     p { "{e}" } button {onclick:move |_|dialog.set(false),"关闭"}
                 }}
             } else {
-                account_panel::AccountPanel { accounts:all(), active:current.as_ref().map(Profile::key),
+                account_panel::AccountPanel { accounts:all(), active:if current.len()>1 {Some(ALL_MAILBOXES.into())} else { current.first().map(Profile::key) },
                     suggested,
                     on_selected:move |accounts:Accounts| {
-                        selected.set(accounts.current().cloned());
+                        selected.set(accounts.selected_profiles());
                         all.set(accounts);
                         generation += 1;
                         dialog.set(false);
@@ -287,43 +291,28 @@ fn App() -> Element {
     }
 }
 
-#[derive(Clone)]
-struct SessionConfig {
-    account: Option<AccountConfig>,
-    mailbox_dir: Option<PathBuf>,
-    me: Vec<String>,
-}
-
 #[component]
-fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
+fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
     let args = ARGS.get().expect("args");
-    let session = use_context_provider(|| {
-        Signal::new(match &profile {
-            Some(p) => SessionConfig {
-                account: Some(p.account.clone()),
-                mailbox_dir: Some(p.dir.clone()),
-                me: vec![p.account.address().to_owned()],
-            },
-            None => SessionConfig {
-                account: args.account.clone(),
-                mailbox_dir: args.mailbox_dir.clone(),
-                me: args.me.clone(),
-            },
-        })
+    let collection = use_signal(|| Collection::new(&profiles, args));
+    let labels = use_signal(|| {
+        profiles
+            .iter()
+            .map(|p| p.label(&profiles))
+            .collect::<Vec<_>>()
     });
     let mut sync_status = use_signal(|| None::<String>);
-    let mut mail = use_signal(|| match &profile {
-        Some(p) if p.dir.exists() => match load_mailbox(&p.dir) {
-            Ok(messages) => messages.into_iter().unzip(),
-            Err(e) => {
-                sync_status.set(Some(e));
-                (Vec::new(), Vec::new())
-            }
-        },
-        Some(_) => (Vec::new(), Vec::new()),
-        None => (args.emails.clone(), args.ids.clone()),
+    let mut batches = use_signal(|| {
+        let (initial, warning) = Collection::load(&profiles, args);
+        if warning.is_some() {
+            sync_status.set(warning);
+        }
+        initial
     });
-    let conversations = use_memo(move || conversation::group(&mail.read().0, &session.read().me));
+    let mail = use_memo(move || Messages::collect(&batches.read()));
+    let conversations =
+        use_memo(move || conversation::group(&mail.read().emails, &collection.read().me));
+    let mut pinned = use_signal(|| None::<MessageKey>);
     let mut selected = use_signal(|| 0usize);
     let remote_images = use_signal(|| true);
 
@@ -337,13 +326,15 @@ fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
     // 同步账号到 --mailbox 目录，然后重新读取。
     let mut tick = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
-    let managed = profile.is_some();
-    let sync = use_callback(move |(login, anchor): (LoginMode, Option<String>)| {
-        let args = session.peek();
-        let (Some(account), Some(dir)) = (args.account.clone(), args.mailbox_dir.clone()) else {
-            return;
-        };
-        if syncing() || *dialog.peek() {
+    let managed = !profiles.is_empty();
+    let sync = use_callback(move |(login, anchor): (LoginMode, Option<MessageKey>)| {
+        let sources = collection.peek().sources.clone();
+        if syncing()
+            || *dialog.peek()
+            || sources
+                .iter()
+                .all(|s| s.account.is_none() || s.directory.is_none())
+        {
             return;
         }
         syncing.set(true);
@@ -354,43 +345,72 @@ fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
                 let read_editor = || -> Result<_, mail_store::Error> {
                     anchor
                         .as_ref()
-                        .map(|id| Ok((drafts::load(&dir)?.remove(id), drafts::copies(&dir, id)?)))
+                        .and_then(|key| {
+                            sources[key.source].directory.as_ref().map(|dir| (key, dir))
+                        })
+                        .map(|(key, dir)| {
+                            Ok((
+                                drafts::load(dir)?.remove(&key.id),
+                                drafts::copies(dir, &key.id)?,
+                            ))
+                        })
                         .transpose()
                 };
                 let before = read_editor();
-                let result = mailbox::sync(
-                    &account,
-                    mail_sync::credentials::KeyringStore::for_desktop_account(managed),
-                    &dir,
-                    login,
-                )
-                .map(|r| {
-                    let changed =
-                        anchor.is_none() || before.is_err() || before.ok() != read_editor().ok();
-                    (r, anchor.clone(), changed)
-                });
-                let _ = tx.send(result);
+                let mut updates = Vec::new();
+                let mut statuses = Vec::new();
+                for (i, source) in sources.iter().enumerate() {
+                    let (Some(account), Some(dir)) = (&source.account, &source.directory) else {
+                        continue;
+                    };
+                    let status = match mailbox::sync(
+                        account,
+                        mail_sync::credentials::KeyringStore::for_desktop_account(managed),
+                        dir,
+                        login,
+                    ) {
+                        Ok(result) => {
+                            updates.push((i, result.messages));
+                            result.status
+                        }
+                        Err(e) => format!("同步失败：{e}"),
+                    };
+                    statuses.push(if sources.len() > 1 {
+                        format!("{}：{status}", account.address())
+                    } else {
+                        status
+                    });
+                }
+                let changed =
+                    anchor.is_none() || before.is_err() || before.ok() != read_editor().ok();
+                let _ = tx.send((updates, statuses.join(" · "), anchor, changed));
             });
             match rx.await {
-                Ok(Ok((result, anchor, changed))) => {
-                    let (emails, ids): (Vec<Email>, Vec<String>) =
-                        result.messages.into_iter().unzip();
-                    if let Some(id) = anchor
-                        && let Some(index) = ids.iter().position(|x| x == &id)
-                        && let Some(pos) = conversation::group(&emails, &session.peek().me)
-                            .iter()
-                            .position(|c| c.messages.contains(&index))
-                    {
-                        selected.set(pos);
+                Ok((updates, status, anchor, changed)) => {
+                    if !updates.is_empty() {
+                        let mut current = batches.write();
+                        for (i, messages) in updates {
+                            current[i] = messages;
+                        }
+                        if let Some(key) = anchor {
+                            let mail = Messages::collect(&current);
+                            let conversations =
+                                conversation::group(&mail.emails, &collection.peek().me);
+                            match mail.conversation_for(&key, &conversations) {
+                                Some(i) => selected.set(i),
+                                None => {
+                                    pinned.set(None);
+                                    selected.set(0);
+                                }
+                            }
+                        }
+                        if changed || login == LoginMode::Interactive {
+                            editor_revision += 1;
+                        }
+                        revision += 1;
                     }
-                    mail.set((emails, ids));
-                    if changed || login == LoginMode::Interactive {
-                        editor_revision += 1;
-                    }
-                    sync_status.set(Some(result.status));
-                    revision += 1;
+                    sync_status.set(Some(status));
                 }
-                Ok(Err(e)) => sync_status.set(Some(format!("同步失败：{e}"))),
                 Err(_) => sync_status.set(Some("同步失败：后台任务意外结束".into())),
             }
             syncing.set(false);
@@ -398,7 +418,11 @@ fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
     });
 
     use_future(move || async move {
-        let connected = session.peek().account.is_some() && session.peek().mailbox_dir.is_some();
+        let connected = collection
+            .peek()
+            .sources
+            .iter()
+            .any(|s| s.account.is_some() && s.directory.is_some());
         let seconds = std::env::var("LETTERDESK_SYNC_INTERVAL_SECONDS")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
@@ -425,42 +449,20 @@ fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
     // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
     let open_reply = use_memo(move || {
         let _ = revision();
-        let args = session.read();
-        let mail = mail.read();
+        let data = collection.read();
         let convs = conversations.read();
         if convs.is_empty() {
             return (0, None, None);
         }
-        let conv = &convs[selected().min(convs.len() - 1)];
-        let latest = active_message(conv, &mail.0, &args.me);
-        let saved = args
-            .mailbox_dir
-            .as_deref()
-            .map(|dir| Ok::<_, mail_store::Error>((drafts::load(dir)?, drafts::copy_parents(dir)?)))
-            .transpose();
-        match saved {
-            Ok(Some((mut drafts, copies))) => {
-                let active = conv
-                    .messages
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&i| drafts.contains_key(&mail.1[i]) || copies.contains(&mail.1[i]))
-                    .unwrap_or(latest);
-                (active, drafts.remove(&mail.1[active]), None)
-            }
-            Ok(None) => (latest, None, None),
-            Err(e) => (latest, None, Some(e.to_string())),
-        }
+        mail.read().open_reply(
+            &convs[selected().min(convs.len() - 1)],
+            &data.me,
+            &data.sources,
+            pinned.read().as_ref(),
+        )
     });
     let (active, saved, load_error) = open_reply();
-    let mut initial = use_signal(|| {
-        if profile.is_none() {
-            args.draft.clone()
-        } else {
-            None
-        }
-    });
+    let mut initial = use_signal(|| if !managed { args.draft.clone() } else { None });
     if conversations.read().is_empty() {
         return rsx! {
             style { {STYLE} }
@@ -472,13 +474,24 @@ fn MailboxSession(profile: Option<Profile>, dialog: Signal<bool>) -> Element {
             }
         };
     }
-    let key = mail.read().1[active].clone();
+    let key = mail.read().keys[active].clone();
+    let source = collection.peek().sources[key.source].clone();
+    let origins: Vec<String> = if profiles.len() > 1 {
+        mail.read()
+            .keys
+            .iter()
+            .map(|key| labels.peek()[key.source].clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let view = rsx! {
         MailboxView {
-            key: "{key}-{editor_revision}", active, saved, load_error,
+            key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
-            conversations: conversations(), emails: mail.read().0.clone(), active_id: key.clone(),
-            selected: selected(), on_select: move |i| { initial.set(None); selected.set(i); },
+            conversations: conversations(), emails: mail.read().emails.clone(), active_id: key.id.clone(),
+            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); selected.set(i); },
+            on_message:move |i:usize| {initial.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
             syncing: syncing(), sync_status: sync_status(), on_sync: move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); },
             background_tick:tick(),dialog,managed,
             remote_images,
@@ -497,6 +510,10 @@ fn MailboxView(
     conversations: Vec<conversation::Conversation>,
     emails: Vec<Email>,
     active_id: String,
+    source: Source,
+    me: Vec<String>,
+    origins: Vec<String>,
+    on_message: EventHandler<usize>,
     selected: usize,
     on_select: EventHandler<usize>,
     syncing: bool,
@@ -508,10 +525,11 @@ fn MailboxView(
     remote_images: Signal<bool>,
 ) -> Element {
     let args = ARGS.get().expect("args");
-    let session = use_context::<Signal<SessionConfig>>();
+    let session = use_signal(|| source);
+    let me = use_signal(|| me);
     let conv = conversations[selected.min(conversations.len() - 1)].clone();
     let active_email = emails[active].clone();
-    let defaults = active_email.reply_all_recipients(&session.peek().me);
+    let defaults = active_email.reply_all_recipients(&me.peek());
     let default_to = use_hook(|| format_list(&defaults.to));
     let default_cc = use_hook(|| format_list(&defaults.cc));
     let mut to = use_signal(|| {
@@ -537,7 +555,7 @@ fn MailboxView(
     let parent = use_hook(|| active_id.clone());
     let persist = use_callback(move |draft: LocalDraft| {
         let config = session.peek();
-        let Some(dir) = config.mailbox_dir.as_deref() else {
+        let Some(dir) = config.directory.as_deref() else {
             return true;
         };
         let changed = draft.to != default_to
@@ -571,7 +589,7 @@ fn MailboxView(
     let mut copies = use_signal(|| {
         session
             .peek()
-            .mailbox_dir
+            .directory
             .as_deref()
             .map(|dir| drafts::copies(dir, &active_id))
             .transpose()
@@ -582,6 +600,23 @@ fn MailboxView(
         cc.set(draft.cc.clone());
         content.set(draft.html.clone());
         persist.call(draft)
+    });
+    // 先保存 DOM 中尚未送达 Rust 的文字，成功后才切换原信或对话。
+    let navigate = use_callback(move |(i, message): (usize, bool)| {
+        if sending() || syncing || ai_busy() {
+            return;
+        }
+        spawn(async move {
+            if let Some(draft) = reply::read_draft().await
+                && flush.call(draft)
+            {
+                if message {
+                    on_message.call(i);
+                } else {
+                    on_select.call(i);
+                }
+            }
+        });
     });
     let mut last_tick = use_signal(|| background_tick);
     use_effect(use_reactive!(|(background_tick, syncing)| {
@@ -603,7 +638,7 @@ fn MailboxView(
             }
         });
     }));
-    let can_sync = session.peek().account.is_some() && session.peek().mailbox_dir.is_some();
+    let can_sync = session.peek().account.is_some() && session.peek().directory.is_some();
     rsx! {
         style { {STYLE} }
         div { class: "app",
@@ -637,7 +672,7 @@ fn MailboxView(
                             if syncing { "同步中…" } else { "同步" }
                         }
                         div {class:"sync-details",
-                            if let Some(account)=&session.peek().account {
+                            if !origins.is_empty() { span { class:"ai-note account-address", "全部邮箱" } } else if let Some(account)=&session.peek().account {
                                 span { class:"ai-note account-address", title:account.address(), "{account.address()}" }
                             }
                             if let Some(s) = sync_status.as_ref() {
@@ -649,30 +684,16 @@ fn MailboxView(
                 ConversationList {
                     conversations: conversations.clone(),
                     emails: emails.clone(),
-                    me: session.peek().me.clone(),
+                    me: me.peek().clone(),
                     selected,
-                    on_select: move |i: usize| {
-                        if i != selected && !sending() && !syncing {
-                            spawn(async move {
-                                let draft = reply::read_draft().await.unwrap_or_else(|| LocalDraft {
-                                    to: to(), cc: cc(), html: content(),
-                                });
-                                content.set(draft.html.clone());
-                                to.set(draft.to.clone());
-                                cc.set(draft.cc.clone());
-                                if persist.call(draft) {
-                                    on_select.call(i);
-                                }
-                            });
-                        }
-                    },
+                    on_select: move |i: usize| { if i != selected { navigate.call((i, false)); } },
                 }
             }
             section { class: "reader", inert: syncing.then_some(""),
                 Timeline {
                     conversation: conv.clone(),
                     emails: emails.clone(),
-                    active,
+                    active, origins:origins.clone(), on_message:move |i|navigate.call((i,true)), disabled:sending() || syncing || ai_busy(),
                     remote_images,
                 }
                 if args.selftest {
@@ -700,6 +721,7 @@ fn MailboxView(
             }
             section { class: "compose", inert: syncing.then_some(""),
                 h2 { "回复 {active_email.from.display_name()}" }
+                if let Some(address) = origins.get(active) { div {class:"meta", "发件邮箱 {address}"} }
                 if let Some(err) = save_error.read().as_ref() {
                     div { class: "send-status error", "本地草稿保存失败：{err}" }
                 }
@@ -715,7 +737,7 @@ fn MailboxView(
                                 let parent = active_id.clone();
                                 move |_| {
                                     let config=session.peek();
-                                    let Some(dir) = config.mailbox_dir.as_deref() else {return};
+                                    let Some(dir) = config.directory.as_deref() else {return};
                                     let parent = parent.clone();
                                     let dir=dir.to_path_buf();
                                     spawn(async move {
@@ -742,9 +764,9 @@ fn MailboxView(
                 ReplyBar {
                     email: active_email.clone(),
                     original_id: active_id.clone(),
-                    me: session.peek().me.clone(),
+                    me: me.peek().clone(),
                     my_name: args.ai.my_name.clone(),
-                    account: session.peek().account.clone(), mailbox_dir:session.peek().mailbox_dir.clone(), managed,
+                    account: session.peek().account.clone(), mailbox_dir:session.peek().directory.clone(), managed,
                     content, to, cc, busy: sending, syncing,
                     on_sent: move |(sent, remote): (LocalDraft, Option<drafts::RemoteDraft>)| {
                         if content() != sent.html || to() != sent.to || cc() != sent.cc {
@@ -752,7 +774,7 @@ fn MailboxView(
                             return;
                         }
                         // 已发送：清空写信框，同步后回信出现在时间线里。
-                        if let Some(dir) = session.peek().mailbox_dir.as_deref() {
+                        if let Some(dir) = session.peek().directory.as_deref() {
                             let result = drafts::sent(dir,&active_id,previous.peek().as_ref(),remote.as_ref());
                             if let Err(e) = result {
                                 save_error.set(Some(e.to_string()));
@@ -762,7 +784,7 @@ fn MailboxView(
                         }
                         write_editor_html("");
                         content.set(String::new());
-                        let defaults = active_email.reply_all_recipients(&session.peek().me);
+                        let defaults = active_email.reply_all_recipients(&me.peek());
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
                         reply::reset_recipients(&to.peek(), &cc.peek());

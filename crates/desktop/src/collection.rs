@@ -1,0 +1,227 @@
+//! 多邮箱视图保留每封邮件在来源邮箱中的标识，供回信和草稿使用。
+use crate::{Args, Profile, load_mailbox};
+use conversation::Conversation;
+use mail_core::Email;
+use mail_store::drafts::{self, LocalDraft};
+use mail_sync::account::AccountConfig;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Clone, PartialEq)]
+pub struct Source {
+    pub account: Option<AccountConfig>,
+    pub directory: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageKey {
+    pub source: usize,
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Messages {
+    pub emails: Vec<Email>,
+    pub keys: Vec<MessageKey>,
+}
+
+pub type Batch = Vec<(Email, String)>;
+
+impl Messages {
+    pub fn collect(batches: &[Batch]) -> Self {
+        let mut result = Self::default();
+        for (source, batch) in batches.iter().enumerate() {
+            for (email, id) in batch {
+                result.emails.push(email.clone());
+                result.keys.push(MessageKey {
+                    source,
+                    id: id.clone(),
+                });
+            }
+        }
+        result
+    }
+
+    pub fn conversation_for(
+        &self,
+        key: &MessageKey,
+        conversations: &[Conversation],
+    ) -> Option<usize> {
+        let index = self.keys.iter().position(|k| k == key)?;
+        conversations
+            .iter()
+            .position(|c| c.messages.contains(&index))
+    }
+
+    pub fn open_reply(
+        &self,
+        conv: &Conversation,
+        me: &[String],
+        sources: &[Source],
+        pinned: Option<&MessageKey>,
+    ) -> (usize, Option<LocalDraft>, Option<String>) {
+        let pinned = pinned.and_then(|key| {
+            conv.messages
+                .iter()
+                .copied()
+                .find(|&i| &self.keys[i] == key)
+        });
+        let latest = pinned.unwrap_or_else(|| crate::inbox::active_message(conv, &self.emails, me));
+        let mut saved = HashMap::new();
+        let mut chosen = latest;
+        for &index in conv.messages.iter().rev() {
+            if pinned.is_some() && index != latest {
+                continue;
+            }
+            let key = &self.keys[index];
+            let Some(dir) = &sources[key.source].directory else {
+                continue;
+            };
+            let entry =
+                saved
+                    .entry(key.source)
+                    .or_insert_with(|| -> Result<_, mail_store::Error> {
+                        Ok((drafts::load(dir)?, drafts::copy_parents(dir)?))
+                    });
+            if let Ok((drafts, copies)) = entry
+                && (drafts.contains_key(&key.id) || copies.contains(&key.id))
+            {
+                chosen = index;
+                break;
+            }
+        }
+        let key = &self.keys[chosen];
+        match saved.remove(&key.source) {
+            Some(Ok((mut drafts, _))) => (chosen, drafts.remove(&key.id), None),
+            Some(Err(e)) => (chosen, None, Some(e.to_string())),
+            None => (chosen, None, None),
+        }
+    }
+}
+
+pub struct Collection {
+    pub sources: Vec<Source>,
+    pub me: Vec<String>,
+}
+
+impl Collection {
+    pub fn new(profiles: &[Profile], args: &Args) -> Self {
+        if profiles.is_empty() {
+            return Self {
+                sources: vec![Source {
+                    account: args.account.clone(),
+                    directory: args.mailbox_dir.clone(),
+                }],
+                me: args.me.clone(),
+            };
+        }
+        Self {
+            sources: profiles
+                .iter()
+                .map(|p| Source {
+                    account: Some(p.account.clone()),
+                    directory: Some(p.dir.clone()),
+                })
+                .collect(),
+            me: profiles
+                .iter()
+                .map(|p| p.account.address().to_owned())
+                .collect(),
+        }
+    }
+
+    pub fn load(profiles: &[Profile], args: &Args) -> (Vec<Batch>, Option<String>) {
+        if profiles.is_empty() {
+            return (
+                vec![
+                    args.emails
+                        .iter()
+                        .cloned()
+                        .zip(args.ids.iter().cloned())
+                        .collect(),
+                ],
+                None,
+            );
+        }
+        let mut errors = Vec::new();
+        let batches = profiles
+            .iter()
+            .map(|p| {
+                match p.dir.try_exists() {
+                    Ok(false) => Ok(vec![]),
+                    Ok(true) => load_mailbox(&p.dir),
+                    Err(e) => Err(e.to_string()),
+                }
+                .unwrap_or_else(|e| {
+                    errors.push(format!("{}：{e}", p.account.address()));
+                    Vec::new()
+                })
+            })
+            .collect();
+        (batches, (!errors.is_empty()).then(|| errors.join(" · ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn incoming(from: &str, address: &str, message_id: &str) -> Email {
+        let raw = format!(
+            "From: {from}\r\nTo: {address}\r\nMessage-ID: <{message_id}@example.com>\r\nSubject: Meeting\r\n\r\nHello"
+        );
+        Email::parse(raw.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn merged_conversation_routes_identical_message_ids_and_drafts_to_the_origin() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let me: Vec<String> = vec!["one@example.com".into(), "two@example.com".into()];
+        let sources = [one.path(), two.path()].map(|dir| Source {
+            account: None,
+            directory: Some(dir.to_owned()),
+        });
+        let messages = Messages::collect(&[
+            vec![(
+                incoming("maya@example.com", &me[0], "copy"),
+                "duplicate".into(),
+            )],
+            vec![
+                (
+                    incoming("maya@example.com", &me[1], "copy"),
+                    "duplicate".into(),
+                ),
+                (
+                    incoming("alex@example.com", &me[1], "other"),
+                    "other".into(),
+                ),
+            ],
+        ]);
+        let convs = conversation::group(&messages.emails, &me);
+        assert_eq!(convs.len(), 2);
+        let conv = &convs[messages
+            .conversation_for(&messages.keys[0], &convs)
+            .unwrap()];
+        assert_eq!(conv.messages, vec![0, 1]);
+        for (i, dir) in [one.path(), two.path()].iter().enumerate() {
+            let draft = LocalDraft {
+                to: "maya@example.com".into(),
+                cc: String::new(),
+                html: format!("Draft {i}"),
+            };
+            drafts::save(dir, "duplicate", None, Some(&draft)).unwrap();
+            assert_eq!(
+                messages.open_reply(conv, &me, &sources, None),
+                (i, Some(draft.clone()), None)
+            );
+            assert_eq!(
+                messages.open_reply(conv, &me, &sources, Some(&messages.keys[i])),
+                (i, Some(draft), None)
+            );
+        }
+        let (_, first, error) = messages.open_reply(conv, &me, &sources, Some(&messages.keys[0]));
+        assert!(error.is_none());
+        assert_eq!(first.unwrap().html, "Draft 0");
+    }
+}

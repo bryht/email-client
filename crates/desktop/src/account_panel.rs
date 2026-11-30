@@ -1,4 +1,4 @@
-use crate::accounts::{Accounts, Profile};
+use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
 use dioxus::prelude::*;
 use mail_sync::account::AccountConfig;
 use mail_sync::credentials::KeyringStore;
@@ -22,14 +22,23 @@ pub fn AccountPanel(
                 header { h2 { id:"account-title", "邮箱账号" }
                     button { class:"ghost", autofocus:true, disabled:busy(), onclick:move |_|on_close.call(()), "关闭" }
                 }
+                if accounts.profiles.len() >= 2 {
+                    div { class:"account-item",
+                        span { "全部邮箱" }
+                        if active.as_deref()==Some(ALL_MAILBOXES) {
+                            span { class:"ai-note", "当前视图" }
+                        } else {
+                            button { class:"ghost small", disabled:busy(), onclick:move |_| {
+                                match Accounts::activate(ALL_MAILBOXES) {Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
+                            }, "查看全部邮箱" }
+                        }
+                    }
+                }
                 for profile in accounts.profiles {
                     div { class:"account-item", key:"{profile.key()}",
                         span {
                             "{profile.account.address()}"
-                            small {class:"account-provider", match &profile.account {
-                                AccountConfig::Gmail{..} => "Gmail",
-                                AccountConfig::Outlook{..} => "Outlook",
-                            }}
+                            small {class:"account-provider", "{profile.provider()}"}
                         }
                         if active.as_ref()==Some(&profile.key()) {
                             span { class:"ai-note", "当前邮箱" }

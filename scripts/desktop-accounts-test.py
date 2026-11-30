@@ -46,8 +46,8 @@ def process(args, log, env=None):
                 proc.wait()
 
 
-def deliver(port, marker, address):
-    raw = (f"From: maya@example.com\r\nTo: {address}\r\nSubject: Pilot\r\n"
+def deliver(port, marker, address, sender="maya@example.com", subject="Pilot"):
+    raw = (f"From: {sender}\r\nTo: {address}\r\nSubject: {subject}\r\n"
            f"Message-ID: <{marker}@example.com>\r\n\r\n{marker}")
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/mock/deliver", raw.encode(), timeout=3):
         return True
@@ -213,6 +213,38 @@ def run(root):
             assert sent(21411, addresses[1]) is None
             assert not draft_contains(directories[0], "Keep this draft.")
             assert draft_contains(directories[1], "Keep this draft.")
+        with desktop():
+            open_panel()
+            press("查看全部邮箱")
+            wait_for("恢复全部邮箱视图", lambda: json.loads(registry.read_text())["active"] == "all")
+            for i in range(2):
+                deliver(29410+i, "shared-message", ", ".join(addresses),
+                        "Nora Demo <nora@example.com>", "Both mailboxes")
+            press("同步")
+            wait_for("同步全部邮箱", lambda: all(contains(d, "shared-message") for d in directories))
+
+        with desktop():
+            # 两个账号都收到同一封信，重启后在同一条时间线中选择回信账号。
+            press("打开与 Nora Demo 的对话")
+            control("button|push button", "从 first@example.com 回复 Both mailboxes")
+            write_reply("Keep second copy.")
+            wait_for("第二邮箱保留回信", lambda: draft_contains(directories[1], "Keep second copy."))
+            press("从 first@example.com 回复 Both mailboxes")
+            control("button|push button", "从 second@example.com 回复 Both mailboxes")
+            write_reply("Answer first copy.")
+            wait_for("第一邮箱单独保存回信", lambda: draft_contains(directories[0], "Answer first copy."))
+            press("发送")
+            def sent_shared():
+                message = sent(21410, addresses[0])
+                return message and message["In-Reply-To"] == "<shared-message@example.com>"
+            wait_for("从原信所在的第一邮箱发出", sent_shared)
+            message = sent(21410, addresses[0])
+            assert message["From"].addresses[0].addr_spec == addresses[0]
+            assert [a.addr_spec for a in message["To"].addresses] == ["nora@example.com"]
+            assert "Answer first copy." in message.get_body(preferencelist=("plain",)).get_content()
+            assert not message["Cc"]
+            assert sent(21411, addresses[1]) is None
+            assert draft_contains(directories[1], "Keep second copy.")
         # 模拟系统浏览器完成本机 PKCE 回调，再从系统凭据管理器恢复 Outlook 登录。
         browser = root / "browser.py"
         launches = root / "browser-launches"

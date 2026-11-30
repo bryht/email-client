@@ -84,6 +84,10 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                         div {
                             key: "{c.id}",
                             class: "{class}",
+                            role: "button", tabindex: "0", aria_label: "打开与 {names} 的对话",
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
+                            },
                             onclick: move |_| on_select.call(i),
                             div { class: "avatars",
                                 for m in c.participants.iter().take(2) {
@@ -118,6 +122,9 @@ pub struct TimelineProps {
     pub emails: Vec<Email>,
     /// 当前要回复的那封邮件，默认展开显示原文。
     pub active: usize,
+    pub origins: Vec<String>,
+    pub on_message: EventHandler<usize>,
+    pub disabled: bool,
     pub remote_images: Signal<bool>,
 }
 
@@ -183,6 +190,14 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         if !e.cc.is_empty() { div { class: "meta", b { "Cc: " } "{list(&e.cc)}" } }
                                     }
                                     div { class: "conv-date", "{date_of(e)}" }
+                                }
+                                if let Some(address) = props.origins.get(i) {
+                                    div { class:"meta",
+                                        "来源邮箱 {address} "
+                                        if !is_active {
+                                            button { class:"ghost small", disabled:props.disabled, aria_label:"从 {address} 回复 {e.subject}", onclick:move |_| props.on_message.call(i), "回复此邮件" }
+                                        }
+                                    }
                                 }
                                 if show_html {
                                     iframe {
