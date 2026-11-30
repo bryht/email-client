@@ -2979,11 +2979,15 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "mail-core",
+ "mail-parser",
  "mail-store",
  "mail-sync",
+ "mock-servers",
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

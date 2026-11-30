@@ -173,6 +173,7 @@ pub fn message_json(m: &StoredMessage) -> Value {
     let ts = e.timestamp.unwrap_or(0);
     let preview: String = e.body.chars().take(255).collect();
     json!({
+        "@odata.etag": format!("W/\"{}\"",m.version),
         "id": m.graph_id(),
         "internetMessageId": e.message_id.as_ref().map(|id| format!("<{id}>")),
         "conversationId": format!("AAQkAD{:08}", m.n),
@@ -262,6 +263,21 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         return;
     }
 
+    if let (Some(expected), ["v1.0", "me", "messages", id]) = (
+        request.headers().iter().find(|h| h.field.equiv("If-Match")),
+        segments.as_slice(),
+    ) && !mailbox.snapshot().0.iter().any(|m| {
+        !m.deleted
+            && m.graph_id() == *id
+            && expected.value.as_str() == format!("W/\"{}\"", m.version)
+    }) {
+        let _ = request.respond(graph_error(
+            412,
+            "ErrorIrresolvableConflict",
+            "draft changed",
+        ));
+        return;
+    }
     let response = match (method, segments.as_slice()) {
         (Method::Get, ["v1.0", "me"]) => {
             let (owner, name) = mailbox.owner();
@@ -289,12 +305,21 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                 .with_status_code(200)
                 .with_header(header("Content-Type", "text/plain"))
         }),
+        (Method::Delete, ["v1.0", "me", "messages", id]) => {
+            if parse_id(id).is_some_and(|n| mailbox.delete(n)) {
+                Response::from_data(Vec::new()).with_status_code(204)
+            } else {
+                graph_error(404, "ErrorItemNotFound", "not found")
+            }
+        }
         (Method::Patch, ["v1.0", "me", "messages", id]) => {
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
             patch_message(mailbox, id, &body)
         }
         (Method::Post, ["v1.0", "me", "messages", id, "createReplyAll"]) => {
-            create_reply_all(mailbox, id)
+            let request_body: Value =
+                serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            create_reply_all(mailbox, id, &request_body["message"])
         }
         (Method::Post, ["v1.0", "me", "messages", id, "send"]) => {
             let drop = std::mem::take(
@@ -565,7 +590,11 @@ fn recipients_of(list: &[mail_core::Mailbox]) -> Value {
 }
 
 /// 生成回复全部的草稿：收件人为原信的 Reply-To（没有时为发件人），抄送为原信其他收件人，去掉自己。
-fn create_reply_all(mailbox: &Mailbox, id: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn create_reply_all(
+    mailbox: &Mailbox,
+    id: &str,
+    fields: &Value,
+) -> Response<std::io::Cursor<Vec<u8>>> {
     let (messages, _) = mailbox.snapshot();
     let Some(orig) = parse_id(id).and_then(|n| messages.iter().find(|m| m.n == n && !m.deleted))
     else {
@@ -580,12 +609,17 @@ fn create_reply_all(mailbox: &Mailbox, id: &str) -> Response<std::io::Cursor<Vec
     } else {
         format!("Re: {}", orig.email.subject)
     };
-    let message = json!({
+    let mut message = json!({
         "subject": subject,
         "body": { "contentType": "HTML", "content": "" },
         "toRecipients": recipients_of(&reply.to),
         "ccRecipients": recipients_of(&reply.cc),
     });
+    for key in ["body", "toRecipients", "ccRecipients"] {
+        if let Some(value) = fields.get(key) {
+            message[key] = value.clone();
+        }
+    }
     let mut references = orig.email.references.clone();
     if let Some(mid) = &orig.email.message_id {
         references.push(mid.clone());

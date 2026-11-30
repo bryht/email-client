@@ -12,9 +12,10 @@ use crate::SyncError;
 use crate::compose::{ReplyDraft, build_reply};
 use crate::maildir::SyncStats;
 use crate::send::{SendReport, SendStatus};
-use async_imap::Client;
 use async_imap::types::NameAttribute;
-use futures_util::StreamExt;
+use async_imap::{Client, Session};
+use futures_util::{StreamExt, TryStreamExt};
+use mail_store::drafts::{self, ImapReplacement};
 use mail_store::{ImapFolderState, Store};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -111,23 +112,26 @@ fn since_date(days: u32) -> String {
 /// 同步 Gmail 的收件箱、已发送和草稿到 `dir` 下的 SQLite 邮箱。
 pub fn sync_gmail_to_dir(config: &GmailConfig, dir: &Path) -> Result<SyncStats, SyncError> {
     std::fs::create_dir_all(dir)?;
-    let rt = runtime()?;
-    rt.block_on(async {
-        let tcp = TcpStream::connect((config.imap_host.as_str(), config.imap_port))
-            .await
-            .map_err(|e| {
-                SyncError::Network(format!(
-                    "无法连接 {}:{}：{e}",
-                    config.imap_host, config.imap_port
-                ))
-            })?;
-        if config.tls {
-            let tls = tls_connect(&config.imap_host, tcp).await?;
-            sync_session(Client::new(tls), config, dir).await
-        } else {
-            sync_session(Client::new(tcp), config, dir).await
-        }
-    })
+    runtime()?.block_on(sync_session(config, dir, false))
+}
+
+trait ImapIo: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send> ImapIo for T {}
+type GmailSession = Session<Box<dyn ImapIo>>;
+
+async fn login(config: &GmailConfig) -> Result<GmailSession, SyncError> {
+    let tcp = TcpStream::connect((config.imap_host.as_str(), config.imap_port)).await?;
+    let stream: Box<dyn ImapIo> = if config.tls {
+        Box::new(tls_connect(&config.imap_host, tcp).await?)
+    } else {
+        Box::new(tcp)
+    };
+    let mut client = Client::new(stream);
+    let _ = client.read_response().await;
+    client
+        .login(&config.user, &config.app_password)
+        .await
+        .map_err(|(e, _)| SyncError::Auth(format!("请检查 Gmail 地址和应用专用密码（{e}）")))
 }
 
 async fn tls_connect(
@@ -151,21 +155,9 @@ async fn tls_connect(
         .map_err(|e| SyncError::Network(format!("TLS 握手失败：{e}")))
 }
 
-async fn sync_session<T>(
-    mut client: Client<T>,
-    config: &GmailConfig,
-    dir: &Path,
-) -> Result<SyncStats, SyncError>
-where
-    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
-    // 读取服务器问候。
-    let _ = client.read_response().await;
-    let mut session = client
-        .login(&config.user, &config.app_password)
-        .await
-        .map_err(|(e, _)| SyncError::Auth(format!("请检查 Gmail 地址和应用专用密码（{e}）")))?;
-
+async fn folders(
+    session: &mut GmailSession,
+) -> Result<(String, Option<String>, Option<String>), SyncError> {
     // 按 SPECIAL-USE 找文件夹。
     let mut inbox = "INBOX".to_string();
     let mut sent = None;
@@ -186,9 +178,26 @@ where
             }
         }
     }
-    let folders: Vec<String> = std::iter::once(inbox).chain(sent).chain(drafts).collect();
+    Ok((inbox, sent, drafts))
+}
+
+async fn sync_session(
+    config: &GmailConfig,
+    dir: &Path,
+    resume: bool,
+) -> Result<SyncStats, SyncError> {
+    let mut session = login(config).await?;
+    let (inbox, sent, drafts) = folders(&mut session).await?;
+    let folders: Vec<String> = std::iter::once(inbox)
+        .chain(sent)
+        .chain(drafts.clone())
+        .collect();
 
     let mut store = Store::open(dir)?;
+    store.bind_account("gmail", &config.user)?;
+    if resume && let Some(folder) = &drafts {
+        recover_replacements(&mut session, config, dir, folder).await?;
+    }
     let mut stats = SyncStats::default();
     let query = match config.since_days {
         Some(days) => format!("SINCE {}", since_date(days)),
@@ -210,7 +219,14 @@ where
             };
         }
 
-        let current: HashSet<u32> = session.uid_search(&query).await.map_err(imap_err)?;
+        let current: HashSet<u32> = session
+            .uid_search(if drafts.as_ref() == Some(folder) {
+                "ALL"
+            } else {
+                &query
+            })
+            .await
+            .map_err(imap_err)?;
         let mut new: Vec<u32> = current
             .iter()
             .copied()
@@ -250,6 +266,24 @@ where
             if let Some(name) = fstate.files.remove(&uid) {
                 obsolete.insert(name);
             }
+        }
+        if drafts.as_ref() == Some(folder) {
+            update.state.draft_keys = Some(
+                fstate
+                    .files
+                    .iter()
+                    .map(|(uid, key)| {
+                        (
+                            key.clone(),
+                            mail_store::DraftLocation::Gmail {
+                                folder: folder.clone(),
+                                validity,
+                                uid: *uid,
+                            },
+                        )
+                    })
+                    .collect(),
+            );
         }
         update.state.imap.insert(folder.clone(), fstate);
         for other in update.state.imap.values() {
@@ -313,33 +347,9 @@ pub fn send_gmail(
     Ok(())
 }
 
-async fn find_in_sent<T>(
-    mut client: Client<T>,
-    config: &GmailConfig,
-    message_id: &str,
-) -> Result<bool, SyncError>
-where
-    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
-    let _ = client.read_response().await;
-    let mut session = client
-        .login(&config.user, &config.app_password)
-        .await
-        .map_err(|(e, _)| SyncError::Auth(format!("请检查 Gmail 地址和应用专用密码（{e}）")))?;
-    let mut sent = None;
-    {
-        let mut names = session.list(None, Some("*")).await.map_err(imap_err)?;
-        while let Some(name) = names.next().await {
-            let name = name.map_err(imap_err)?;
-            if name
-                .attributes()
-                .iter()
-                .any(|a| matches!(a, NameAttribute::Sent))
-            {
-                sent = Some(name.name().to_string());
-            }
-        }
-    }
+async fn find_in_sent(config: &GmailConfig, message_id: &str) -> Result<bool, SyncError> {
+    let mut session = login(config).await?;
+    let (_, sent, _) = folders(&mut session).await?;
     let Some(sent) = sent else {
         return Err(SyncError::Protocol("找不到“已发送”文件夹".into()));
     };
@@ -354,22 +364,150 @@ where
 
 /// “已发送”中是否有这封邮件（按 Message-ID 查找）。
 pub fn find_sent_gmail(config: &GmailConfig, message_id: &str) -> Result<bool, SyncError> {
-    let rt = runtime()?;
-    rt.block_on(async {
-        let tcp = TcpStream::connect((config.imap_host.as_str(), config.imap_port))
-            .await
-            .map_err(|e| {
-                SyncError::Network(format!(
-                    "无法连接 {}:{}：{e}",
-                    config.imap_host, config.imap_port
-                ))
-            })?;
-        if config.tls {
-            let tls = tls_connect(&config.imap_host, tcp).await?;
-            find_in_sent(Client::new(tls), config, message_id).await
-        } else {
-            find_in_sent(Client::new(tcp), config, message_id).await
+    runtime()?.block_on(find_in_sent(config, message_id))
+}
+
+async fn delete_uid(session: &mut GmailSession, uid: u32) -> Result<(), SyncError> {
+    let uid = uid.to_string();
+    session
+        .uid_store(&uid, r"+FLAGS.SILENT (\Deleted)")
+        .await
+        .map_err(imap_err)?
+        .map_ok(|_| ())
+        .try_collect::<()>()
+        .await
+        .map_err(imap_err)?;
+    session
+        .uid_expunge(&uid)
+        .await
+        .map_err(imap_err)?
+        .map_ok(|_| ())
+        .try_collect::<()>()
+        .await
+        .map_err(imap_err)?;
+    Ok(())
+}
+
+/// 邮箱确认新旧两份都在原文件夹、UIDVALIDITY 未变时，补做中断的清理。
+async fn recover_replacements(
+    session: &mut GmailSession,
+    config: &GmailConfig,
+    dir: &Path,
+    folder: &str,
+) -> Result<(), SyncError> {
+    let intents = drafts::pending_replacements(dir, &config.user.to_lowercase())?;
+    if intents.is_empty() {
+        return Ok(());
+    }
+    let mailbox = session.select(folder).await.map_err(imap_err)?;
+    for intent in intents {
+        if folder == intent.folder && mailbox.uid_validity == Some(intent.validity) {
+            let parents = session
+                .uid_search(format!("HEADER In-Reply-To \"<{}>\"", intent.parent))
+                .await
+                .map_err(imap_err)?;
+            let appended = session
+                .uid_search(format!("HEADER Message-ID \"<{}>\"", intent.message_id))
+                .await
+                .map_err(imap_err)?;
+            if parents.len() == 2
+                && parents.contains(&intent.old_uid)
+                && appended.len() == 1
+                && appended
+                    .iter()
+                    .any(|uid| *uid != intent.old_uid && parents.contains(uid))
+            {
+                if !session
+                    .capabilities()
+                    .await
+                    .map_err(imap_err)?
+                    .has_str("UIDPLUS")
+                {
+                    return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+                }
+                delete_uid(session, intent.old_uid).await?;
+            }
         }
+        drafts::finish_replacement(dir, &intent.message_id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_for_draft_exchange(
+    config: &GmailConfig,
+    dir: &Path,
+) -> Result<SyncStats, SyncError> {
+    runtime()?.block_on(sync_session(config, dir, true))
+}
+
+/// IMAP 草稿的正文不可原地修改。先追加新版本，再只清除已核对的旧 UID。
+pub fn write_reply_draft(
+    config: &GmailConfig,
+    parent: &str,
+    existing: Option<(&str, u32, u32)>,
+    upload: Option<&crate::compose::BuiltMessage>,
+    dir: &Path,
+) -> Result<(), SyncError> {
+    if parent
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\' | '<' | '>'))
+    {
+        return Err(SyncError::Protocol(
+            "原信 Message-ID 无法用于草稿同步".into(),
+        ));
+    }
+    runtime()?.block_on(async {
+        let mut session = login(config).await?;
+        let (_, _, drafts) = folders(&mut session).await?;
+        let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
+        let selected = session.select(&folder).await.map_err(imap_err)?;
+        let hits = session
+            .uid_search(format!("HEADER In-Reply-To \"<{parent}>\""))
+            .await
+            .map_err(imap_err)?;
+        let expected = existing.map(|(_, _, uid)| uid).into_iter().collect();
+        if hits != expected
+            || existing.is_some_and(|(name, validity, _)| {
+                name != folder || validity == 0 || selected.uid_validity != Some(validity)
+            })
+        {
+            return Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into()));
+        }
+        if existing.is_some()
+            && !session
+                .capabilities()
+                .await
+                .map_err(imap_err)?
+                .has_str("UIDPLUS")
+        {
+            return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+        }
+        let intent = existing
+            .zip(upload)
+            .map(|((folder, validity, old_uid), built)| ImapReplacement {
+                folder: folder.into(),
+                validity,
+                old_uid,
+                parent: parent.into(),
+                message_id: built.message_id.clone(),
+            });
+        if let Some(intent) = &intent {
+            drafts::record_replacement(dir, &config.user.to_lowercase(), intent)?;
+        }
+        if let Some(built) = upload {
+            session
+                .append(&folder, Some(r"(\Draft)"), None, &built.raw)
+                .await
+                .map_err(imap_err)?;
+        }
+        if let Some((_, _, uid)) = existing {
+            delete_uid(&mut session, uid).await?;
+        }
+        if let Some(intent) = intent {
+            drafts::finish_replacement(dir, &intent.message_id)?;
+        }
+        let _ = session.logout().await;
+        Ok(())
     })
 }
 

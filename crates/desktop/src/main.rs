@@ -14,6 +14,7 @@ mod ai_panel;
 mod composer;
 mod html;
 mod inbox;
+mod mailbox;
 mod reply;
 mod selftest;
 mod settings;
@@ -70,13 +71,18 @@ fn stem(path: &Path) -> String {
 /// 同步邮箱优先读 SQLite；普通 .eml 目录仍可直接浏览。
 pub fn load_mailbox(dir: &Path) -> Result<Vec<(Email, String)>, String> {
     let mut emails = Vec::new();
-    let stored = mail_store::visit_messages(dir, |key, raw| match Email::parse(&raw) {
-        Ok(email) => {
-            // 逻辑键沿用 .eml 扩展名；Graph ID 自身可以包含点或路径分隔符。
-            let id = key.rsplit_once('.').map_or(key.as_str(), |(id, _)| id);
-            emails.push((email, id.to_owned()));
+    let stored = mail_store::visit_mailbox(dir, |key, raw, location| {
+        if location.is_some() {
+            return;
         }
-        Err(e) => eprintln!("跳过 {key}：{e}"),
+        match Email::parse(&raw) {
+            Ok(email) => {
+                // 逻辑键沿用 .eml 扩展名；Graph ID 自身可以包含点或路径分隔符。
+                let id = key.rsplit_once('.').map_or(key.as_str(), |(id, _)| id);
+                emails.push((email, id.to_owned()));
+            }
+            Err(e) => eprintln!("跳过 {key}：{e}"),
+        }
     })
     .map_err(|e| e.to_string())?;
     if stored {
@@ -169,7 +175,7 @@ fn parse_args() -> Result<Args, String> {
             Email::parse(selftest::MALICIOUS_EMAIL.as_bytes()).map_err(|e| e.to_string())?,
             "selftest".into(),
         )];
-    } else if emails.is_empty() {
+    } else if emails.is_empty() && (account.is_none() || mailbox_dir.is_none()) {
         emails.push((
             Email::parse(DEFAULT_EMAIL).map_err(|e| e.to_string())?,
             "sample".into(),
@@ -234,6 +240,7 @@ fn App() -> Element {
     let remote_images = use_signal(|| true);
     let mut sync_status = use_signal(|| None::<String>);
     let mut syncing = use_signal(|| false);
+    let mut revision = use_signal(|| 0u64);
 
     if args.selftest {
         use_future(|| async { selftest::run().await });
@@ -252,22 +259,16 @@ fn App() -> Element {
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
-                let result = account
-                    .sync(&mail_sync::credentials::KeyringStore, &dir)
-                    .map_err(|e| e.to_string())
-                    .and_then(|stats| load_mailbox(&dir).map(|m| (stats, m)));
+                let result = mailbox::sync(&account, &mail_sync::credentials::KeyringStore, &dir);
                 let _ = tx.send(result);
             });
             match rx.await {
-                Ok(Ok((stats, loaded))) => {
-                    let (emails, ids): (Vec<Email>, Vec<String>) = loaded.into_iter().unzip();
-                    if !emails.is_empty() {
-                        mail.set((emails, ids));
-                    }
-                    sync_status.set(Some(format!(
-                        "同步完成：新增 {}，删除 {}",
-                        stats.downloaded, stats.removed
-                    )));
+                Ok(Ok(result)) => {
+                    let (emails, ids): (Vec<Email>, Vec<String>) =
+                        result.messages.into_iter().unzip();
+                    mail.set((emails, ids));
+                    sync_status.set(Some(result.status));
+                    revision += 1;
                 }
                 Ok(Err(e)) => sync_status.set(Some(format!("同步失败：{e}"))),
                 Err(_) => sync_status.set(Some("同步失败：后台任务意外结束".into())),
@@ -278,19 +279,27 @@ fn App() -> Element {
 
     // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
     let open_reply = use_memo(move || {
+        let _ = revision();
         let mail = mail.read();
         let convs = conversations.read();
+        if convs.is_empty() {
+            return (0, None, None);
+        }
         let conv = &convs[selected().min(convs.len() - 1)];
         let latest = active_message(conv, &mail.0, &args.me);
-        let saved = args.mailbox_dir.as_deref().map(drafts::load).transpose();
+        let saved = args
+            .mailbox_dir
+            .as_deref()
+            .map(|dir| Ok::<_, mail_store::Error>((drafts::load(dir)?, drafts::copy_parents(dir)?)))
+            .transpose();
         match saved {
-            Ok(Some(mut drafts)) => {
+            Ok(Some((mut drafts, copies))) => {
                 let active = conv
                     .messages
                     .iter()
                     .rev()
                     .copied()
-                    .find(|&i| drafts.contains_key(&mail.1[i]))
+                    .find(|&i| drafts.contains_key(&mail.1[i]) || copies.contains(&mail.1[i]))
                     .unwrap_or(latest);
                 (active, drafts.remove(&mail.1[active]), None)
             }
@@ -299,11 +308,21 @@ fn App() -> Element {
         }
     });
     let (active, saved, load_error) = open_reply();
-    let key = mail.read().1[active].clone();
     let mut initial = use_signal(|| args.draft.clone());
+    if conversations.read().is_empty() {
+        return rsx! {
+            style { {STYLE} }
+            section { class:"reader",
+                h2 { "邮箱中暂无可浏览的邮件" }
+                button { class:"ghost small", disabled:syncing(), onclick: move |_| sync(), "同步" }
+                if let Some(status) = sync_status() { p { "{status}" } }
+            }
+        };
+    }
+    let key = mail.read().1[active].clone();
     let view = rsx! {
         MailboxView {
-            key: "{key}", active, saved, load_error,
+            key: "{key}-{revision}", active, saved, load_error,
             cli_draft: initial(),
             conversations: conversations(), emails: mail.read().0.clone(), active_id: key,
             selected: selected(), on_select: move |i| { initial.set(None); selected.set(i); },
@@ -390,6 +409,12 @@ fn MailboxView(
             html: content(),
         });
     });
+    let mut copies = use_signal(|| {
+        args.mailbox_dir
+            .as_deref()
+            .map(|dir| drafts::copies(dir, &active_id))
+            .transpose()
+    });
     let can_sync = args.account.is_some() && args.mailbox_dir.is_some();
     rsx! {
         style { {STYLE} }
@@ -405,7 +430,18 @@ fn MailboxView(
                         button {
                             class: "ghost small",
                             disabled: syncing || sending(),
-                            onclick: move |_| on_sync.call(()),
+                            onclick: move |_| {
+                                spawn(async move {
+                                    let Some(draft) = reply::read_draft().await else {
+                                        save_error.set(Some("读取写信框失败，请重试同步".into()));
+                                        return;
+                                    };
+                                    to.set(draft.to.clone());
+                                    cc.set(draft.cc.clone());
+                                    content.set(draft.html.clone());
+                                    if persist.call(draft) { on_sync.call(()); }
+                                });
+                            },
                             if syncing { "同步中…" } else { "同步" }
                         }
                         if let Some(s) = sync_status.as_ref() {
@@ -419,7 +455,7 @@ fn MailboxView(
                     me: args.me.clone(),
                     selected,
                     on_select: move |i: usize| {
-                        if i != selected && !sending() {
+                        if i != selected && !sending() && !syncing {
                             spawn(async move {
                                 let draft = reply::read_draft().await.unwrap_or_else(|| LocalDraft {
                                     to: to(), cc: cc(), html: content(),
@@ -435,7 +471,7 @@ fn MailboxView(
                     },
                 }
             }
-            section { class: "reader",
+            section { class: "reader", inert: syncing.then_some(""),
                 Timeline {
                     conversation: conv.clone(),
                     emails: emails.clone(),
@@ -465,10 +501,44 @@ fn MailboxView(
                     }
                 }
             }
-            section { class: "compose",
+            section { class: "compose", inert: syncing.then_some(""),
                 h2 { "回复 {active_email.from.display_name()}" }
                 if let Some(err) = save_error.read().as_ref() {
                     div { class: "send-status error", "本地草稿保存失败：{err}" }
+                }
+                if let Err(e) = &*copies.read() { div { class:"send-status error", "读取本地副本失败：{e}" } }
+                if let Ok(Some(items)) = &*copies.read() {
+                    for (id, copy) in items.clone() {
+                        details { key: "{id}",
+                            summary { "本地草稿副本" }
+                            div { "收件人 {copy.to}" }
+                            div { "抄送 {copy.cc}" }
+                            pre { "{html::html_to_text(&copy.html)}" }
+                            button { class:"ghost small", disabled: sending() || syncing, onclick: {
+                                let parent = active_id.clone();
+                                move |_| {
+                                    let Some(dir) = args.mailbox_dir.as_deref() else {return};
+                                    let parent = parent.clone();
+                                    spawn(async move {
+                                        let Some(live) = reply::read_draft().await else {return};
+                                        if !persist.call(live) {return}
+                                        let restored = drafts::restore_copy(dir,&parent,id,previous.peek().as_ref());
+                                        match restored {
+                                            Ok(chosen) => {
+                                                let clean = html::clean_composer_html(&chosen.html);
+                                                write_editor_html(&clean);
+                                                reply::reset_recipients(&chosen.to,&chosen.cc);
+                                                previous.set(Some(chosen.clone()));
+                                                to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
+                                                copies.set(drafts::copies(dir,&parent).map(Some));
+                                            }
+                                            Err(e)=>save_error.set(Some(e.to_string())),
+                                        }
+                                    });
+                                }
+                            }, "使用这份副本" }
+                        }
+                    }
                 }
                 ReplyBar {
                     email: active_email.clone(),
@@ -477,12 +547,20 @@ fn MailboxView(
                     my_name: args.ai.my_name.clone(),
                     account: args.account.clone(),
                     content, to, cc, busy: sending, syncing,
-                    on_sent: move |sent: LocalDraft| {
+                    on_sent: move |(sent, remote): (LocalDraft, Option<drafts::RemoteDraft>)| {
                         if content() != sent.html || to() != sent.to || cc() != sent.cc {
                             on_sync.call(());
                             return;
                         }
                         // 已发送：清空写信框，同步后回信出现在时间线里。
+                        if let Some(dir) = args.mailbox_dir.as_deref() {
+                            let result = drafts::sent(dir,&active_id,previous.peek().as_ref(),remote.as_ref());
+                            if let Err(e) = result {
+                                save_error.set(Some(e.to_string()));
+                                return;
+                            }
+                            previous.set(None);
+                        }
                         write_editor_html("");
                         content.set(String::new());
                         let defaults = active_email.reply_all_recipients(&args.me);

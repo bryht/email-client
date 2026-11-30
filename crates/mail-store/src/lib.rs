@@ -12,6 +12,8 @@ const DATABASE: &str = "letterdesk.sqlite3";
 pub enum Error {
     #[error("草稿已在另一个窗口更改，请保留当前文字并重新打开对话")]
     DraftConflict,
+    #[error("此邮箱目录已用于其他账号，请为每个账号分别指定邮箱目录")]
+    AccountMismatch,
     #[error("本地邮箱数据库：{0}")]
     Database(#[from] rusqlite::Error),
     #[error("同步状态：{0}")]
@@ -30,8 +32,22 @@ pub struct ImapFolderState {
     pub files: BTreeMap<u32, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DraftLocation {
+    Outlook {
+        etag: Option<String>,
+    },
+    Gmail {
+        folder: String,
+        validity: u32,
+        uid: u32,
+    },
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SyncState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(default)]
     pub delta_links: BTreeMap<String, String>,
     /// 迁移时可能被旧文件名改写的 Graph ID，需要按文件夹恢复。
@@ -39,6 +55,9 @@ pub struct SyncState {
     pub refresh_graph_ids: BTreeSet<String>,
     #[serde(default)]
     pub imap: BTreeMap<String, ImapFolderState>,
+    /// None 表示旧检查点还没有记录草稿所属的文件夹。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_keys: Option<BTreeMap<String, DraftLocation>>,
 }
 
 pub struct Store(Connection);
@@ -55,6 +74,24 @@ impl Store {
         }
         tx.commit()?;
         Ok(Self(conn))
+    }
+
+    /// 同一目录只同步一个服务商账号，旧检查点在成功登录后首次绑定。
+    pub fn bind_account(&mut self, provider: &str, address: &str) -> Result<(), Error> {
+        let mut update = self.begin_folder()?;
+        let account = format!("{provider}:{}", address.trim().to_lowercase());
+        let state = &mut update.state;
+        if state.account.as_ref().is_some_and(|old| old != &account)
+            || (provider == "gmail" && !state.delta_links.is_empty())
+            || (provider == "outlook" && !state.imap.is_empty())
+        {
+            return Err(Error::AccountMismatch);
+        }
+        if state.account.is_none() {
+            state.account = Some(account);
+            update.commit()?;
+        }
+        Ok(())
     }
 
     pub fn begin_folder(&mut self) -> Result<FolderUpdate<'_>, Error> {
@@ -119,6 +156,14 @@ fn import_legacy(tx: &Transaction<'_>, dir: &Path) -> Result<(), Error> {
 
 /// 按键有序读取 MIME，每次只加载一封。没有已提交的数据库时返回 false，调用方仍可读旧目录。
 pub fn visit_messages(dir: &Path, mut visit: impl FnMut(String, Vec<u8>)) -> Result<bool, Error> {
+    visit_mailbox(dir, |key, raw, _| visit(key, raw))
+}
+
+/// 在同一读事务中读取邮件及其草稿标记。
+pub fn visit_mailbox(
+    dir: &Path,
+    mut visit: impl FnMut(String, Vec<u8>, Option<&DraftLocation>),
+) -> Result<bool, Error> {
     let path = dir.join(DATABASE);
     if !path.try_exists()? {
         return Ok(false);
@@ -129,10 +174,19 @@ pub fn visit_messages(dir: &Path, mut visit: impl FnMut(String, Vec<u8>)) -> Res
         1 => (),
         version => return Err(Error::Version(version)),
     }
-    let mut query = conn.prepare("SELECT key, mime FROM messages ORDER BY key")?;
+    let tx = conn.unchecked_transaction()?;
+    let state: String = tx.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
+        row.get(0)
+    })?;
+    let drafts = serde_json::from_str::<SyncState>(&state)?
+        .draft_keys
+        .unwrap_or_default();
+    let mut query = tx.prepare("SELECT key, mime FROM messages ORDER BY key")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        visit(row.get(0)?, row.get(1)?);
+        let key: String = row.get(0)?;
+        let is_draft = drafts.get(&key);
+        visit(key, row.get(1)?, is_draft);
     }
     Ok(true)
 }

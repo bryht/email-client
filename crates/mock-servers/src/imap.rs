@@ -419,6 +419,24 @@ impl Session {
                 }
                 self.send(&format!("{tag} OK IDLE terminated (Success)"))?;
             }
+            "EXPUNGE" if uid => {
+                if let Some((mbox, false)) = self.selected
+                    && let Some(set) = args.first()
+                {
+                    for (seq, m) in Self::select_set(&self.view(mbox), set, true)
+                        .into_iter()
+                        .rev()
+                    {
+                        if m.flagged_deleted {
+                            self.mailbox.delete(m.n);
+                            self.send(&format!("* {seq} EXPUNGE"))?;
+                        }
+                    }
+                    self.send(&format!("{tag} OK UID EXPUNGE completed"))?;
+                } else {
+                    self.send(&format!("{tag} BAD writable mailbox and UID required"))?;
+                }
+            }
             "APPEND" => self.append(tag, args, literal)?,
             "SEARCH" | "FETCH" | "STORE" => {
                 let Some((mbox, read_only)) = self.selected else {
@@ -527,6 +545,9 @@ impl Session {
 
     fn flags(m: &StoredMessage) -> String {
         let mut f = Vec::new();
+        if m.flagged_deleted {
+            f.push(r"\Deleted");
+        }
         if m.seen {
             f.push("\\Seen");
         }
@@ -643,6 +664,9 @@ impl Session {
         let silent = op.ends_with(".SILENT");
         let msgs = self.view(mbox);
         for (seq, m) in Self::select_set(&msgs, set, uid) {
+            if flags.to_ascii_uppercase().contains(r"\DELETED") {
+                self.mailbox.flag_deleted(m.n, !op.starts_with('-'));
+            }
             if seen {
                 if op.starts_with('+') {
                     self.mailbox.set_seen(m.n, true);

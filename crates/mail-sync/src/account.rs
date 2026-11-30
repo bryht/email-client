@@ -117,14 +117,30 @@ impl AccountConfig {
         let config = self.outlook_config().expect("outlook account");
         if let Some(tokens) = load_outlook_tokens(store, self.address()).unwrap_or(None) {
             let mut client = OutlookClient::new(config.clone(), tokens);
-            if client.me().is_ok() {
-                return Ok(client);
+            if let Ok((_, address)) = client.me() {
+                return self.verify_login(client, &address);
             }
         }
         let login = begin_login(&config)?;
         let _ = webbrowser::open(&login.authorize_url);
         let tokens = login.finish(&config, Duration::from_secs(300))?;
-        Ok(OutlookClient::new(config, tokens))
+        let mut client = OutlookClient::new(config, tokens);
+        let (_, address) = client.me()?;
+        self.verify_login(client, &address)
+    }
+
+    fn verify_login(
+        &self,
+        client: OutlookClient,
+        address: &str,
+    ) -> Result<OutlookClient, SyncError> {
+        if self.address().trim().eq_ignore_ascii_case(address.trim()) {
+            Ok(client)
+        } else {
+            Err(SyncError::Auth(
+                "登录的 Outlook 邮箱与账号文件不一致".into(),
+            ))
+        }
     }
 
     /// 同步到 `dir`。Outlook 同步后保存轮换后的令牌（保存失败不影响同步结果）。
@@ -141,6 +157,93 @@ impl AccountConfig {
                 sync_gmail_to_dir(&config, dir)
             }
         }
+    }
+
+    /// 调用方持有桌面草稿同步锁时，可继续上次中断的 IMAP 替换。
+    pub fn sync_for_draft_exchange(
+        &self,
+        store: &dyn SecretStore,
+        dir: &Path,
+    ) -> Result<SyncStats, SyncError> {
+        match self.gmail_config(store)? {
+            Some(config) => crate::gmail::sync_for_draft_exchange(&config, dir),
+            None => self.sync(store, dir),
+        }
+    }
+
+    pub fn write_reply_draft(
+        &self,
+        store: &dyn SecretStore,
+        dir: &Path,
+        original: &Email,
+        original_id: &str,
+        existing: Option<&mail_store::drafts::RemoteDraft>,
+        draft: Option<&ReplyDraft>,
+    ) -> Result<Option<String>, SyncError> {
+        use mail_store::DraftLocation;
+        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
+        match self {
+            AccountConfig::Outlook { .. } => {
+                let target = existing
+                    .map(|r| match &r.location {
+                        DraftLocation::Outlook { etag: Some(etag) } => {
+                            Ok((r.key.as_str(), etag.as_str()))
+                        }
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                let mut client = self.outlook_client(store)?;
+                let result = client.write_reply_draft(original_id, target, draft);
+                let _ = save_outlook_tokens(store, self.address(), client.tokens());
+                result
+            }
+            AccountConfig::Gmail { .. } => {
+                let config = self.gmail_config(store)?.expect("gmail account");
+                let parent = original.message_id.as_deref().ok_or_else(mismatch)?;
+                let target = existing
+                    .map(|r| match &r.location {
+                        DraftLocation::Gmail {
+                            folder,
+                            validity,
+                            uid,
+                        } => Ok((folder.as_str(), *validity, *uid)),
+                        _ => Err(mismatch()),
+                    })
+                    .transpose()?;
+                let from = Mailbox::new(None, self.address());
+                let built = draft
+                    .map(|d| crate::compose::build_reply(original, &from, d))
+                    .transpose()?;
+                crate::gmail::write_reply_draft(&config, parent, target, built.as_ref(), dir)?;
+                Ok(built.map(|b| b.message_id))
+            }
+        }
+    }
+
+    /// 发送已经同步过的 Outlook 草稿，保留原来的草稿标识和 Message-ID。
+    pub fn send_saved_outlook(
+        &self,
+        store: &dyn SecretStore,
+        remote: &mail_store::drafts::RemoteDraft,
+        draft: &ReplyDraft,
+    ) -> Result<SendReport, SyncError> {
+        let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
+            return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
+        };
+        let message_id = remote
+            .message_id
+            .as_ref()
+            .ok_or_else(|| SyncError::Protocol("缺少 Outlook 草稿的 Message-ID".into()))?;
+        let mut client = self.outlook_client(store)?;
+        let result = client
+            .write_reply_draft("", Some((&remote.key, etag)), Some(draft))
+            .map(|_| SendReport {
+                status: client.send_draft(&remote.key, message_id),
+                message_id: message_id.clone(),
+                draft_id: Some(remote.key.clone()),
+            });
+        let _ = save_outlook_tokens(store, self.address(), client.tokens());
+        result
     }
 
     /// 回复 `original`。`original_id` 是原信的服务端标识，Outlook 用它找到原信。

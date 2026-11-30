@@ -3,7 +3,7 @@
 use crate::SyncError;
 use crate::outlook::OutlookClient;
 use mail_store::Store;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Outlook 同步的文件夹（Graph 的 well-known 名称）。
@@ -33,37 +33,56 @@ fn legacy_file_name(id: &str) -> String {
 
 /// 增量同步 Outlook 的收件箱、已发送和草稿到 `dir`。
 pub fn sync_outlook_to_dir(client: &mut OutlookClient, dir: &Path) -> Result<SyncStats, SyncError> {
+    let (_, address) = client.me()?;
     let mut store = Store::open(dir)?;
+    store.bind_account("outlook", &address)?;
     let mut stats = SyncStats::default();
     for folder in OUTLOOK_FOLDERS {
         let mut update = store.begin_folder()?;
         let link = update.state.delta_links.get(folder);
-        let mut ids = BTreeSet::new();
-        if update.state.refresh_graph_ids.remove(folder) {
+        let mut ids = BTreeMap::new();
+        let index_drafts = folder == "drafts" && update.state.draft_keys.is_none();
+        if folder == "drafts" {
+            update.state.draft_keys.get_or_insert_with(BTreeMap::new);
+        }
+        if update.state.refresh_graph_ids.remove(folder) || (index_drafts && link.is_some()) {
             // 先恢复不可逆的旧文件名，再用原检查点追回期间的新增与删除。
             ids.extend(
                 client
                     .sync_folder(folder, None)?
                     .upserted
                     .into_iter()
-                    .map(|m| m.id),
+                    .map(|m| (m.id, m.etag)),
             );
         }
         let changes = client.sync_folder(folder, link.map(String::as_str))?;
-        ids.extend(changes.upserted.into_iter().map(|m| m.id));
+        ids.extend(changes.upserted.into_iter().map(|m| (m.id, m.etag)));
         for id in &changes.removed {
             ids.remove(id);
             let key = format!("{id}.eml");
+            if folder == "drafts" {
+                update.state.draft_keys.as_mut().unwrap().remove(&key);
+            }
             let legacy_removed = update.remove_legacy_alias(&key, &legacy_file_name(id))?;
             if update.delete(&key)? || legacy_removed {
                 stats.removed += 1;
             }
         }
-        for id in ids {
+        for (id, etag) in ids {
             let raw = client.download(&id)?;
             let key = format!("{id}.eml");
             update.remove_legacy_alias(&key, &legacy_file_name(&id))?;
             update.replace(&key, &raw)?;
+            if folder == "drafts" {
+                update
+                    .state
+                    .draft_keys
+                    .as_mut()
+                    .unwrap()
+                    .insert(key, mail_store::DraftLocation::Outlook { etag });
+            } else if let Some(keys) = &mut update.state.draft_keys {
+                keys.remove(&key);
+            }
             stats.downloaded += 1;
         }
         update

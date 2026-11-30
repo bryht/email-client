@@ -60,7 +60,16 @@ pub fn parse_list(s: &str) -> Result<Vec<Mailbox>, String> {
 
 pub fn format_list(list: &[Mailbox]) -> String {
     list.iter()
-        .map(|m| m.to_string())
+        .map(|m| {
+            if m.name
+                .as_ref()
+                .is_some_and(|s| s.contains([',', ';', '，', '；']))
+            {
+                m.address.clone()
+            } else {
+                m.to_string()
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -80,7 +89,7 @@ pub struct ReplyBarProps {
     pub busy: Signal<bool>,
     pub syncing: bool,
     /// 确认已发送后调用（例如触发同步，让回信出现在时间线里）。
-    pub on_sent: EventHandler<LocalDraft>,
+    pub on_sent: EventHandler<(LocalDraft, Option<mail_store::drafts::RemoteDraft>)>,
 }
 
 #[component]
@@ -151,8 +160,13 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             status.set(Some(("pending", "正在发送……".into(), false)));
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
-                let result = account.reply(
+                let dir = crate::ARGS
+                    .get()
+                    .and_then(|args| args.mailbox_dir.as_deref());
+                let result = crate::mailbox::send(
+                    &account,
                     &KeyringStore,
+                    dir,
                     &original,
                     &original_id,
                     my_name.as_deref(),
@@ -160,8 +174,14 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                 );
                 let _ = tx.send(result);
             });
-            let shown = match rx.await {
-                Ok(Ok(report)) => match report.status {
+            let result = rx.await;
+            let remote = result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|(_, remote)| remote.clone());
+            let shown = match result {
+                Ok(Ok((report, _))) => match report.status {
                     SendStatus::Sent => Some(("ok", "已发送。".to_string(), false)),
                     SendStatus::SentConfirmedAfterError => Some((
                         "ok",
@@ -184,7 +204,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             status.set(shown);
             busy.set(false);
             if sent {
-                on_sent.call(snapshot);
+                on_sent.call((snapshot, remote));
             }
         });
     };

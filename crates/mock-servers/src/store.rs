@@ -42,6 +42,7 @@ pub struct StoredMessage {
     pub email: Email,
     pub seen: bool,
     pub deleted: bool,
+    pub flagged_deleted: bool,
     /// 最近一次变化时的邮箱版本号，用于增量同步。
     pub version: u64,
 }
@@ -148,6 +149,7 @@ impl Mailbox {
             email,
             seen,
             deleted: false,
+            flagged_deleted: false,
             version,
         });
         n
@@ -156,6 +158,10 @@ impl Mailbox {
     /// 删除一封邮件（保留记录，以便增量同步报告删除）。
     pub fn delete(&self, n: u64) -> bool {
         self.change(n, |m| m.deleted = true)
+    }
+
+    pub fn flag_deleted(&self, n: u64, flag: bool) {
+        self.change(n, |m| m.flagged_deleted = flag);
     }
 
     pub fn set_seen(&self, n: u64, seen: bool) -> bool {

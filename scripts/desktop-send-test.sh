@@ -94,6 +94,36 @@ xdotool mousemove --window "$WID" 1075 500 click 1
 xdotool type --delay 20 "Separate unfinished reply."
 
 check_drafts before
+# 把两份草稿写入服务商；等待相应版本也在本地登记后再退出程序。
+check_remote() {
+  python3 - "$WORK/mail/reply-drafts.sqlite3" "${PORTS[0]}" "$1" <<'PYREMOTE'
+import email, email.policy, imaplib, sqlite3, sys, time
+path, port, stage = sys.argv[1:]
+expected = {"Separate unfinished reply."}
+if stage == "before":
+    expected.add("Thursday at 3 pm works for me.")
+for _ in range(35):
+    with sqlite3.connect(path) as db:
+        count = db.execute("SELECT count(*) FROM remote_drafts").fetchone()[0]
+    if count == len(expected):
+        with imaplib.IMAP4("127.0.0.1", int(port)) as imap:
+            imap.login("lin@example.com", "abcdefghijklmnop")
+            imap.select('"[Gmail]/Drafts"', readonly=True)
+            bodies = set()
+            for uid in imap.uid("SEARCH", None, "ALL")[1][0].split():
+                response = imap.uid("FETCH", uid, "(BODY.PEEK[])")[1]
+                raw = next(row[1] for row in response if isinstance(row, tuple))
+                msg = email.message_from_bytes(raw, policy=email.policy.default)
+                bodies.add(msg.get_body(preferencelist=("plain",)).get_content().strip())
+            if bodies == expected:
+                break
+    time.sleep(1)
+else:
+    sys.exit(f"邮箱草稿箱未达到预期状态：{stage}")
+PYREMOTE
+}
+xdotool mousemove --window "$WID" 108 19 click 1
+check_remote before
 kill "$APP"
 wait "$APP" || true
 start_app
@@ -120,4 +150,5 @@ for want in "In-Reply-To: <maya-html-1@example.com>" "To: \"Maya Patel\" <maya@e
   fi
 done
 check_drafts after
-echo "通过：两封草稿独立保存，重启后回信发出且只清除已发送的草稿"
+check_remote after
+echo "通过：两份草稿写入 Gmail，重启后发出一份，另一份在本地和邮箱中均保留"

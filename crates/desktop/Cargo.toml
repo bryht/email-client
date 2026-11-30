@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 mail-store = { path = "../mail-store" }
 mail-core.workspace = true
+mail-parser.workspace = true
 dioxus = { version = "0.7", features = ["desktop"] }
 ammonia = "4"
 serde_json.workspace = true
@@ -26,3 +27,8 @@ dirs = "7"
 serde.workspace = true
 conversation.workspace = true
 mail-sync = { path = "../mail-sync" }
+
+[dev-dependencies]
+mock-servers = { path = "../mock-servers" }
+tempfile.workspace = true
+ureq = "3"
