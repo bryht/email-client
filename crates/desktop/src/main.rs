@@ -319,6 +319,38 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
     let mut syncing = use_signal(|| false);
     let mut revision = use_signal(|| 0u64);
 
+    let mut read_revision = use_signal(|| 0u64);
+    let unread = use_memo(move || {
+        let _ = (revision(), read_revision());
+        let data = collection.read();
+        let states: Vec<_> = data
+            .sources
+            .iter()
+            .map(|s| {
+                s.directory
+                    .as_deref()
+                    .map(mail_store::inbox_unread)
+                    .transpose()
+            })
+            .collect();
+        let mut notes = Vec::new();
+        for (source, state) in data.sources.iter().zip(&states) {
+            if let Err(e) = state {
+                let label = source.account.as_ref().map_or("当前邮箱", |a| a.address());
+                notes.push(format!("{label} 的未读状态读取失败：{e}"));
+            }
+        }
+        let flags: Vec<bool> = mail
+            .read()
+            .keys
+            .iter()
+            .map(|key| match &states[key.source] {
+                Ok(Some(unread)) => unread.contains(&format!("{}.eml", key.id)),
+                _ => false,
+            })
+            .collect();
+        (flags, notes.join(" · "))
+    });
     if args.selftest {
         use_future(|| async { selftest::run().await });
     }
@@ -327,6 +359,37 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
     let mut tick = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
     let managed = !profiles.is_empty();
+    let mark_read = use_callback(move |index: usize| {
+        if syncing() || *dialog.peek() {
+            return;
+        }
+        let key = mail.peek().keys[index].clone();
+        let source = collection.peek().sources[key.source].clone();
+        let (Some(account), Some(dir)) = (source.account, source.directory) else {
+            return;
+        };
+        syncing.set(true);
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let credentials =
+                    mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                let result = account
+                    .connection(credentials, LoginMode::Interactive)
+                    .and_then(|mut c| c.mark_read(&dir, &key.id));
+                let _ = tx.send(result);
+            });
+            match rx.await {
+                Ok(Ok(())) => {
+                    read_revision += 1;
+                    sync_status.set(None);
+                }
+                Ok(Err(e)) => sync_status.set(Some(format!("标为已读失败：{e}"))),
+                Err(_) => sync_status.set(Some("标为已读的后台任务意外结束".into())),
+            }
+            syncing.set(false);
+        });
+    });
     let sync = use_callback(move |(login, anchor): (LoginMode, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
         if syncing()
@@ -485,8 +548,10 @@ fn MailboxSession(profiles: Vec<Profile>, dialog: Signal<bool>) -> Element {
     } else {
         Vec::new()
     };
+    let (flags, read_error) = unread();
     let view = rsx! {
         MailboxView {
+            unread:flags, read_error, on_read:move |index|mark_read.call(index),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: conversations(), emails: mail.read().emails.clone(), active_id: key.id.clone(),
@@ -514,6 +579,9 @@ fn MailboxView(
     me: Vec<String>,
     origins: Vec<String>,
     on_message: EventHandler<usize>,
+    unread: Vec<bool>,
+    read_error: String,
+    on_read: EventHandler<usize>,
     selected: usize,
     on_select: EventHandler<usize>,
     syncing: bool,
@@ -681,7 +749,9 @@ fn MailboxView(
                         }
                     }
                 }
+                if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
                 ConversationList {
+                    unread:unread.clone(),
                     conversations: conversations.clone(),
                     emails: emails.clone(),
                     me: me.peek().clone(),
@@ -691,6 +761,7 @@ fn MailboxView(
             }
             section { class: "reader", inert: syncing.then_some(""),
                 Timeline {
+                    unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
                     active, origins:origins.clone(), on_message:move |i|navigate.call((i,true)), disabled:sending() || syncing || ai_busy(),

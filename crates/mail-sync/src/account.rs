@@ -317,6 +317,40 @@ impl SyncConnection<'_> {
             Provider::Gmail(config) => sync_gmail_to_dir(config, dir),
         }
     }
+    /// 服务商确认成功后，在同一邮箱的检查点中移除未读标记。
+    pub fn mark_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+        let mut store = mail_store::Store::open(dir)?;
+        let provider = match self.provider {
+            Provider::Gmail(_) => "gmail",
+            Provider::Outlook(_) => "outlook",
+        };
+        store.bind_account(provider, self.address)?;
+        let mut update = store.begin_folder()?;
+        let key = format!("{id}.eml");
+        let Some(unread) = &mut update.state.inbox_unread else {
+            return Err(SyncError::Protocol("请先同步收件箱".into()));
+        };
+        if !unread.contains(&key) {
+            return Ok(());
+        }
+        match &mut self.provider {
+            Provider::Gmail(config) => {
+                let inbox = update
+                    .state
+                    .imap
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("INBOX"))
+                    .map(|(_, s)| s)
+                    .ok_or_else(|| SyncError::Protocol("请先同步收件箱".into()))?;
+                crate::gmail::mark_inbox_read(config, inbox, &key)?;
+            }
+            Provider::Outlook(client) => client.mark_read(id)?,
+        }
+        unread.remove(&key);
+        update.commit()?;
+        Ok(())
+    }
+
     pub fn write_reply_draft(
         &mut self,
         dir: &Path,
@@ -409,6 +443,45 @@ mod tests {
             .unwrap()
             .sync(dir.path(), true)
             .unwrap();
+    }
+
+    #[test]
+    fn gmail_marks_only_a_verified_inbox_uid_and_syncs_external_flag_changes() {
+        use mock_servers::{APP_PASSWORD, Mailbox, imap};
+        let account_mail = Mailbox::new("lin@example.com", "Lin");
+        let uid = account_mail.deliver(
+            b"From: one@example.com\r\nTo: lin@example.com\r\nSubject: Inbox\r\n\r\nhello".to_vec(),
+        );
+        let server = imap::start(account_mail.clone(), "127.0.0.1:0").unwrap();
+        let account = AccountConfig::Gmail {
+            address: "lin@example.com".into(),
+            mock: Some(format!("127.0.0.1:{}:1", server.port)),
+            days: Some(0),
+        };
+        let credentials = MemoryStore::default();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        account.connect(&credentials, dir, APP_PASSWORD).unwrap();
+        let mut connection = account
+            .connection(&credentials, LoginMode::SavedOnly)
+            .unwrap();
+        let key = mail_store::inbox_unread(dir).unwrap().pop_first().unwrap();
+        let id = key.strip_suffix(".eml").unwrap();
+        let mut store = mail_store::Store::open(dir).unwrap();
+        let mut update = store.begin_folder().unwrap();
+        update.state.imap.get_mut("INBOX").unwrap().uid_validity += 1;
+        update.commit().unwrap();
+        assert!(connection.mark_read(dir, id).is_err());
+        assert!(!account_mail.snapshot().0[0].seen);
+        assert!(mail_store::inbox_unread(dir).unwrap().contains(&key));
+        connection.sync(dir, false).unwrap();
+        connection.mark_read(dir, id).unwrap();
+        connection.mark_read(dir, id).unwrap();
+        assert!(account_mail.snapshot().0[0].seen);
+        assert!(mail_store::inbox_unread(dir).unwrap().is_empty());
+        assert!(account_mail.set_seen(uid.unwrap(), false));
+        assert_eq!(connection.sync(dir, false).unwrap().downloaded, 0);
+        assert!(mail_store::inbox_unread(dir).unwrap().contains(&key));
     }
 
     #[test]

@@ -482,12 +482,14 @@ impl Session {
         let msgs = self.view(mbox);
         let max_uid = msgs.last().map(|m| m.n).unwrap_or(0);
         let mut since: Option<i64> = None;
+        let mut unseen = false;
         let mut uid_ranges: Option<Vec<(u64, u64)>> = None;
         let mut header: Option<(String, String)> = None;
         let mut i = 0;
         while i < args.len() {
             match args[i].to_ascii_uppercase().as_str() {
                 "ALL" => {}
+                "UNSEEN" => unseen = true,
                 "SINCE" => {
                     since = args.get(i + 1).and_then(|d| parse_imap_day(d));
                     if since.is_none() {
@@ -515,6 +517,7 @@ impl Session {
         let hits: Vec<String> = msgs
             .iter()
             .enumerate()
+            .filter(|(_, m)| !unseen || !m.seen)
             .filter(|(_, m)| since.is_none_or(|s| m.email.timestamp.unwrap_or(0) >= s))
             .filter(|(_, m)| uid_ranges.as_ref().is_none_or(|r| in_set(r, m.n)))
             .filter(|(_, m)| header.as_ref().is_none_or(|(f, v)| header_matches(m, f, v)))

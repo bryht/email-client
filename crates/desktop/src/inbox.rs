@@ -47,6 +47,7 @@ fn date_of(e: &Email) -> String {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ConversationListProps {
+    pub unread: Vec<bool>,
     pub conversations: Vec<Conversation>,
     pub emails: Vec<Email>,
     pub me: Vec<String>,
@@ -78,6 +79,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                     } else {
                         format!("Cc {}", cc.join("、"))
                     };
+                    let unread_count = c.messages.iter().filter(|&&i| props.unread[i]).count();
                     let on_select = props.on_select;
                     let class = if i == props.selected { "conv-row selected" } else { "conv-row" };
                     rsx! {
@@ -107,7 +109,12 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                 }
                                 div { class: "conv-second", "{second}" }
                             }
-                            div { class: "conv-date", "{date_of(latest)}" }
+                            div { class: "conv-date",
+                                "{date_of(latest)}"
+                                if unread_count > 0 {
+                                    div {class:"unread-count", "{unread_count} 封未读"}
+                                }
+                            }
                         }
                     }
                 }
@@ -118,6 +125,9 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct TimelineProps {
+    pub unread: Vec<bool>,
+    pub can_mark_read: bool,
+    pub on_read: EventHandler<usize>,
     pub conversation: Conversation,
     pub emails: Vec<Email>,
     /// 当前要回复的那封邮件，默认展开显示原文。
@@ -189,7 +199,15 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         if !e.to.is_empty() { div { class: "meta", b { "To: " } "{list(&e.to)}" } }
                                         if !e.cc.is_empty() { div { class: "meta", b { "Cc: " } "{list(&e.cc)}" } }
                                     }
-                                    div { class: "conv-date", "{date_of(e)}" }
+                                    div { class: "conv-date",
+                                        "{date_of(e)}"
+                                        if props.unread[i] {
+                                            div { class:"unread-count", "未读" }
+                                            if props.can_mark_read {
+                                                button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }
+                                            }
+                                        }
+                                    }
                                 }
                                 if let Some(address) = props.origins.get(i) {
                                     div { class:"meta",

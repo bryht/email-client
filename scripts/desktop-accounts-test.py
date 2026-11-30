@@ -135,18 +135,28 @@ def run(root):
             raise
         return found[0]
 
+    def click_node(node):
+        rect = node.get_extents(Atspi.CoordType.SCREEN)
+        command("xdotool", "mousemove", str(rect.x + rect.width//2), str(rect.y + rect.height//2), "click", "1")
+
     def press(name):
-        button = control("button|push button", name)
-        rect = button.get_extents(Atspi.CoordType.SCREEN)
-        command("xdotool","mousemove",str(rect.x + rect.width//2),str(rect.y + rect.height//2),"click","1")
+        def enabled_button():
+            node = control("button|push button", name)
+            if not node.get_state_set().contains(Atspi.StateType.ENABLED):
+                return False
+            click_node(node)
+            return True
+        wait_for(name + "可点击", enabled_button)
+
+    def focus_entry(role, name):
+        def focus():
+            field = control(role, name)
+            click_node(field)
+            return field.get_state_set().contains(Atspi.StateType.FOCUSED)
+        wait_for(name + "接收焦点", focus)
 
     def write_reply(text):
-        def focus():
-            editor = control("entry|text", "回复正文")
-            rect = editor.get_extents(Atspi.CoordType.SCREEN)
-            command("xdotool", "mousemove", str(rect.x+rect.width//2), str(rect.y+rect.height//2), "click", "1")
-            return editor.get_state_set().contains(Atspi.StateType.FOCUSED)
-        wait_for("编辑器接收焦点", focus)
+        focus_entry("entry|text", "回复正文")
         command("xdotool", "type", "--delay", "30", text)
 
     def sent(port, address):
@@ -159,6 +169,14 @@ def run(root):
             rows = inbox.uid("FETCH", uids[-1], "(BODY.PEEK[])")[1]
             return email.message_from_bytes(next(row[1] for row in rows if isinstance(row, tuple)),
                                             policy=email.policy.default)
+
+    def shared_seen(port, address):
+        with imaplib.IMAP4("127.0.0.1", port) as inbox:
+            inbox.login(address, PASSWORD)
+            inbox.select("INBOX", readonly=True)
+            uid = inbox.uid("SEARCH", None, "HEADER", "Message-ID", '"<shared-message@example.com>"')[1][0]
+            assert uid and b" " not in uid
+            return b"\\Seen" in inbox.uid("FETCH", uid, "(FLAGS)")[1][0]
 
     def open_panel():
         press("邮箱账号")
@@ -182,8 +200,7 @@ def run(root):
                            env=dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD), check=True)
             with desktop("--account", config, "--mailbox", directory):
                 open_panel()
-                field = control("password text", "应用专用密码")
-                field.grab_focus()
+                focus_entry("password text", "应用专用密码")
                 command("xdotool", "type", "--delay", "15", PASSWORD)
                 press("连接邮箱")
                 wait_for("在桌面保存 " + address, lambda: active(address))
@@ -227,6 +244,11 @@ def run(root):
             # 两个账号都收到同一封信，重启后在同一条时间线中选择回信账号。
             press("打开与 Nora Demo 的对话")
             control("button|push button", "从 first@example.com 回复 Both mailboxes")
+            assert not shared_seen(21410, addresses[0]) and not shared_seen(21411, addresses[1])
+            press("标为已读 · first@example.com")
+            wait_for("仅标记第一邮箱收到的原信", lambda: shared_seen(21410, addresses[0]))
+            assert not shared_seen(21411, addresses[1])
+            control("button|push button", "标为已读 · second@example.com")
             write_reply("Keep second copy.")
             wait_for("第二邮箱保留回信", lambda: draft_contains(directories[1], "Keep second copy."))
             press("从 first@example.com 回复 Both mailboxes")
@@ -269,7 +291,7 @@ def run(root):
             deliver(29410, "outlook-after-restart", addresses[0])
             wait_for("从已保存的 Outlook 登录定时收信", lambda: contains(outlook, "outlook-after-restart"))
         assert launches.read_text().splitlines() == ["login"]
-    print("通过：桌面添加 Gmail 与 Outlook，重启免登录，定时收信，切换后用当前账号回信并保留原草稿")
+    print("通过：桌面连接和恢复 Gmail 与 Outlook，定时收信，统一视图按来源标为已读、回信并保留另一账号的草稿")
 
 
 if __name__ == "__main__":

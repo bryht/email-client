@@ -23,7 +23,7 @@ pub struct MessageSummary {
     pub id: String,
     pub internet_message_id: Option<String>,
     pub subject: String,
-    pub is_read: bool,
+    pub is_read: Option<bool>,
     pub received: String,
 }
 
@@ -160,7 +160,7 @@ impl OutlookClient {
                         id: id.to_string(),
                         internet_message_id: item["internetMessageId"].as_str().map(String::from),
                         subject: item["subject"].as_str().unwrap_or_default().to_string(),
-                        is_read: item["isRead"].as_bool().unwrap_or(false),
+                        is_read: item["isRead"].as_bool(),
                         received: item["receivedDateTime"]
                             .as_str()
                             .unwrap_or_default()
@@ -178,6 +178,22 @@ impl OutlookClient {
                     "delta 响应既没有 nextLink 也没有 deltaLink".into(),
                 ));
             }
+        }
+    }
+
+    pub fn mark_read(&mut self, id: &str) -> Result<(), SyncError> {
+        let url = format!(
+            "{}/v1.0/me/messages/{}",
+            self.config.graph,
+            message_path_id(id)
+        );
+        let (status, _) = self.call("PATCH", &url, Some(&json!({"isRead": true})))?;
+        if matches!(status, 200 | 204) {
+            Ok(())
+        } else {
+            Err(SyncError::Protocol(format!(
+                "更新已读状态失败（HTTP {status}）"
+            )))
         }
     }
 

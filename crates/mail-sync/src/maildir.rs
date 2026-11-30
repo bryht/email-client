@@ -45,21 +45,53 @@ pub fn sync_outlook_to_dir(client: &mut OutlookClient, dir: &Path) -> Result<Syn
         if folder == "drafts" {
             update.state.draft_keys.get_or_insert_with(BTreeMap::new);
         }
-        if update.state.refresh_graph_ids.remove(folder) || (index_drafts && link.is_some()) {
+        let restore_ids =
+            update.state.refresh_graph_ids.remove(folder) || (index_drafts && link.is_some());
+        let backfill_unread =
+            folder == "inbox" && update.state.inbox_unread.is_none() && link.is_some();
+        if folder == "inbox" {
+            update
+                .state
+                .inbox_unread
+                .get_or_insert_with(Default::default);
+        }
+        if restore_ids || backfill_unread {
             // 先恢复不可逆的旧文件名，再用原检查点追回期间的新增与删除。
-            ids.extend(
-                client
-                    .sync_folder(folder, None)?
-                    .upserted
-                    .into_iter()
-                    .map(|m| (m.id, m.etag)),
-            );
+            for msg in client.sync_folder(folder, None)?.upserted {
+                if backfill_unread && msg.is_read == Some(false) {
+                    update
+                        .state
+                        .inbox_unread
+                        .as_mut()
+                        .unwrap()
+                        .insert(format!("{}.eml", msg.id));
+                }
+                if restore_ids {
+                    ids.insert(msg.id, msg.etag);
+                }
+            }
         }
         let changes = client.sync_folder(folder, link.map(String::as_str))?;
-        ids.extend(changes.upserted.into_iter().map(|m| (m.id, m.etag)));
+        for msg in changes.upserted {
+            if folder == "inbox"
+                && let Some(seen) = msg.is_read
+            {
+                let key = format!("{}.eml", msg.id);
+                let unread = update.state.inbox_unread.as_mut().unwrap();
+                if seen {
+                    unread.remove(&key);
+                } else {
+                    unread.insert(key);
+                }
+            }
+            ids.insert(msg.id, msg.etag);
+        }
         for id in &changes.removed {
             ids.remove(id);
             let key = format!("{id}.eml");
+            if folder == "inbox" {
+                update.state.inbox_unread.as_mut().unwrap().remove(&key);
+            }
             if folder == "drafts" {
                 update.state.draft_keys.as_mut().unwrap().remove(&key);
             }

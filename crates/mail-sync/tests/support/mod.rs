@@ -12,9 +12,11 @@ pub fn legacy_copy(dir: &Path, state: &mail_store::SyncState) -> tempfile::TempD
     for (key, raw) in read_messages(dir) {
         std::fs::write(old.path().join(key), raw).unwrap();
     }
+    let mut previous = state.clone();
+    previous.inbox_unread = None;
     std::fs::write(
         old.path().join("sync-state.json"),
-        serde_json::to_vec(state).unwrap(),
+        serde_json::to_vec(&previous).unwrap(),
     )
     .unwrap();
     old

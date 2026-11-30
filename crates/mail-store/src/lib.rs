@@ -55,6 +55,9 @@ pub struct SyncState {
     pub refresh_graph_ids: BTreeSet<String>,
     #[serde(default)]
     pub imap: BTreeMap<String, ImapFolderState>,
+    /// 只包含收件箱中未读邮件的存储键。None 表示尚未从服务商取得状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_unread: Option<BTreeSet<String>>,
     /// None 表示旧检查点还没有记录草稿所属的文件夹。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_keys: Option<BTreeMap<String, DraftLocation>>,
@@ -164,16 +167,9 @@ pub fn visit_mailbox(
     dir: &Path,
     mut visit: impl FnMut(String, Vec<u8>, Option<&DraftLocation>),
 ) -> Result<bool, Error> {
-    let path = dir.join(DATABASE);
-    if !path.try_exists()? {
+    let Some(conn) = read_connection(dir)? else {
         return Ok(false);
-    }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    match conn.pragma_query_value(None, "user_version", |row| row.get(0))? {
-        0 => return Ok(false),
-        1 => (),
-        version => return Err(Error::Version(version)),
-    }
+    };
     let tx = conn.unchecked_transaction()?;
     let state: String = tx.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
         row.get(0)
@@ -189,6 +185,33 @@ pub fn visit_mailbox(
         visit(key, row.get(1)?, is_draft);
     }
     Ok(true)
+}
+
+fn read_connection(dir: &Path) -> Result<Option<Connection>, Error> {
+    let path = dir.join(DATABASE);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    match conn.pragma_query_value(None, "user_version", |row| row.get(0))? {
+        0 => return Ok(None),
+        1 => (),
+        version => return Err(Error::Version(version)),
+    }
+    Ok(Some(conn))
+}
+
+/// 读取最近一次成功同步的收件箱未读标记，无需加载 MIME。
+pub fn inbox_unread(dir: &Path) -> Result<BTreeSet<String>, Error> {
+    let Some(conn) = read_connection(dir)? else {
+        return Ok(BTreeSet::new());
+    };
+    let json: String = conn.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
+        row.get(0)
+    })?;
+    Ok(serde_json::from_str::<SyncState>(&json)?
+        .inbox_unread
+        .unwrap_or_default())
 }
 
 pub struct FolderUpdate<'a> {

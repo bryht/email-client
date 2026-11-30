@@ -267,6 +267,18 @@ async fn sync_session(
                 obsolete.insert(name);
             }
         }
+        if folder.eq_ignore_ascii_case("INBOX") {
+            let unseen = session
+                .uid_search(format!("UNSEEN {query}"))
+                .await
+                .map_err(imap_err)?;
+            update.state.inbox_unread = Some(
+                unseen
+                    .iter()
+                    .filter_map(|uid| fstate.files.get(uid).cloned())
+                    .collect(),
+            );
+        }
         if drafts.as_ref() == Some(folder) {
             update.state.draft_keys = Some(
                 fstate
@@ -300,6 +312,51 @@ async fn sync_session(
     }
     let _ = session.logout().await;
     Ok(stats)
+}
+
+/// UID 仅在已同步且 UIDVALIDITY 一致的收件箱内有效。
+pub(crate) fn mark_inbox_read(
+    config: &GmailConfig,
+    state: &ImapFolderState,
+    key: &str,
+) -> Result<(), SyncError> {
+    let uid = state
+        .files
+        .iter()
+        .find_map(|(uid, file)| (file == key).then_some(*uid))
+        .ok_or_else(|| SyncError::Protocol("邮件已移出收件箱，请同步后重试".into()))?;
+    runtime()?.block_on(async {
+        let mut session = login(config).await?;
+        let mailbox = session.select("INBOX").await.map_err(imap_err)?;
+        if state.uid_validity == 0 || mailbox.uid_validity != Some(state.uid_validity) {
+            return Err(SyncError::Protocol(
+                "收件箱 UIDVALIDITY 已变，请同步后重试".into(),
+            ));
+        }
+        let uid_set = uid.to_string();
+        session
+            .uid_store(&uid_set, r"+FLAGS.SILENT (\Seen)")
+            .await
+            .map_err(imap_err)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(imap_err)?;
+        let flags = session
+            .uid_fetch(&uid_set, "(UID FLAGS)")
+            .await
+            .map_err(imap_err)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(imap_err)?;
+        let _ = session.logout().await;
+        if flags.iter().any(|f| {
+            f.uid == Some(uid) && f.flags().any(|flag| flag == async_imap::types::Flag::Seen)
+        }) {
+            Ok(())
+        } else {
+            Err(SyncError::Protocol("无法确认邮件已读，请同步后重试".into()))
+        }
+    })
 }
 
 /// 通过 Gmail SMTP 发出一封已生成的 MIME 邮件。`recipients` 为信封收件人（含 Bcc）。

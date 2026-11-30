@@ -73,6 +73,30 @@ fn outlook_login_and_incremental_sync() {
         0
     );
 
+    let inbox = mailbox
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|m| m.folder == mock_servers::Folder::Inbox && !m.seen)
+        .unwrap();
+    let key = format!("{}.eml", inbox.graph_id());
+    assert!(mail_store::inbox_unread(dir.path()).unwrap().contains(&key));
+    client.mark_read(&inbox.graph_id()).unwrap();
+    assert!(
+        mailbox
+            .snapshot()
+            .0
+            .iter()
+            .find(|m| m.n == inbox.n)
+            .unwrap()
+            .seen
+    );
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    assert!(!mail_store::inbox_unread(dir.path()).unwrap().contains(&key));
+    mailbox.set_seen(inbox.n, false);
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    assert!(mail_store::inbox_unread(dir.path()).unwrap().contains(&key));
+
     // 来了一封新邮件，删了一封旧邮件。
     let a = agent();
     a.post(&format!("{}/mock/deliver", mock.base_url))
