@@ -92,7 +92,9 @@ def drafts_folder():
         subjects = []
         for uid in imap.uid("SEARCH", None, "ALL")[1][0].split():
             rows = imap.uid("FETCH", uid, "(BODY.PEEK[HEADER])")[1]
-            raw = next(row[1] for row in rows if isinstance(row, tuple))
+            raw = next((row[1] for row in rows if isinstance(row, tuple)), None)
+            if raw is None:
+                continue  # 应用正在清理草稿：搜索之后、读取之前已被删除。
             subjects.append(email.message_from_bytes(raw, policy=email.policy.default)["Subject"])
         return subjects
 
