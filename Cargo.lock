@@ -2961,6 +2961,7 @@ dependencies = [
  "anyhow",
  "clap",
  "mail-core",
+ "mail-store",
  "mail-sync",
  "serde_json",
  "ureq",
@@ -3209,6 +3210,7 @@ dependencies = [
 name = "mail-store"
 version = "0.1.0"
 dependencies = [
+ "mail-core",
  "rusqlite",
  "serde",
  "serde_json",

@@ -32,6 +32,18 @@ enum Command {
         #[command(subcommand)]
         account: SyncAccount,
     },
+    /// 在本地邮箱中全文搜索（所有词都要出现在主题、人名或正文中，不区分大小写）
+    Search {
+        /// 邮箱目录（同步生成的 SQLite 邮箱，或存放 .eml 的目录）
+        #[arg(long)]
+        mailbox: PathBuf,
+        /// 最多显示的结果数
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// 搜索词；用双引号包住的词组按原样匹配
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
     /// 交互式回信：分析来信、逐个选择、生成草稿，再按新的选择改写并查看修改对比
     Reply {
         /// 来信（.eml 文件）
@@ -294,6 +306,56 @@ fn load_analysis(path: &Path) -> Result<Analysis> {
     serde_json::from_str(&text).with_context(|| format!("{} 不是有效的分析结果", path.display()))
 }
 
+/// 同步过的邮箱使用数据库中的索引；普通 .eml 目录临时建立内存索引。
+fn search(dir: &Path, query: &str, limit: usize) -> Result<()> {
+    let hits = match mail_store::search(dir, query, limit)? {
+        Some(hits) => hits,
+        None => {
+            let index = mail_store::search::MemoryIndex::new()?;
+            for entry in
+                std::fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))?
+            {
+                let path = entry?.path();
+                if !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("eml"))
+                {
+                    continue;
+                }
+                let Ok(email) = load_email(&path) else {
+                    continue;
+                };
+                let key = path.file_name().unwrap_or_default().to_string_lossy();
+                index.add(&key, &(&email).into())?;
+            }
+            index.search(query, limit)?
+        }
+    };
+    if hits.is_empty() {
+        println!("没有找到包含“{query}”的邮件。");
+    }
+    for hit in hits {
+        let snippet: String = hit
+            .snippet
+            .iter()
+            .map(|s| {
+                if s.hit {
+                    format!("[{}]", s.text)
+                } else {
+                    s.text.clone()
+                }
+            })
+            .collect();
+        println!(
+            "{}  {}\n    {snippet}\n    {}",
+            render::date(hit.timestamp),
+            hit.subject,
+            hit.key
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(err) = run(Cli::parse()) {
         eprintln!("错误：{err:#}");
@@ -304,6 +366,11 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Sync { account } => sync::run(account),
+        Command::Search {
+            mailbox,
+            limit,
+            query,
+        } => search(&mailbox, &query.join(" "), limit),
         Command::Reply { eml, conn, out } => {
             let email = load_email(&eml)?;
             let assistant = Assistant::new(conn.backend()?, conn.ui_lang.clone());

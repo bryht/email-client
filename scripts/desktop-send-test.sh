@@ -88,7 +88,8 @@ xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
 xdotool type --delay 20 "casey@example.co"
 check_drafts cc
 xdotool key m
-xdotool mousemove --window "$WID" 180 150 click 1
+# 左栏顶部依次是同步栏和搜索框，第二个对话行约在 y=197。
+xdotool mousemove --window "$WID" 180 197 click 1
 sleep 1
 xdotool mousemove --window "$WID" 1075 500 click 1
 xdotool type --delay 20 "Separate unfinished reply."

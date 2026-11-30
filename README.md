@@ -2,7 +2,7 @@
 
 Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人浏览往来，并用 AI 辅助阅读和回复邮件。方案见 [docs/PLAN.md](docs/PLAN.md)。
 
-当前可在桌面端按人浏览邮件，用 AI 辅助起草并发送回信。Outlook 和 Gmail 已通过模拟服务联调，真实账号验证仍待完成。同步数据保存在本地 SQLite 邮箱，也可直接打开样例 `.eml`。
+当前可在桌面端按人浏览和搜索邮件，用 AI 辅助起草并发送回信。Outlook 和 Gmail 已通过模拟服务联调，真实账号验证仍待完成。同步数据保存在本地 SQLite 邮箱，也可直接打开样例 `.eml`。
 
 ## 实施进度（交接说明）
 
@@ -21,7 +21,7 @@ Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人�
 |---|---|---|
 | M0 | AI 命令行原型 | 完成；Ollama、Codex、Windows 真机实测待具备条件的环境补做 |
 | M1 | Dioxus 界面原型：Rust 自研富文本编辑器、HTML 邮件隔离 | 进行中：两项高风险验证已通过，见“M1 进展” |
-| M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 进行中：按人浏览、模拟邮箱增量同步、SQLite 存储和收件箱未读状态已完成 |
+| M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 进行中：按人浏览、模拟邮箱增量同步、SQLite 存储、收件箱未读状态和本地全文搜索已完成 |
 | M3 | 发信与草稿同步 | 进行中：回信发送、本地草稿与 Outlook、Gmail 草稿箱同步已通过模拟服务验收 |
 | M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 已支持添加和切换账号、跨账号按人浏览及从原信邮箱回信。发件别名、日历和托盘待做 |
 | M5 | 签名安装包，GitHub Releases 与 winget 发布 | 未开始 |
@@ -174,10 +174,22 @@ Linux 桌面验收脚本 `scripts/desktop-accounts-test.py` 使用独立的系�
 
 Gmail 随同步查询收件箱的未读 UID，其他客户端的旗标变化无需重新下载正文。写回前检查 UIDVALIDITY，并读取服务器旗标确认成功。Outlook 从 Graph 的收件箱增量响应取得已读状态，旧缓存首次升级会补读收件箱状态。已同步的状态随邮件缓存在本机，离线可查看。
 
+### 本地搜索（2026-11-30）
+
+左栏顶部的搜索框查找本机已同步的邮件。输入停顿约 0.15 秒后在后台查询，结果替换按人列表，按时间从新到旧显示发件人、主题、日期和正文摘要，命中的词高亮。点一条结果会先保存写信框，再打开该邮件所在的对话。这封邮件展开原文，标有“搜索结果”，并滚动到时间线顶部。回信对象不变。按 Esc 或“清除”回到按人列表。“全部邮箱”视图合并各账号的结果并标明来源邮箱；同步带来新邮件后，结果按同一搜索词刷新。
+
+- 规则：空白分隔的每个词都要出现在主题、发件人/收件人/抄送的名字和地址或正文中，不区分大小写；双引号包住的词组按原样匹配。中英文都按子串查找，因此“合同”能找到“附件合同第三条”。邮箱草稿箱中的邮件不出现在结果里，回信草稿在写信框中继续编辑。
+- 索引（`mail-store/src/search.rs`）：邮箱数据库升级到版本 2，增加 SQLite FTS5 的 trigram 索引（`search_text`）及其与邮件键的对应表（`search_docs`）。索引在写入、替换、删除邮件的同一个文件夹事务中更新，同步回滚时一起回滚。旧数据库在下次同步打开时为已有邮件补建索引；补建前桌面仍可浏览，搜索临时使用内存索引。不足三个字符的词无法走 trigram 索引，改用 LIKE 逐条比对。正文最多索引前 10 万字。
+- 没有数据库的目录（例如 `--mailbox samples`）和 `--email` 打开的邮件，在内存中建立同样的索引，规则与结果一致。
+- 命令行：`letterdesk search --mailbox <目录> <搜索词…> [--limit 20]`，可用于同步目录和普通 `.eml` 目录。
+- 验证：`cargo test -p mail-store` 覆盖旧版本升级、事务回滚、替换与删除后索引同步、排除草稿、中文两字词、大小写、`%` 与 `_` 转义和词组；`search::tests` 覆盖同步邮箱与内存索引的合并排序。`scripts/desktop-search-test.py` 在 Xvfb 中用真实 WebView 输入中文和英文搜索词，点击结果后核对对话标题、“搜索结果”标记和展开的原文，再按 Esc 回到按人列表；分别对模拟 Gmail 同步出的数据库和 `samples/` 目录运行，已加入 Linux CI。
+- 尚未实现：PLAN 第 2 节的“在服务器上搜索更早邮件”；按发件人、日期、附件等条件筛选；附件文件名和附件内容的索引。
+
 ### 下一步
 
-1. 实现本地全文搜索，支持从搜索结果打开原信。
-2. 用真实 Gmail、个人 Outlook.com 和 Microsoft 365 验收首次授权、后台续期、草稿跨设备编辑和回信。
+1. 新建邮件（不是回复）与 `mailto:` 链接在应用内写信（M3 待做 2、M1 待做 4）。
+2. 在搜索结果下方提供“在服务器上搜索更早邮件”：Gmail 用 IMAP `X-GM-RAW` 或 `SEARCH`，Outlook 用 Graph 的 `$search`，结果下载后进入本地索引。
+3. 用真实 Gmail、个人 Outlook.com 和 Microsoft 365 验收首次授权、后台续期、草稿跨设备编辑和回信。
 
 M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可在具备条件的环境中随时补做。
 
@@ -199,7 +211,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 | `crates/desktop` | `letterdesk-desktop` 桌面界面原型（Dioxus） |
 | `crates/mock-servers` | `letterdesk-mock`：本地模拟的微软登录 + Graph 与 Gmail IMAP/SMTP |
 | `crates/mail-sync` | 收信同步：Outlook（微软登录 PKCE + Graph 增量同步）与 Gmail（IMAP 增量同步、SMTP 发信） |
-| `crates/mail-store` | SQLite 邮箱、旧目录迁移、按文件夹事务保存 MIME 原文和同步检查点 |
+| `crates/mail-store` | SQLite 邮箱、旧目录迁移、按文件夹事务保存 MIME 原文和同步检查点、全文索引 |
 | `samples/` | 样例邮件（会议与报价、法语邀请、中文合同、多问题、群发确认、转发、收据、恶意指令）及分析预期 |
 
 ## 构建
@@ -239,6 +251,13 @@ letterdesk draft samples/maya-meeting.eml --analysis analysis.json \
 # 改了决定后整篇改写并查看修改对比；--out 表示采用改写结果
 letterdesk revise samples/maya-meeting.eml --analysis analysis.json \
   --draft reply.txt --answer q1=a --answer "q2=最多优惠 5%" --out reply.txt
+```
+
+在同步过的邮箱或 `.eml` 目录中搜索：
+
+```sh
+letterdesk search --mailbox samples 合同
+letterdesk search --mailbox mail/ thursday "rollout plan" --limit 5
 ```
 
 其他常用参数：`--ui-lang en`（问题和回译改用英文）、`--tone formal|friendly|brief`、`--draft-lang fr`、`--login api-key`（CLI 用 API 密钥登录时）。完整说明见 `letterdesk --help`。
@@ -296,6 +315,14 @@ LETTERDESK_GMAIL_APP_PASSWORD="abcd efgh ijkl mnop" cargo run -p letterdesk-cli 
 
 ```sh
 cargo test --workspace
+```
+
+Linux 桌面验收脚本在 Xvfb 中驱动真实窗口（需要先 `cargo build -p mock-servers -p letterdesk-cli -p letterdesk-desktop`；Python 需能导入系统的 `python3-gi`）：
+
+```sh
+xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
+xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
+xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
 ```
 
 对真实 CLI 的安全验收测试默认不运行，需要本机已安装并登录对应工具：

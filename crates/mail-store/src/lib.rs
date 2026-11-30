@@ -1,5 +1,6 @@
 //! 一个同步目录对应一个 SQLite 邮箱。每个文件夹的邮件变更和检查点一起提交。
 pub mod drafts;
+pub mod search;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 const DATABASE: &str = "letterdesk.sqlite3";
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -70,10 +72,19 @@ impl Store {
         fs::create_dir_all(dir)?;
         let mut conn = Connection::open(dir.join(DATABASE))?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |row| row.get(0))? {
-            1 => (),
-            0 => import_legacy(&tx, dir)?,
-            version => return Err(Error::Version(version)),
+        let mut version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            import_legacy(&tx, dir)?;
+            version = 1;
+        }
+        if version == 1 {
+            // 版本 2 增加全文索引，升级时为已有邮件建立索引。
+            search::install(&tx)?;
+            tx.pragma_update(None, "user_version", 2)?;
+            version = 2;
+        }
+        if version != SCHEMA_VERSION {
+            return Err(Error::Version(version));
         }
         tx.commit()?;
         Ok(Self(conn))
@@ -167,7 +178,7 @@ pub fn visit_mailbox(
     dir: &Path,
     mut visit: impl FnMut(String, Vec<u8>, Option<&DraftLocation>),
 ) -> Result<bool, Error> {
-    let Some(conn) = read_connection(dir)? else {
+    let Some((conn, _)) = read_connection(dir)? else {
         return Ok(false);
     };
     let tx = conn.unchecked_transaction()?;
@@ -187,31 +198,56 @@ pub fn visit_mailbox(
     Ok(true)
 }
 
-fn read_connection(dir: &Path) -> Result<Option<Connection>, Error> {
+/// 返回只读连接和数据库版本；版本 1 的邮箱可以浏览，但要等下次同步升级后才有全文索引。
+fn read_connection(dir: &Path) -> Result<Option<(Connection, i64)>, Error> {
     let path = dir.join(DATABASE);
     if !path.try_exists()? {
         return Ok(None);
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    match conn.pragma_query_value(None, "user_version", |row| row.get(0))? {
+    let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
         0 => return Ok(None),
-        1 => (),
+        1 | SCHEMA_VERSION => (),
         version => return Err(Error::Version(version)),
     }
-    Ok(Some(conn))
+    Ok(Some((conn, version)))
+}
+
+fn read_state(conn: &Connection) -> Result<SyncState, Error> {
+    let json: String = conn.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
+        row.get(0)
+    })?;
+    Ok(serde_json::from_str(&json)?)
 }
 
 /// 读取最近一次成功同步的收件箱未读标记，无需加载 MIME。
 pub fn inbox_unread(dir: &Path) -> Result<BTreeSet<String>, Error> {
-    let Some(conn) = read_connection(dir)? else {
+    let Some((conn, _)) = read_connection(dir)? else {
         return Ok(BTreeSet::new());
     };
-    let json: String = conn.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
-        row.get(0)
-    })?;
-    Ok(serde_json::from_str::<SyncState>(&json)?
-        .inbox_unread
-        .unwrap_or_default())
+    Ok(read_state(&conn)?.inbox_unread.unwrap_or_default())
+}
+
+/// 目录中是否已有建立了全文索引的邮箱数据库。
+pub fn has_search_index(dir: &Path) -> Result<bool, Error> {
+    Ok(read_connection(dir)?.is_some_and(|(_, version)| version >= SCHEMA_VERSION))
+}
+
+/// 在邮箱的全文索引中查找，不含服务商草稿箱中的邮件。
+/// 返回 None 表示目录没有已建立索引的数据库，调用方可改用 [`search::MemoryIndex`]。
+pub fn search(dir: &Path, query: &str, limit: usize) -> Result<Option<Vec<search::Hit>>, Error> {
+    let Some((conn, version)) = read_connection(dir)? else {
+        return Ok(None);
+    };
+    if version < SCHEMA_VERSION {
+        return Ok(None);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let drafts = read_state(&tx)?.draft_keys.unwrap_or_default();
+    Ok(Some(search::run(&tx, query, limit, &|key| {
+        drafts.contains_key(key)
+    })?))
 }
 
 pub struct FolderUpdate<'a> {
@@ -221,22 +257,30 @@ pub struct FolderUpdate<'a> {
 
 impl FolderUpdate<'_> {
     pub fn insert(&self, key: &str, mime: &[u8]) -> Result<bool, Error> {
-        Ok(self.tx.execute(
+        let inserted = self.tx.execute(
             "INSERT INTO messages VALUES (?1, ?2, 0) ON CONFLICT(key) DO NOTHING",
             params![key, mime],
-        )? > 0)
+        )? > 0;
+        if inserted {
+            search::index(&self.tx, key, mime)?;
+        }
+        Ok(inserted)
     }
 
     pub fn replace(&self, key: &str, mime: &[u8]) -> Result<(), Error> {
         self.tx.execute("INSERT INTO messages VALUES (?1, ?2, 0) ON CONFLICT(key) DO UPDATE SET mime=excluded.mime, legacy=0", params![key, mime])?;
-        Ok(())
+        search::index(&self.tx, key, mime)
     }
 
     pub fn delete(&self, key: &str) -> Result<bool, Error> {
-        Ok(self
+        let deleted = self
             .tx
             .execute("DELETE FROM messages WHERE key=?1", [key])?
-            > 0)
+            > 0;
+        if deleted {
+            search::remove(&self.tx, key)?;
+        }
+        Ok(deleted)
     }
 
     /// 旧客户端把 Graph ID 中的部分字符改为下划线，收到真实 ID 后替换旧键。
@@ -244,10 +288,14 @@ impl FolderUpdate<'_> {
         if key == legacy {
             return Ok(false);
         }
-        Ok(self
+        let deleted = self
             .tx
             .execute("DELETE FROM messages WHERE key=?1 AND legacy=1", [legacy])?
-            > 0)
+            > 0;
+        if deleted {
+            search::remove(&self.tx, legacy)?;
+        }
+        Ok(deleted)
     }
 
     pub fn commit(self) -> Result<(), Error> {
@@ -327,6 +375,76 @@ mod tests {
                 ("a_b.eml".into(), b"underscore".to_vec()),
             ]
         );
+    }
+
+    fn mail(subject: &str, body: &str) -> Vec<u8> {
+        format!("From: Maya <maya@example.com>\r\nTo: lin@example.com\r\nSubject: {subject}\r\nDate: Tue, 3 Mar 2026 10:00:00 +0000\r\n\r\n{body}").into_bytes()
+    }
+
+    fn found(dir: &Path, query: &str) -> Option<Vec<String>> {
+        search(dir, query, 10)
+            .unwrap()
+            .map(|hits| hits.into_iter().map(|h| h.key).collect())
+    }
+
+    #[test]
+    fn upgrades_version_one_and_keeps_the_index_in_the_folder_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        {
+            let conn = Connection::open(dir.join(DATABASE)).unwrap();
+            conn.execute_batch("CREATE TABLE messages (key TEXT PRIMARY KEY NOT NULL, mime BLOB NOT NULL, legacy INTEGER NOT NULL);
+                CREATE TABLE checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
+                INSERT INTO checkpoint VALUES (1, '{}'); PRAGMA user_version=1;").unwrap();
+            conn.execute(
+                "INSERT INTO messages VALUES ('old.eml', ?1, 0)",
+                [mail("Pilot pricing", "最多优惠 5%")],
+            )
+            .unwrap();
+        }
+        // 旧版本仍可浏览，但要由同步升级后才能搜索。
+        assert_eq!(read_messages(dir).len(), 1);
+        assert_eq!(found(dir, "pilot"), None);
+        assert!(!has_search_index(dir).unwrap());
+        let mut store = Store::open(dir).unwrap();
+        assert_eq!(found(dir, "优惠"), Some(vec!["old.eml".into()]));
+        assert!(has_search_index(dir).unwrap());
+        {
+            let update = store.begin_folder().unwrap();
+            update
+                .insert("new.eml", &mail("Lunch", "pilot notes"))
+                .unwrap();
+            update.delete("old.eml").unwrap();
+        }
+        assert_eq!(found(dir, "pilot"), Some(vec!["old.eml".into()]));
+        let mut update = store.begin_folder().unwrap();
+        update
+            .insert("new.eml", &mail("Lunch", "pilot notes"))
+            .unwrap();
+        update
+            .insert("draft.eml", &mail("Re: Pilot", "draft text"))
+            .unwrap();
+        update
+            .replace("old.eml", &mail("Pilot pricing", "now 3%"))
+            .unwrap();
+        update.state.draft_keys = Some(BTreeMap::from([(
+            "draft.eml".into(),
+            DraftLocation::Outlook { etag: None },
+        )]));
+        update.commit().unwrap();
+        assert_eq!(
+            found(dir, "pilot"),
+            Some(vec!["old.eml".into(), "new.eml".into()])
+        );
+        assert_eq!(found(dir, "优惠"), Some(vec![]));
+        assert_eq!(found(dir, "3%"), Some(vec!["old.eml".into()]));
+        let update = store.begin_folder().unwrap();
+        update.delete("new.eml").unwrap();
+        update.commit().unwrap();
+        assert_eq!(found(dir, "notes"), Some(vec![]));
+        drop(store);
+        Store::open(dir).unwrap();
+        assert_eq!(found(dir, "pilot"), Some(vec!["old.eml".into()]));
     }
 
     #[test]

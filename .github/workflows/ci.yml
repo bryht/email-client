@@ -54,6 +54,12 @@ jobs:
           EGL_LOG_LEVEL: fatal
           ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
         run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
+      - name: Desktop search (open a result in the timeline)
+        if: runner.os == 'Linux'
+        env:
+          EGL_LOG_LEVEL: fatal
+          ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
+        run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
       - name: Upload desktop test artifacts
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
