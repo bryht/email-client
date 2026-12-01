@@ -11,9 +11,31 @@ pub struct Profile {
     pub dir: PathBuf,
     #[serde(default)]
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 impl Profile {
+    pub fn own_addresses(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.account.address()).chain(self.aliases.iter().map(String::as_str))
+    }
+
+    pub fn set_aliases(&mut self, input: &str) -> Result<(), String> {
+        use email_address::{EmailAddress, Options};
+        let mut aliases = Vec::<String>::new();
+        for address in input.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            EmailAddress::parse_with_options(address, Options::default().without_display_text())
+                .map_err(|_| format!("别名地址无效：{address}"))?;
+            if !address.eq_ignore_ascii_case(self.account.address())
+                && !aliases.iter().any(|a| a.eq_ignore_ascii_case(address))
+            {
+                aliases.push(address.to_owned());
+            }
+        }
+        self.aliases = aliases;
+        Ok(())
+    }
+
     pub fn provider(&self) -> &'static str {
         match self.account {
             AccountConfig::Gmail { .. } => "Gmail",
@@ -100,6 +122,7 @@ impl Profile {
             account,
             dir,
             signature: String::new(),
+            aliases: Vec::new(),
         })
     }
 }
@@ -174,15 +197,17 @@ impl Accounts {
         })
     }
 
-    pub fn set_signature(key: &str, signature: &str) -> Result<Self, String> {
+    pub fn edit_profile(
+        key: &str,
+        change: impl FnOnce(&mut Profile) -> Result<(), String>,
+    ) -> Result<Self, String> {
         Self::edit(&Self::path()?, |all| {
             let profile = all
                 .profiles
                 .iter_mut()
                 .find(|p| p.key() == key)
                 .ok_or("此账号已从账号清单移除")?;
-            profile.signature = signature.trim().to_owned();
-            Ok(())
+            change(profile)
         })
     }
 
@@ -214,6 +239,23 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases_are_per_account_and_excluded_from_reply_all() {
+        let mut p = Profile::form(false, "me@example.com", "", "").unwrap();
+        p.set_aliases(" Work@example.com \r\nwork@example.com\nMe@example.com")
+            .unwrap();
+        assert_eq!(p.aliases, ["Work@example.com"]);
+        assert!(p.set_aliases("other@example.com\ninvalid").is_err());
+        let me: Vec<_> = p.own_addresses().map(str::to_owned).collect();
+        let mail = mail_core::Email::parse(b"From: maya@example.com\r\nTo: work@example.com\r\nCc: me@example.com, bob@example.com\r\n\r\nHello").unwrap();
+        let recipients = mail.reply_all_recipients(&me);
+        assert_eq!(recipients.to[0].address, "maya@example.com");
+        assert_eq!(recipients.cc.len(), 1);
+        assert_eq!(recipients.cc[0].address, "bob@example.com");
+        p.set_aliases("").unwrap();
+        assert!(p.aliases.is_empty());
+    }
 
     #[test]
     fn account_registry_keeps_both_profiles_and_the_last_selection() {

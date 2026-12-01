@@ -190,6 +190,7 @@ def run(root):
         control("button|push button", "关闭")
 
     addresses = ["first@example.com", "second@example.com"]
+    alias = "project@example.com"
     directories = [root / "first", root / "second"]
     with contextlib.ExitStack() as stack:
         for i, (address, directory) in enumerate(zip(addresses, directories)):
@@ -220,7 +221,13 @@ def run(root):
                     press("保存签名")
                     wait_for("签名已保存", lambda: json.loads(registry.read_text())["profiles"][0]
                              .get("signature") == "First account signature")
-
+                    open_panel()
+                    click_node(control(None, f"编辑 {address} 的别名"))
+                    focus_entry("entry|text", "已有邮箱别名（每行一个地址）")
+                    command("xdotool", "type", alias)
+                    press("保存别名")
+                    wait_for("别名已保存", lambda: json.loads(registry.read_text())["profiles"][0]
+                             .get("aliases") == [alias])
 
         with desktop(interval=3):
             deliver(29411, "after-restart", addresses[1])
@@ -255,7 +262,7 @@ def run(root):
             press("查看全部邮箱")
             wait_for("恢复全部邮箱视图", lambda: json.loads(registry.read_text())["active"] == "all")
             for i in range(2):
-                deliver(29410+i, "shared-message", ", ".join(addresses),
+                deliver(29410+i, "shared-message", ", ".join([*addresses, alias]),
                         "Nora Demo <nora@example.com>", "Both mailboxes")
             press("同步")
             wait_for("同步全部邮箱", lambda: all(contains(d, "shared-message") for d in directories))

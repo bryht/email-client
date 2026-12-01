@@ -2977,6 +2977,7 @@ dependencies = [
  "conversation",
  "dioxus",
  "dirs 7.0.0",
+ "email_address",
  "futures-channel",
  "futures-util",
  "mail-core",

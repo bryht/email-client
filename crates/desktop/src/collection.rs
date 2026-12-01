@@ -128,7 +128,8 @@ impl Collection {
                 .collect(),
             me: profiles
                 .iter()
-                .map(|p| p.account.address().to_owned())
+                .flat_map(Profile::own_addresses)
+                .map(str::to_owned)
                 .collect(),
         }
     }

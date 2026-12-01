@@ -13,6 +13,7 @@ name = "letterdesk-desktop"
 path = "src/main.rs"
 
 [dependencies]
+email_address = { version = "0.2", default-features = false }
 mail-store = { path = "../mail-store" }
 mail-core.workspace = true
 tempfile.workspace = true

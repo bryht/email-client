@@ -48,7 +48,8 @@ pub fn AccountPanel(
                                 move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
                             },"切换" }
                         }
-                        SignatureForm { profile: profile.clone(), busy, on_selected, error }
+                        ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
+                        ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
                         button { class:"ghost small", disabled:busy(), onclick:move |_| {
                             source.set(Some(profile.clone()));
                             form_version+=1;
@@ -63,32 +64,49 @@ pub fn AccountPanel(
 }
 
 #[component]
-fn SignatureForm(
+fn ProfileSetting(
+    aliases: bool,
     profile: Profile,
     busy: Signal<bool>,
     on_selected: EventHandler<Accounts>,
     mut error: Signal<Option<String>>,
 ) -> Element {
     let key = profile.key();
+    let (label, field, initial) = if aliases {
+        (
+            "别名",
+            "已有邮箱别名（每行一个地址）",
+            profile.aliases.join("\n"),
+        )
+    } else {
+        ("签名", "邮件签名", profile.signature.clone())
+    };
     let save = move |event: FormEvent| {
         event.prevent_default();
-        let Some(FormValue::Text(signature)) = event.get_first("signature") else {
-            error.set(Some("读取签名失败，请重试".into()));
+        let Some(FormValue::Text(value)) = event.get_first("value") else {
+            error.set(Some(format!("读取{label}失败，请重试")));
             return;
         };
-        match Accounts::set_signature(&key, &signature) {
+        match Accounts::edit_profile(&key, |profile| {
+            if aliases {
+                profile.set_aliases(&value)
+            } else {
+                profile.signature = value.trim().to_owned();
+                Ok(())
+            }
+        }) {
             Ok(all) => on_selected.call(all),
             Err(message) => error.set(Some(message)),
         }
     };
     rsx! {
         details {
-            summary { aria_label: "编辑 {profile.account.address()} 的签名", "签名" }
+            summary { aria_label: "编辑 {profile.account.address()} 的{label}", "{label}" }
             form { onsubmit: save,
-                label { "邮件签名"
-                    textarea { name: "signature", disabled: busy(), initial_value: profile.signature.clone() }
+                label { "{field}"
+                    textarea { name: "value", disabled: busy(), initial_value: initial }
                 }
-                button { r#type: "submit", class: "ghost small", disabled: busy(), "保存签名" }
+                button { r#type: "submit", class: "ghost small", disabled: busy(), "保存{label}" }
             }
         }
     }

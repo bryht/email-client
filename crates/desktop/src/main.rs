@@ -281,6 +281,7 @@ fn App() -> Element {
         .then(|| boot.account.clone().zip(boot.mailbox_dir.clone()))
         .flatten()
         .map(|(account, dir)| Profile {
+            aliases: Vec::new(),
             account,
             signature: String::new(),
             dir: std::path::absolute(&dir).unwrap_or(dir),
