@@ -157,6 +157,7 @@ impl Compose {
         match stored {
             Some(d) if Some(&d) != self.saved.as_ref() => {
                 self.draft = d.clone();
+                self.pending = None;
                 self.saved = Some(d);
                 self.version += 1;
                 Ok(true)
@@ -167,7 +168,8 @@ impl Compose {
     }
 
     fn is_blank(draft: &NewDraft, signature: &str) -> bool {
-        draft.to.trim().is_empty()
+        draft.sender.is_none()
+            && draft.to.trim().is_empty()
             && draft.cc.trim().is_empty()
             && draft.subject.trim().is_empty()
             && crate::html::empty_signed_body(&draft.html, &crate::html::signature_html(signature))
@@ -221,6 +223,7 @@ impl Compose {
             let new_signature = crate::html::signature_html(&sources[source].signature);
             self.draft.html = crate::html::signed_body(body, &new_signature);
         }
+        self.draft.sender = None;
         self.source = source;
         self.store(sources)
     }
@@ -259,13 +262,14 @@ pub async fn read_panel(only_idle: bool) -> Option<NewDraft> {
         "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true]')) return null;
          const get = id => document.getElementById(id);
          const to = get('new-to'), cc = get('new-cc'), subject = get('new-subject'), editor = get({});
-         return to && cc && subject && editor ? [to.value, cc.value, subject.value, editor.innerHTML] : null;",
+         return to && cc && subject && editor ? [get('new-sender')?.value || '', to.value, cc.value, subject.value, editor.innerHTML] : null;",
         js_string(EDITOR_ID)
     ))
     .await
     .ok()?;
-    let [to, cc, subject, raw]: [String; 4] = serde_json::from_value(values).ok()?;
+    let [sender, to, cc, subject, raw]: [String; 5] = serde_json::from_value(values).ok()?;
     Some(NewDraft {
+        sender: (!sender.is_empty()).then_some(sender),
         to,
         cc,
         subject,
@@ -420,10 +424,8 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let Some(current) = current else {
         return rsx! {};
     };
-    let can_send = props
-        .sources
-        .get(current.source)
-        .is_some_and(|s| s.account.is_some());
+    let account = props.sources[current.source].account.as_ref();
+    let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
     let managed = props.managed;
     let on_sent = props.on_sent;
     let send = move |_| {
@@ -461,7 +463,13 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 {
                     Err("正文是空的。".into())
                 }
-                (Ok(to), Ok(cc)) => Ok(ReplyDraft { to, cc, text, html }),
+                (Ok(to), Ok(cc)) => Ok(ReplyDraft {
+                    sender: state.draft.sender.clone(),
+                    to,
+                    cc,
+                    text,
+                    html,
+                }),
                 (Err(e), _) | (_, Err(e)) => Err(e),
             };
             let draft = match checked {
@@ -643,6 +651,11 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                     span { class: "new-from", "{sender_label(&props.sources[current.source])}" }
                 }
             }
+            crate::reply::SenderField {
+                id: "new-sender", account: props.sources[current.source].account.clone(),
+                selected: current.draft.sender.clone(), busy: busy() || current.pending.as_ref().is_some_and(|r| r.draft_id.is_some()),
+                onchange: move |value: Option<String>| update(&|c| c.draft.sender.clone_from(&value)),
+            }
             label { class: "field",
                 span { "收件人" }
                 input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
@@ -661,7 +674,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             div { class: "send-row",
                 button { class: "primary", disabled: busy() || props.syncing || !can_send, onclick: send,
                     if busy() { "发送中…" } else { "发送" } }
-                if !can_send { span { class: "ai-note", "没有配置账号，只能撰写，不能发送。" } }
+                if account.is_none() { span { class: "ai-note", "没有配置账号，只能撰写，不能发送。" } }
                 if let Some((kind, text, retry)) = status() {
                     span { class: "send-status {kind}", role: "status", "{text}" }
                     if retry && !busy() { button { class: "ghost", onclick: send, "重试" } }
@@ -757,12 +770,14 @@ mod tests {
         compose.store(&sources).unwrap();
         assert!(store::list(one.path()).unwrap().is_empty());
         compose.draft.subject = "Plan".into();
+        compose.draft.sender = Some("team@example.com".into());
         compose.store(&sources).unwrap();
         assert_eq!(saved_drafts(&sources).unwrap().len(), 1);
         compose.move_to(1, &sources).unwrap();
         assert!(store::list(one.path()).unwrap().is_empty());
         let moved = store::list(two.path()).unwrap().remove(0).1;
         assert_eq!(moved.subject, "Plan");
+        assert_eq!(moved.sender, None);
         assert_eq!(html_to_text(&moved.html).trim(), "Lin");
         compose.discard(&sources).unwrap();
         assert!(saved_drafts(&sources).unwrap().is_empty());

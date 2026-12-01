@@ -664,7 +664,7 @@ fn create_draft(mailbox: &Mailbox, fields: &Value) -> Response<std::io::Cursor<V
         "toRecipients": [],
         "ccRecipients": [],
     });
-    for key in ["subject", "body", "toRecipients", "ccRecipients"] {
+    for key in ["from", "subject", "body", "toRecipients", "ccRecipients"] {
         if let Some(value) = fields.get(key) {
             message[key] = value.clone();
         }
@@ -708,7 +708,7 @@ fn create_reply_all(
         "toRecipients": recipients_of(&reply.to),
         "ccRecipients": recipients_of(&reply.cc),
     });
-    for key in ["body", "toRecipients", "ccRecipients"] {
+    for key in ["from", "body", "toRecipients", "ccRecipients"] {
         if let Some(value) = fields.get(key) {
             message[key] = value.clone();
         }
@@ -750,7 +750,7 @@ fn patch_message(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io:
     if let Some(read) = body.get("isRead").and_then(Value::as_bool) {
         mailbox.set_seen(n, read);
     }
-    let edits = ["toRecipients", "ccRecipients", "subject", "body"];
+    let edits = ["from", "toRecipients", "ccRecipients", "subject", "body"];
     if edits.iter().any(|k| body.get(*k).is_some()) {
         if m.folder != Folder::Drafts {
             return graph_error(400, "ErrorInvalidOperation", "only drafts can be edited");
@@ -762,6 +762,7 @@ fn patch_message(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io:
             ("HTML", e.html.clone())
         };
         let mut message = json!({
+            "from": {"emailAddress": {"address": e.from.address}},
             "subject": e.subject,
             "body": { "contentType": text_type, "content": text },
             "toRecipients": recipients_of(&e.to),
@@ -821,7 +822,9 @@ fn build_mime(message: &Value, owner: &(String, String), threading: &Threading) 
     let mut raw = format!(
         "From: {} <{}>\r\nTo: {}\r\n",
         owner.1,
-        owner.0,
+        message["from"]["emailAddress"]["address"]
+            .as_str()
+            .unwrap_or(&owner.0),
         to.join(", ")
     );
     if !cc.is_empty() {

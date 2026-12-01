@@ -243,12 +243,14 @@ def run(root):
             deliver(29410, "first-account-only", addresses[0])
             wait_for("第一邮箱后台收信", lambda: contains(directories[0], "first-account-only"))
             assert not contains(directories[1], "first-account-only")
+            click_node(control("combo box", "发件地址"))
+            command("xdotool", "key", "End", "Return")
             write_reply("Reply from first.")
             wait_for("第一邮箱本地草稿", lambda: draft_contains(directories[0], "Reply from first."))
             press("发送")
             wait_for("从当前账号发出回信", lambda: sent(21410, addresses[0]) is not None)
             message = sent(21410, addresses[0])
-            assert message["From"].addresses[0].addr_spec == addresses[0]
+            assert message["From"].addresses[0].addr_spec == alias
             plain = message.get_body(preferencelist=("plain",)).get_content()
             assert "Reply from first." in plain
             assert plain.count("First account signature") == 1

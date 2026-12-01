@@ -16,6 +16,8 @@ use mail_core::{Email, Mailbox};
 /// 用户确认后的回信内容。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplyDraft {
+    /// 用户选择的发件地址。为空时使用来源账号主地址。
+    pub sender: Option<String>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
     /// 纯文本正文（含签名）。
@@ -268,6 +270,7 @@ mod tests {
         let orig = original();
         let me = Mailbox::new(Some("Lin Chen"), "lin@example.com");
         let draft = ReplyDraft {
+            sender: None,
             to: vec![Mailbox::new(Some("Maya Patel"), "maya@example.com")],
             cc: vec![Mailbox::new(Some("Alex Carter"), "alex@example.com")],
             text: "Hi Maya,\n\n周四可以。\n\nBest,\nLin".into(),
@@ -305,6 +308,7 @@ mod tests {
     fn new_message_has_no_thread_headers() {
         let me = Mailbox::new(Some("Lin Chen"), "lin@example.com");
         let draft = ReplyDraft {
+            sender: None,
             to: vec![Mailbox::new(None, "maya@example.com")],
             cc: vec![],
             text: "Hello".into(),
@@ -342,6 +346,7 @@ mod tests {
         assert_eq!(attachments[0].data, b"%PDF-1.4");
         let me = Mailbox::new(None, "lin@example.com");
         let draft = ReplyDraft {
+            sender: None,
             to: vec![Mailbox::new(None, "casey@example.com")],
             cc: vec![],
             text: "FYI".into(),
@@ -365,6 +370,7 @@ mod tests {
     #[test]
     fn reply_needs_recipients() {
         let draft = ReplyDraft {
+            sender: None,
             to: vec![],
             cc: vec![],
             text: "x".into(),

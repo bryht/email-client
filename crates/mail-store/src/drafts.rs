@@ -11,6 +11,8 @@ const FILE: &str = "reply-drafts.sqlite3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
     pub to: String,
     pub cc: String,
     pub html: String,
@@ -25,15 +27,19 @@ pub fn load(dir: &Path) -> Result<BTreeMap<String, LocalDraft>, Error> {
     let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match schema {
         0 => return Ok(BTreeMap::new()),
-        1 | 2 => (),
+        1..=3 => (),
         v => return Err(Error::Version(v)),
     }
-    let mut query = conn.prepare("SELECT parent, recipient, cc, html FROM drafts")?;
+    let sender = if schema >= 3 { "sender" } else { "NULL" };
+    let mut query = conn.prepare(&format!(
+        "SELECT parent, recipient, cc, html, {sender} FROM drafts"
+    ))?;
     Ok(query
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
                 LocalDraft {
+                    sender: r.get(4)?,
                     to: r.get(1)?,
                     cc: r.get(2)?,
                     html: r.get(3)?,
@@ -64,7 +70,7 @@ fn schema(tx: &Transaction<'_>) -> Result<(), Error> {
         0 => {
             tx.execute_batch("CREATE TABLE drafts (parent TEXT PRIMARY KEY NOT NULL, recipient TEXT NOT NULL, cc TEXT NOT NULL, html TEXT NOT NULL)")?;
         }
-        1 | 2 => (),
+        1..=3 => (),
         v => return Err(Error::Version(v)),
     }
     if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
@@ -73,6 +79,9 @@ fn schema(tx: &Transaction<'_>) -> Result<(), Error> {
                           CREATE TABLE sent_drafts (parent TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
                           CREATE TABLE draft_copies (id INTEGER PRIMARY KEY, parent TEXT NOT NULL, content TEXT NOT NULL, UNIQUE(parent, content))")?;
         tx.pragma_update(None, "user_version", 2)?;
+    }
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 3 {
+        tx.execute_batch("ALTER TABLE drafts ADD COLUMN sender TEXT; PRAGMA user_version=3;")?;
     }
     Ok(())
 }
@@ -85,16 +94,16 @@ fn replace(
 ) -> Result<(), Error> {
     if let Some(old) = previous
         && tx.execute(
-            "DELETE FROM drafts WHERE parent=?1 AND recipient=?2 AND cc=?3 AND html=?4",
-            params![parent, old.to, old.cc, old.html],
+            "DELETE FROM drafts WHERE parent=?1 AND recipient=?2 AND cc=?3 AND html=?4 AND sender IS ?5",
+            params![parent, old.to, old.cc, old.html, old.sender],
         )? == 0
     {
         return Err(Error::DraftConflict);
     }
     if let Some(new) = next
         && tx.execute(
-            "INSERT INTO drafts VALUES (?1, ?2, ?3, ?4) ON CONFLICT(parent) DO NOTHING",
-            params![parent, new.to, new.cc, new.html],
+            "INSERT INTO drafts VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(parent) DO NOTHING",
+            params![parent, new.to, new.cc, new.html, new.sender],
         )? == 0
     {
         return Err(Error::DraftConflict);
@@ -114,10 +123,11 @@ pub struct RemoteDraft {
 fn current(tx: &Transaction<'_>, parent: &str) -> Result<Option<LocalDraft>, Error> {
     Ok(tx
         .query_row(
-            "SELECT recipient, cc, html FROM drafts WHERE parent=?1",
+            "SELECT recipient, cc, html, sender FROM drafts WHERE parent=?1",
             [parent],
             |r| {
                 Ok(LocalDraft {
+                    sender: r.get(3)?,
                     to: r.get(0)?,
                     cc: r.get(1)?,
                     html: r.get(2)?,
@@ -316,7 +326,7 @@ fn open_index(dir: &Path) -> Result<Option<Connection>, Error> {
     let conn = Connection::open_with_flags(dir.join(FILE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     match conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
         0 | 1 => Ok(None),
-        2 => Ok(Some(conn)),
+        2 | 3 => Ok(Some(conn)),
         version => Err(Error::Version(version)),
     }
 }
@@ -406,6 +416,7 @@ mod tests {
         assert!(load(path).unwrap().is_empty());
         assert!(!path.join(FILE).exists());
         let old = LocalDraft {
+            sender: None,
             to: "梅 <m@test.org>".into(),
             cc: "".into(),
             html: "<b>初稿</b>".into(),

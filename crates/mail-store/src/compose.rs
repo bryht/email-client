@@ -12,10 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const FILE: &str = "new-drafts.sqlite3";
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
     pub to: String,
     pub cc: String,
     pub subject: String,
@@ -64,6 +66,7 @@ fn row_draft(r: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<NewDraft>
         subject: r.get(offset + 2)?,
         html: r.get(offset + 3)?,
         forward: r.get(offset + 4)?,
+        sender: r.get(offset + 5)?,
     })
 }
 
@@ -72,9 +75,10 @@ pub fn list(dir: &Path) -> Result<Vec<(String, NewDraft)>, Error> {
     let Some((conn, version)) = read_only(dir)? else {
         return Ok(Vec::new());
     };
+    let sender = if version >= 4 { "sender" } else { "NULL" };
     let forward = if version >= 2 { "forward" } else { "NULL" };
     let mut query = conn.prepare(&format!(
-        "SELECT id, recipient, cc, subject, html, {forward} FROM new_drafts ORDER BY updated DESC"
+        "SELECT id, recipient, cc, subject, html, {forward}, {sender} FROM new_drafts ORDER BY updated DESC"
     ))?;
     Ok(query
         .query_map([], |r| Ok((r.get(0)?, row_draft(r, 1)?)))?
@@ -107,6 +111,10 @@ fn schema(tx: &Transaction<'_>) -> Result<(), Error> {
         )?;
         version = 3;
     }
+    if version == 3 {
+        tx.execute_batch("ALTER TABLE new_drafts ADD COLUMN sender TEXT;")?;
+        version = 4;
+    }
     if version != VERSION {
         return Err(Error::Version(version));
     }
@@ -117,7 +125,7 @@ fn schema(tx: &Transaction<'_>) -> Result<(), Error> {
 fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<NewDraft>, Error> {
     Ok(tx
         .query_row(
-            "SELECT recipient, cc, subject, html, forward FROM new_drafts WHERE id=?1",
+            "SELECT recipient, cc, subject, html, forward, sender FROM new_drafts WHERE id=?1",
             [id],
             |r| row_draft(r, 0),
         )
@@ -132,18 +140,18 @@ fn replace(
 ) -> Result<(), Error> {
     if let Some(old) = previous
         && tx.execute(
-            "DELETE FROM new_drafts WHERE id=?1 AND recipient=?2 AND cc=?3 AND subject=?4 AND html=?5 AND forward IS ?6",
-            params![id, old.to, old.cc, old.subject, old.html, old.forward],
+            "DELETE FROM new_drafts WHERE id=?1 AND recipient=?2 AND cc=?3 AND subject=?4 AND html=?5 AND forward IS ?6 AND sender IS ?7",
+            params![id, old.to, old.cc, old.subject, old.html, old.forward, old.sender],
         )? == 0
     {
         return Err(Error::DraftConflict);
     }
     if let Some(new) = next
         && tx.execute(
-            "INSERT INTO new_drafts (id, recipient, cc, subject, html, updated, forward)
-             SELECT ?1, ?2, ?3, ?4, ?5, coalesce(max(updated), 0) + 1, ?6 FROM new_drafts WHERE true
+            "INSERT INTO new_drafts (id, recipient, cc, subject, html, updated, forward, sender)
+             SELECT ?1, ?2, ?3, ?4, ?5, coalesce(max(updated), 0) + 1, ?6, ?7 FROM new_drafts WHERE true
              ON CONFLICT(id) DO NOTHING",
-            params![id, new.to, new.cc, new.subject, new.html, new.forward],
+            params![id, new.to, new.cc, new.subject, new.html, new.forward, new.sender],
         )? == 0
     {
         return Err(Error::DraftConflict);
@@ -250,9 +258,9 @@ pub fn reconcile(
                 claimed.insert(now.key.clone());
                 if let Some(mine) = local.as_ref().filter(|l| **l != base.content) {
                     tx.execute(
-                        "INSERT INTO new_drafts (id, recipient, cc, subject, html, updated, forward)
-                         SELECT ?1, ?2, ?3, ?4, ?5, coalesce(max(updated), 0) + 1, ?6 FROM new_drafts",
-                        params![format!("{id}-copy-{}", now.key), mine.to, mine.cc, mine.subject, mine.html, mine.forward],
+                        "INSERT INTO new_drafts (id, recipient, cc, subject, html, updated, forward, sender)
+                         SELECT ?1, ?2, ?3, ?4, ?5, coalesce(max(updated), 0) + 1, ?6, ?7 FROM new_drafts",
+                        params![format!("{id}-copy-{}", now.key), mine.to, mine.cc, mine.subject, mine.html, mine.forward, mine.sender],
                     )?;
                     copies += 1;
                 }
@@ -326,7 +334,7 @@ pub fn pending(dir: &Path) -> Result<Vec<Pending>, Error> {
 
 fn list_tx(tx: &Transaction<'_>) -> Result<Vec<(String, NewDraft)>, Error> {
     let mut query =
-        tx.prepare("SELECT id, recipient, cc, subject, html, forward FROM new_drafts")?;
+        tx.prepare("SELECT id, recipient, cc, subject, html, forward, sender FROM new_drafts")?;
     Ok(query
         .query_map([], |r| Ok((r.get(0)?, row_draft(r, 1)?)))?
         .collect::<Result<_, _>>()?)

@@ -94,6 +94,7 @@ fn outlook_server_search_downloads_missing_messages() {
     mail_sync::credentials::save_outlook_tokens(&store, "lin@example.com", client.tokens())
         .unwrap();
     let account = mail_sync::account::AccountConfig::Outlook {
+        aliases: Vec::new(),
         address: "lin@example.com".into(),
         client_id: CLIENT_ID.into(),
         base: Some(mock.base_url.clone()),

@@ -786,6 +786,7 @@ fn MailboxView(
     let defaults = active_email.reply_all_recipients(&me.peek());
     let default_to = use_hook(|| format_list(&defaults.to));
     let default_cc = use_hook(|| format_list(&defaults.cc));
+    let mut sender = use_signal(|| saved.as_ref().and_then(|d| d.sender.clone()));
     let mut to = use_signal(|| {
         saved
             .as_ref()
@@ -818,7 +819,8 @@ fn MailboxView(
         let Some(dir) = config.directory.as_deref() else {
             return true;
         };
-        let changed = draft.to != default_to
+        let changed = draft.sender.is_some()
+            || draft.to != default_to
             || draft.cc != default_cc
             || !html::empty_signed_body(&draft.html, &signature.peek());
         if load_error.is_some() {
@@ -841,6 +843,7 @@ fn MailboxView(
     });
     use_effect(move || {
         persist.call(LocalDraft {
+            sender: sender(),
             to: to(),
             cc: cc(),
             html: content(),
@@ -856,6 +859,7 @@ fn MailboxView(
     });
     let ai_busy = use_signal(|| false);
     let flush = use_callback(move |draft: LocalDraft| {
+        sender.set(draft.sender.clone());
         to.set(draft.to.clone());
         cc.set(draft.cc.clone());
         content.set(draft.html.clone());
@@ -1126,6 +1130,7 @@ fn MailboxView(
                     for (id, copy) in items.clone() {
                         details { key: "{id}",
                             summary { "本地草稿副本" }
+                            if let Some(address) = &copy.sender { div { "发件地址 {address}" } }
                             div { "收件人 {copy.to}" }
                             div { "抄送 {copy.cc}" }
                             pre { "{html::html_to_text(&copy.html)}" }
@@ -1146,7 +1151,7 @@ fn MailboxView(
                                                 write_editor_html(&clean);
                                                 reply::reset_recipients(&chosen.to,&chosen.cc);
                                                 previous.set(Some(chosen.clone()));
-                                                to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
+                                                sender.set(chosen.sender);to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
                                                 copies.set(drafts::copies(&dir,&parent).map(Some));
                                             }
                                             Err(e)=>save_error.set(Some(e.to_string())),
@@ -1163,9 +1168,9 @@ fn MailboxView(
                     me: me.peek().clone(),
                     my_name: args.ai.my_name.clone(),
                     account: session.peek().account.clone(), mailbox_dir:session.peek().directory.clone(), managed,
-                    content, to, cc, busy: sending, syncing,
+                    content, sender, to, cc, busy: sending, syncing,
                     on_sent: move |(sent, remote): (LocalDraft, Option<drafts::RemoteDraft>)| {
-                        if content() != sent.html || to() != sent.to || cc() != sent.cc {
+                        if sender() != sent.sender || content() != sent.html || to() != sent.to || cc() != sent.cc {
                             on_sync.call(LoginMode::Interactive);
                             return;
                         }
@@ -1185,7 +1190,8 @@ fn MailboxView(
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
                         reply::reset_recipients(&to.peek(), &cc.peek());
-                        persist.call(LocalDraft { to: to(), cc: cc(), html: blank });
+                        sender.set(None);
+                        persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         on_sync.call(LoginMode::Interactive);
                     },
                 }

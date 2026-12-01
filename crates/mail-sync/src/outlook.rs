@@ -356,11 +356,15 @@ impl OutlookClient {
     }
 
     fn draft_fields(draft: &ReplyDraft) -> Value {
-        json!({
+        let mut fields = json!({
             "toRecipients": Self::recipients(&draft.to),
             "ccRecipients": Self::recipients(&draft.cc),
             "body": { "contentType": "HTML", "content": draft.html },
-        })
+        });
+        if let Some(address) = &draft.sender {
+            fields["from"] = json!({"emailAddress": {"address": address}});
+        }
+        fields
     }
 
     /// 创建或按版本更新、删除原信的回复草稿。创建时一次写入正文，避免留下空草稿。

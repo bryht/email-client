@@ -121,7 +121,7 @@ impl Collection {
             sources: profiles
                 .iter()
                 .map(|p| Source {
-                    account: Some(p.account.clone()),
+                    account: Some(p.account.clone().with_aliases(&p.aliases)),
                     directory: Some(p.dir.clone()),
                     signature: p.signature.clone(),
                 })
@@ -211,6 +211,7 @@ mod tests {
         assert_eq!(conv.messages, vec![0, 1]);
         for (i, dir) in [one.path(), two.path()].iter().enumerate() {
             let draft = LocalDraft {
+                sender: None,
                 to: "maya@example.com".into(),
                 cc: String::new(),
                 html: format!("Draft {i}"),

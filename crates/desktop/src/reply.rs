@@ -23,11 +23,12 @@ pub async fn idle_draft() -> Option<LocalDraft> {
 
 async fn snapshot(only_idle: bool) -> Option<LocalDraft> {
     let values = read_dom(&format!(
-        "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true], .ai-panel')) return null; const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [to.value, cc.value, editor.innerHTML] : null;",
+        "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true], .ai-panel')) return null; const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [document.getElementById('reply-sender')?.value || '', to.value, cc.value, editor.innerHTML] : null;",
         js_string(EDITOR_ID)
     )).await.ok()?;
-    let [to, cc, raw]: [String; 3] = serde_json::from_value(values).ok()?;
+    let [sender, to, cc, raw]: [String; 4] = serde_json::from_value(values).ok()?;
     Some(LocalDraft {
+        sender: (!sender.is_empty()).then_some(sender),
         to,
         cc,
         html: clean_composer_html(&raw),
@@ -82,6 +83,39 @@ pub fn format_list(list: &[Mailbox]) -> String {
         .join(", ")
 }
 
+#[component]
+pub fn SenderField(
+    id: &'static str,
+    account: Option<AccountConfig>,
+    selected: Option<String>,
+    busy: bool,
+    onchange: EventHandler<Option<String>>,
+) -> Element {
+    let aliases = account.as_ref().map_or(&[][..], AccountConfig::aliases);
+    if aliases.is_empty() && selected.is_none() {
+        return rsx! {};
+    }
+    let primary = account.as_ref().map_or("主地址", AccountConfig::address);
+    let unavailable = selected
+        .as_ref()
+        .filter(|s| !aliases.iter().any(|a| a.eq_ignore_ascii_case(s)));
+    rsx! {
+        label { class: "field",
+            span { "发件地址" }
+            select { id, aria_label: "发件地址", disabled: busy || account.is_none(),
+                onchange: move |e| { let value = e.value(); onchange.call((!value.is_empty()).then_some(value)); },
+                option { value: "", selected: selected.is_none(), "{primary}" }
+                for alias in aliases {
+                    option { key: "{alias}", value: "{alias}", selected: selected.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(alias)), "{alias}" }
+                }
+                if let Some(address) = unavailable {
+                    option { value: "{address}", selected: true, "{address}（此账号尚未配置）" }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct ReplyBarProps {
     pub email: Email,
@@ -93,6 +127,7 @@ pub struct ReplyBarProps {
     pub mailbox_dir: Option<std::path::PathBuf>,
     /// 写信框内容（清洗后的 HTML）。
     pub content: Signal<String>,
+    pub sender: Signal<Option<String>>,
     pub to: Signal<String>,
     pub cc: Signal<String>,
     pub busy: Signal<bool>,
@@ -104,6 +139,7 @@ pub struct ReplyBarProps {
 
 #[component]
 pub fn ReplyBar(props: ReplyBarProps) -> Element {
+    let mut sender = props.sender;
     let mut to = props.to;
     let mut cc = props.cc;
     let initial_to = use_hook(|| to.peek().clone());
@@ -135,10 +171,12 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         spawn(async move {
             // 发送时直接读取编辑区，保证发出的就是屏幕上看到的内容（最后几个字可能还没同步）。
             let snapshot = read_draft().await.unwrap_or_else(|| LocalDraft {
+                sender: sender(),
                 to: to(),
                 cc: cc(),
                 html: content(),
             });
+            sender.set(snapshot.sender.clone());
             let html = snapshot.html.clone();
             content.set(html.clone());
             to.set(snapshot.to.clone());
@@ -156,6 +194,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                     (Ok(t), Ok(c)) => (
                         None,
                         Some(ReplyDraft {
+                            sender: snapshot.sender.clone(),
                             to: t,
                             cc: c,
                             text,
@@ -223,8 +262,13 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     };
 
     let has_account = props.account.is_some();
+    let sender_available = props
+        .account
+        .as_ref()
+        .is_some_and(|a| a.sender(sender().as_deref()).is_ok());
     rsx! {
         div { class: "reply-bar",
+            SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
             label { class: "field",
                 span { "收件人" }
                 input { id: "reply-to", disabled: busy(), initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
@@ -236,7 +280,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             div { class: "send-row",
                 button {
                     class: "primary",
-                    disabled: busy() || props.syncing || !has_account,
+                    disabled: busy() || props.syncing || !sender_available,
                     onclick: move |_| send(),
                     if busy() { "发送中…" } else { "发送" }
                 }

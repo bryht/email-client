@@ -73,7 +73,7 @@ impl Snapshot {
                 let attachments_ok = mime.attachment_count() == 0
                     || matches!(account, AccountConfig::Outlook { .. })
                     || forward_of.is_some();
-                if !email.from.address.eq_ignore_ascii_case(account.address())
+                if email.from.address.is_empty()
                     || mime.bcc().is_some()
                     || mime.text_body_count() > 1
                     || mime.html_body_count() > 1
@@ -93,6 +93,8 @@ impl Snapshot {
                             .filter(|v| mail_sync::compose::valid_anchor(v)),
                         key,
                         content: NewDraft {
+                            sender: (!email.from.address.eq_ignore_ascii_case(account.address()))
+                                .then(|| email.from.address.clone()),
                             to: reply::format_list(&email.to),
                             cc: reply::format_list(&email.cc),
                             subject: email.subject.clone(),
@@ -121,7 +123,7 @@ impl Snapshot {
                 snapshot.blocked.insert(id.clone());
                 continue;
             };
-            if !email.from.address.eq_ignore_ascii_case(account.address())
+            if email.from.address.is_empty()
                 || mime.bcc().is_some()
                 || mime.attachment_count() > 0
                 || mime.text_body_count() > 1
@@ -141,6 +143,8 @@ impl Snapshot {
                     key,
                     message_id: email.message_id,
                     content: LocalDraft {
+                        sender: (!email.from.address.eq_ignore_ascii_case(account.address()))
+                            .then(|| email.from.address.clone()),
                         to: reply::format_list(&email.to),
                         cc: reply::format_list(&email.cc),
                         html: html::clean_composer_html(email.html.trim_end_matches(['\r', '\n'])),
@@ -174,6 +178,7 @@ fn outgoing_new(value: &NewDraft) -> Result<Option<ReplyDraft>, String> {
         return Ok(None);
     }
     Ok(Some(ReplyDraft {
+        sender: value.sender.clone(),
         to,
         cc,
         text: html::html_to_text(&html),
@@ -252,6 +257,7 @@ fn outgoing(value: &LocalDraft) -> Result<ReplyDraft, String> {
         return Err("草稿尚未填写收件人".into());
     }
     Ok(ReplyDraft {
+        sender: value.sender.clone(),
         to,
         cc,
         text: html::html_to_text(&html),
@@ -452,6 +458,7 @@ mod tests {
     use std::time::Duration;
 
     const ADDRESS: &str = "lin@example.com";
+    const ALIAS: &str = "team@example.com";
 
     fn synced(account: &AccountConfig, store: &MemoryStore, dir: &Path) -> SyncResult {
         let result = sync(account, store, dir, LoginMode::SavedOnly).unwrap();
@@ -468,6 +475,7 @@ mod tests {
         let first = synced(account, store, dir);
         let (original, parent) = &first.messages[0];
         let edit = |body: &str| LocalDraft {
+            sender: Some(ALIAS.into()),
             to: "maya@example.com".into(),
             cc: "copy@example.com".into(),
             html: html::signed_body(
@@ -491,6 +499,7 @@ mod tests {
         let first_remote = drafts::baseline(dir, parent).unwrap().unwrap();
         let mobile = drafts::load(phone.path()).unwrap().remove(parent).unwrap();
         assert_eq!(mobile.html, draft.html);
+        assert_eq!(mobile.sender, draft.sender);
         assert!(mobile.cc.contains("copy@example.com"));
         let local = drafts::load(dir).unwrap().remove(parent).unwrap();
         assert!(drafts::copies(dir, parent).unwrap().is_empty());
@@ -557,6 +566,7 @@ mod tests {
             .into_iter()
             .find(|m| m.folder == Folder::Sent && !m.deleted)
             .unwrap();
+        assert_eq!(sent.email.from.address, ALIAS);
         assert_eq!(
             html::html_to_text(&sent.email.html)
                 .matches("Lin & Co.")
@@ -592,6 +602,7 @@ mod tests {
             .1
             .clone();
         let plan = NewDraft {
+            sender: Some(ALIAS.into()),
             to: "maya@example.com".into(),
             subject: "Plan".into(),
             html: "<p>v1</p>".into(),
@@ -602,6 +613,7 @@ mod tests {
             ..Default::default()
         };
         let forward = NewDraft {
+            sender: Some(ALIAS.into()),
             to: "erin@example.com".into(),
             subject: "Fwd: Report".into(),
             html: "<p>FYI</p>".into(),
@@ -614,19 +626,18 @@ mod tests {
         synced(account, store, dir);
         // 没有收件人的草稿留在本机；另外两份写入草稿箱。
         assert_eq!(remote_drafts().len(), before + 2);
-        assert!(
-            remote_drafts()
-                .iter()
-                .any(|e| e.subject == "Fwd: Report"
-                    && e.in_reply_to == vec!["report@test".to_owned()])
-        );
+        assert!(remote_drafts().iter().any(|e| e.subject == "Fwd: Report"
+            && e.from.address == ALIAS
+            && e.in_reply_to == vec!["report@test".to_owned()]));
         assert_eq!(
             new_drafts::pending(dir).unwrap().len(),
             1,
             "只剩没有收件人的草稿"
         );
 
-        let other = synced(account, store, phone.path());
+        // 第二台设备尚未配置这个别名，仍能恢复草稿并切回主地址。
+        let phone_account = account.clone().with_aliases(&[]);
+        let other = synced(&phone_account, store, phone.path());
         assert!(!other.status.contains("需在邮箱中编辑"), "{}", other.status);
         let imported = new_drafts::list(phone.path()).unwrap();
         let (phone_plan, phone_value) = imported
@@ -634,6 +645,12 @@ mod tests {
             .find(|(_, d)| d.subject == "Plan")
             .cloned()
             .unwrap();
+        assert_eq!(phone_value.sender, plan.sender);
+        let unconfigured = outgoing_new(&phone_value).unwrap().unwrap();
+        let err = phone_account
+            .send_new(store, None, "Plan", &unconfigured, None, None)
+            .unwrap_err();
+        assert!(err.to_string().contains(ALIAS));
         assert_eq!(phone_value.html, "<p>v1</p>");
         assert!(
             imported
@@ -643,11 +660,12 @@ mod tests {
 
         // 手机改主题，电脑同时改正文：电脑采用邮箱版本并另存本地副本。
         let mobile = NewDraft {
+            sender: None,
             subject: "Plan v2".into(),
             ..phone_value.clone()
         };
         new_drafts::save(phone.path(), &phone_plan, Some(&phone_value), Some(&mobile)).unwrap();
-        synced(account, store, phone.path());
+        synced(&phone_account, store, phone.path());
         let local = new_drafts::list(dir)
             .unwrap()
             .into_iter()
@@ -668,6 +686,7 @@ mod tests {
             .unwrap()
             .1
             .clone();
+        assert_eq!(canonical.sender, None);
         assert_eq!(canonical.subject, "Plan v2");
         let (copy_id, copy) = drafts
             .iter()
@@ -705,7 +724,8 @@ mod tests {
             .filter(|m| !m.deleted && m.folder == Folder::Sent && m.email.subject == "Plan v2")
             .collect();
         assert_eq!(sent.len(), 1);
-        synced(account, store, phone.path());
+        assert_eq!(sent[0].email.from.address, ADDRESS);
+        synced(&phone_account, store, phone.path());
         assert!(
             !new_drafts::list(phone.path())
                 .unwrap()
@@ -720,7 +740,7 @@ mod tests {
             .find(|(_, d)| d.forward.is_some())
             .unwrap();
         new_drafts::save(phone.path(), &fwd_id, Some(&fwd), None).unwrap();
-        synced(account, store, phone.path());
+        synced(&phone_account, store, phone.path());
         assert!(!remote_drafts().iter().any(|e| e.subject == "Fwd: Report"));
         synced(account, store, dir);
         assert_eq!(
@@ -735,6 +755,7 @@ mod tests {
         let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let smtp = smtp::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            aliases: vec![ALIAS.into()],
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:{}", imap.port, smtp.port)),
             days: Some(0),
@@ -750,6 +771,7 @@ mod tests {
         let mb = Mailbox::new(ADDRESS, "Lin");
         let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            aliases: Vec::new(),
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
             days: Some(0),
@@ -804,6 +826,7 @@ mod tests {
         let mb = Mailbox::new(ADDRESS, "Lin");
         let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            aliases: Vec::new(),
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
             days: Some(0),
@@ -853,6 +876,7 @@ mod tests {
         let tokens = login.finish(&config, Duration::from_secs(10)).unwrap();
         browser.join().unwrap();
         let account = AccountConfig::Outlook {
+            aliases: vec![ALIAS.into()],
             address: ADDRESS.into(),
             client_id: CLIENT_ID.into(),
             base: Some(base.clone()),

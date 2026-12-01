@@ -81,6 +81,7 @@ impl Profile {
                 return Err("请填写微软应用的客户端 ID".into());
             }
             AccountConfig::Outlook {
+                aliases: Vec::new(),
                 address: address.into(),
                 client_id: client_id.into(),
                 base: None,
@@ -88,6 +89,7 @@ impl Profile {
             }
         } else {
             AccountConfig::Gmail {
+                aliases: Vec::new(),
                 address: address.into(),
                 mock: None,
                 days: None,

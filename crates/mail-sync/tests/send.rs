@@ -18,6 +18,7 @@ fn mailbox() -> Mailbox {
 
 fn draft() -> ReplyDraft {
     ReplyDraft {
+        sender: None,
         to: vec![Addr::new(Some("Maya Patel"), "maya@example.com")],
         cc: vec![Addr::new(Some("Alex Carter"), "alex@example.com")],
         text: "Hi Maya,\n\nThursday works.\n\nBest,\nLin".into(),
@@ -221,6 +222,7 @@ fn forwards_through_outlook_and_gmail() {
     let mut client = outlook_client(&mock.base_url);
     let (n, original) = maya(&mb);
     let forward = ReplyDraft {
+        sender: None,
         to: vec![Addr::new(Some("Casey"), "casey@example.com")],
         cc: vec![],
         text: "FYI\n\n---------- Forwarded message ---------\nWould Thursday work?".into(),

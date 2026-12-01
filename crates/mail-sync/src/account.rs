@@ -28,6 +28,8 @@ use std::time::Duration;
 pub enum AccountConfig {
     Outlook {
         address: String,
+        #[serde(skip)]
+        aliases: Vec<String>,
         client_id: String,
         /// 登录与 Graph 的基地址；为空时连接真实的微软服务。
         #[serde(default)]
@@ -38,6 +40,8 @@ pub enum AccountConfig {
     },
     Gmail {
         address: String,
+        #[serde(skip)]
+        aliases: Vec<String>,
         /// 本机模拟服务（明文）：`主机:IMAP端口:SMTP端口`；为空时连接真实的 Gmail。
         #[serde(default)]
         mock: Option<String>,
@@ -60,6 +64,39 @@ impl AccountConfig {
                 address
             }
         }
+    }
+
+    pub fn aliases(&self) -> &[String] {
+        match self {
+            Self::Gmail { aliases, .. } | Self::Outlook { aliases, .. } => aliases,
+        }
+    }
+    pub fn with_aliases(mut self, values: &[String]) -> Self {
+        match &mut self {
+            Self::Gmail { aliases, .. } | Self::Outlook { aliases, .. } => {
+                *aliases = values.to_vec()
+            }
+        }
+        self
+    }
+    pub fn sender(&self, selected: Option<&str>) -> Result<&str, SyncError> {
+        let address = selected.unwrap_or(self.address());
+        std::iter::once(self.address())
+            .chain(self.aliases().iter().map(String::as_str))
+            .find(|a| a.eq_ignore_ascii_case(address))
+            .ok_or_else(|| {
+                SyncError::Protocol(format!(
+                    "请先在此账号配置发件别名 {address}，或重新选择发件地址"
+                ))
+            })
+    }
+
+    fn resolved_draft(&self, draft: &ReplyDraft) -> Result<ReplyDraft, SyncError> {
+        let sender = self.sender(draft.sender.as_deref())?;
+        Ok(ReplyDraft {
+            sender: Some(sender.to_owned()),
+            ..draft.clone()
+        })
     }
 
     fn outlook_config(&self) -> Option<OutlookConfig> {
@@ -100,6 +137,7 @@ impl AccountConfig {
             address,
             mock,
             days,
+            ..
         } = self
         else {
             return Err(SyncError::Protocol("请选择 Gmail 账号".into()));
@@ -223,7 +261,7 @@ impl AccountConfig {
         Ok(SyncConnection {
             provider,
             store,
-            address: self.address(),
+            account: self,
         })
     }
 
@@ -261,6 +299,7 @@ impl AccountConfig {
         remote: &mail_store::drafts::RemoteDraft,
         draft: &ReplyDraft,
     ) -> Result<SendReport, SyncError> {
+        let draft = &self.resolved_draft(draft)?;
         let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
             return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
         };
@@ -293,6 +332,7 @@ impl AccountConfig {
     ) -> Result<SendReport, SyncError> {
         match self {
             AccountConfig::Outlook { .. } => {
+                let draft = &self.resolved_draft(draft)?;
                 let mut client = self.outlook_client(store, LoginMode::Interactive)?;
                 let report = match retry {
                     Some(SendReport {
@@ -314,7 +354,7 @@ impl AccountConfig {
             }
             AccountConfig::Gmail { .. } => {
                 let config = self.gmail_config(store)?.expect("gmail account");
-                let from = Mailbox::new(from_name, self.address());
+                let from = Mailbox::new(from_name, self.sender(draft.sender.as_deref())?);
                 match forward {
                     Some(f) => forward_gmail(&config, f.original, f.raw, &from, subject, draft),
                     None => send_new_gmail(&config, &from, subject, draft),
@@ -332,6 +372,7 @@ impl AccountConfig {
         subject: &str,
         draft: &ReplyDraft,
     ) -> Result<SendReport, SyncError> {
+        let draft = &self.resolved_draft(draft)?;
         let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
             return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
         };
@@ -362,6 +403,7 @@ impl AccountConfig {
     ) -> Result<SendReport, SyncError> {
         match self {
             AccountConfig::Outlook { .. } => {
+                let draft = &self.resolved_draft(draft)?;
                 let mut client = self.outlook_client(store, LoginMode::Interactive)?;
                 let report = client.reply_all(original_id, draft)?;
                 let _ = save_outlook_tokens(store, self.address(), client.tokens());
@@ -369,7 +411,7 @@ impl AccountConfig {
             }
             AccountConfig::Gmail { .. } => {
                 let config = self.gmail_config(store)?.expect("gmail account");
-                let from = Mailbox::new(from_name, self.address());
+                let from = Mailbox::new(from_name, self.sender(draft.sender.as_deref())?);
                 reply_gmail(&config, original, &from, draft)
             }
         }
@@ -398,13 +440,13 @@ enum Provider {
 pub struct SyncConnection<'a> {
     provider: Provider,
     store: &'a dyn SecretStore,
-    address: &'a str,
+    account: &'a AccountConfig,
 }
 
 impl Drop for SyncConnection<'_> {
     fn drop(&mut self) {
         if let Provider::Outlook(client) = &self.provider {
-            let _ = save_outlook_tokens(self.store, self.address, client.tokens());
+            let _ = save_outlook_tokens(self.store, self.account.address(), client.tokens());
         }
     }
 }
@@ -433,7 +475,7 @@ impl SyncConnection<'_> {
                 }
                 let ids = client.search(query, crate::SERVER_SEARCH_LIMIT)?;
                 let mut store = mail_store::Store::open(dir)?;
-                store.bind_account("outlook", self.address)?;
+                store.bind_account("outlook", self.account.address())?;
                 let update = store.begin_folder()?;
                 let mut result = crate::ServerSearch {
                     found: ids.len(),
@@ -461,7 +503,7 @@ impl SyncConnection<'_> {
             Provider::Gmail(_) => "gmail",
             Provider::Outlook(_) => "outlook",
         };
-        store.bind_account(provider, self.address)?;
+        store.bind_account(provider, self.account.address())?;
         let mut update = store.begin_folder()?;
         let key = format!("{id}.eml");
         let Some(unread) = &mut update.state.inbox_unread else {
@@ -511,7 +553,8 @@ impl SyncConnection<'_> {
                         _ => Err(mismatch()),
                     })
                     .transpose()?;
-                client.write_new_draft(target, forward.map(|f| f.id), subject, draft)
+                let draft = draft.map(|d| self.account.resolved_draft(d)).transpose()?;
+                client.write_new_draft(target, forward.map(|f| f.id), subject, draft.as_ref())
             }
             Provider::Gmail(config) => {
                 let target = existing
@@ -527,7 +570,11 @@ impl SyncConnection<'_> {
                         _ => Err(mismatch()),
                     })
                     .transpose()?;
-                let from = Mailbox::new(None, self.address);
+                let from = Mailbox::new(
+                    None,
+                    self.account
+                        .sender(draft.and_then(|d| d.sender.as_deref()))?,
+                );
                 let built = draft
                     .map(|d| match forward {
                         Some(f) => crate::compose::build_forward(
@@ -567,7 +614,8 @@ impl SyncConnection<'_> {
                         _ => Err(mismatch()),
                     })
                     .transpose()?;
-                client.write_reply_draft(original_id, target, draft)
+                let draft = draft.map(|d| self.account.resolved_draft(d)).transpose()?;
+                client.write_reply_draft(original_id, target, draft.as_ref())
             }
             Provider::Gmail(config) => {
                 let parent = original.message_id.as_deref().ok_or_else(mismatch)?;
@@ -581,7 +629,11 @@ impl SyncConnection<'_> {
                         _ => Err(mismatch()),
                     })
                     .transpose()?;
-                let from = Mailbox::new(None, self.address);
+                let from = Mailbox::new(
+                    None,
+                    self.account
+                        .sender(draft.and_then(|d| d.sender.as_deref()))?,
+                );
                 let built = draft
                     .map(|d| crate::compose::build_reply(original, &from, d))
                     .transpose()?;
@@ -622,6 +674,7 @@ mod tests {
         let mailbox = Mailbox::new(address, "Desktop");
         let server = imap::start(mailbox, "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            aliases: Vec::new(),
             address: address.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
             days: Some(0),
@@ -650,6 +703,7 @@ mod tests {
         );
         let server = imap::start(account_mail.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            aliases: Vec::new(),
             address: "lin@example.com".into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
             days: Some(0),
@@ -683,6 +737,7 @@ mod tests {
     #[test]
     fn unattended_outlook_without_a_login_returns_to_the_desktop() {
         let account = AccountConfig::Outlook {
+            aliases: Vec::new(),
             address: "user@example.com".into(),
             client_id: "id".into(),
             base: None,
