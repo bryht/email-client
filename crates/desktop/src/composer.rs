@@ -50,10 +50,14 @@ pub async fn read_editor_html() -> Option<String> {
 
 /// 用（已清洗的）HTML 替换编辑区内容，并把光标放到末尾。
 fn write_js(html: &str) -> String {
+    // 浏览时也会显示默认落款。此时抢焦点会让后台同步误以为用户正在输入。
+    let (body, footer) = crate::html::split_signature(html);
+    let only_signature = !footer.is_empty() && html_to_text(body).trim().is_empty();
     format!(
         "const el = document.getElementById({id});
          if (!el) {{ return null; }}
          el.innerHTML = {html};
+         if ({only_signature} && document.activeElement !== el) return el.innerHTML;
          el.focus();
          const r = document.createRange();
          const sig = el.querySelector(':scope > p.letterdesk-signature');
