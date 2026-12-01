@@ -184,16 +184,26 @@ impl AccountConfig {
         dir: &Path,
         password: &str,
     ) -> Result<(), SyncError> {
+        self.connect_with_progress(store, dir, password, &mut |_| {})
+    }
+
+    pub fn connect_with_progress(
+        &self,
+        store: &dyn SecretStore,
+        dir: &Path,
+        password: &str,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<(), SyncError> {
         match self {
             Self::Gmail { .. } => {
                 let config = self.gmail_with_password(password)?;
-                sync_gmail_to_dir(&config, dir)?;
+                crate::gmail::sync_gmail_with_progress(&config, dir, progress)?;
                 save_gmail_password(store, self.address(), password)
             }
             Self::Outlook { .. } => {
                 let mut client =
                     self.login_outlook(self.outlook_config().expect("outlook account"))?;
-                sync_outlook_to_dir(&mut client, dir)?;
+                crate::maildir::sync_outlook_with_progress(&mut client, dir, progress)?;
                 save_outlook_tokens(store, self.address(), client.tokens())
             }
         }

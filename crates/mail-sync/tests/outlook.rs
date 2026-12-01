@@ -47,8 +47,25 @@ fn outlook_login_and_incremental_sync() {
 
     // 首次同步：收件箱和已发送里的全部邮件。
     let dir = tempfile::tempdir().unwrap();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mail_sync::maildir::sync_outlook_with_progress(&mut client, dir.path(), &mut |count| {
+            if count == 4 {
+                panic!("模拟第二页下载中断");
+            }
+        })
+        .unwrap();
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!(read_messages(dir.path()).len(), 3);
+    let partial = Store::open(dir.path())
+        .unwrap()
+        .begin_folder()
+        .unwrap()
+        .state;
+    assert!(partial.graph_next_links.contains_key("inbox"));
+    assert!(!partial.delta_links.contains_key("inbox"));
     let stats = sync_outlook_to_dir(&mut client, dir.path()).unwrap();
-    assert_eq!(stats.downloaded, loaded);
+    assert_eq!(stats.downloaded, loaded - 3);
     assert_eq!(read_messages(dir.path()).len(), loaded);
     let state = Store::open(dir.path())
         .unwrap()

@@ -116,6 +116,7 @@ fn AccountForm(
             .unwrap_or_default()
     });
 
+    let mut downloaded = use_signal(|| None::<usize>);
     let mut password_version = use_signal(|| 0u64);
     let client_id = use_hook(|| match source.peek().as_ref().map(|p| &p.account) {
         Some(AccountConfig::Outlook { client_id, .. }) => client_id.clone(),
@@ -165,7 +166,15 @@ fn AccountForm(
                     mock.clone_from(old);
                     *days = *window;
                 }
-                (AccountConfig::Outlook { base, .. }, AccountConfig::Outlook { base: old, .. }) => {
+                (
+                    AccountConfig::Outlook { base, days, .. },
+                    AccountConfig::Outlook {
+                        base: old,
+                        days: window,
+                        ..
+                    },
+                ) => {
+                    *days = *window;
                     base.clone_from(old)
                 }
                 _ => (),
@@ -177,18 +186,31 @@ fn AccountForm(
             error.set(Some("请输入 Gmail 应用专用密码".into()));
             return;
         }
+        downloaded.set(None);
         busy.set(true);
         error.set(None);
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
+            let (counts, mut updates) = futures_channel::mpsc::unbounded();
             std::thread::spawn(move || {
                 let result = profile
                     .account
-                    .connect(&KeyringStore, &profile.dir, secret.trim())
+                    .connect_with_progress(
+                        &KeyringStore,
+                        &profile.dir,
+                        secret.trim(),
+                        &mut |count| {
+                            let _ = counts.unbounded_send(count);
+                        },
+                    )
                     .map_err(|e| e.to_string())
                     .and_then(|_| Accounts::register(&profile));
                 let _ = tx.send(result);
             });
+            use futures_util::StreamExt;
+            while let Some(count) = updates.next().await {
+                downloaded.set(Some(count));
+            }
             let result = rx.await;
             busy.set(false);
             match result {
@@ -229,7 +251,7 @@ fn AccountForm(
                         label { "本地邮箱目录（可选）"
                             input { name:"directory", initial_value:directory, placeholder:"默认使用此账号独立的数据目录" }
                         }
-                        button { r#type:"submit", class:"primary", if busy() {"正在连接并同步…"} else {"连接邮箱"} }
+                        button { r#type:"submit", class:"primary", if busy() { if let Some(count) = downloaded() {"本次已下载 {count} 封…"} else {"正在连接并同步…"} } else {"连接邮箱"} }
                     }
                     if let Some(message)=error() { p {class:"send-status error",role:"alert","{message}"} }
                 }

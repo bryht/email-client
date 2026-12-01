@@ -111,8 +111,16 @@ fn since_date(days: u32) -> String {
 
 /// 同步 Gmail 的收件箱、已发送和草稿到 `dir` 下的 SQLite 邮箱。
 pub fn sync_gmail_to_dir(config: &GmailConfig, dir: &Path) -> Result<SyncStats, SyncError> {
+    sync_gmail_with_progress(config, dir, &mut |_| {})
+}
+
+pub fn sync_gmail_with_progress(
+    config: &GmailConfig,
+    dir: &Path,
+    progress: &mut dyn FnMut(usize),
+) -> Result<SyncStats, SyncError> {
     std::fs::create_dir_all(dir)?;
-    runtime()?.block_on(sync_session(config, dir, false))
+    runtime()?.block_on(sync_session(config, dir, false, progress))
 }
 
 trait ImapIo: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send {}
@@ -185,6 +193,7 @@ async fn sync_session(
     config: &GmailConfig,
     dir: &Path,
     resume: bool,
+    progress: &mut dyn FnMut(usize),
 ) -> Result<SyncStats, SyncError> {
     let mut session = login(config).await?;
     let (inbox, sent, drafts) = folders(&mut session).await?;
@@ -204,6 +213,7 @@ async fn sync_session(
         None => "ALL".to_string(),
     };
 
+    progress(0);
     for folder in &folders {
         let mailbox = session.select(folder).await.map_err(imap_err)?;
         let validity = mailbox.uid_validity.unwrap_or(0);
@@ -240,7 +250,8 @@ async fn sync_session(
             .filter(|u| !current.contains(u))
             .collect();
 
-        for chunk in new.chunks(50) {
+        let mut chunks = new.chunks(50).peekable();
+        while let Some(chunk) = chunks.next() {
             let set = chunk
                 .iter()
                 .map(u32::to_string)
@@ -258,8 +269,48 @@ async fn sync_session(
                 let name = file_name(fetch.gmail_msg_id().copied(), folder, validity, uid);
                 if update.insert(&name, body)? {
                     stats.downloaded += 1;
+                    progress(stats.downloaded);
+                }
+                if folder.eq_ignore_ascii_case("INBOX") {
+                    let unread = update
+                        .state
+                        .inbox_unread
+                        .get_or_insert_with(Default::default);
+                    if fetch
+                        .flags()
+                        .any(|flag| flag == async_imap::types::Flag::Seen)
+                    {
+                        unread.remove(&name);
+                    } else {
+                        unread.insert(name.clone());
+                    }
+                }
+                if drafts.as_ref() == Some(folder) {
+                    update
+                        .state
+                        .draft_keys
+                        .get_or_insert_with(Default::default)
+                        .insert(
+                            name.clone(),
+                            mail_store::DraftLocation::Gmail {
+                                folder: folder.clone(),
+                                validity,
+                                uid,
+                            },
+                        );
                 }
                 fstate.files.insert(uid, name);
+            }
+            // 正在清理旧 UID 时保留原来的整文件夹事务。
+            if chunks.peek().is_some() && obsolete.is_empty() && gone.is_empty() {
+                update.state.imap.insert(folder.clone(), fstate.clone());
+                update.commit()?;
+                update = store.begin_folder()?;
+                if update.state.imap.remove(folder).as_ref() != Some(&fstate) {
+                    return Err(SyncError::Protocol(
+                        "邮箱同步进度已由另一窗口更新，请重试".into(),
+                    ));
+                }
             }
         }
         for uid in gone {
@@ -606,7 +657,7 @@ pub(crate) fn sync_for_draft_exchange(
     config: &GmailConfig,
     dir: &Path,
 ) -> Result<SyncStats, SyncError> {
-    runtime()?.block_on(sync_session(config, dir, true))
+    runtime()?.block_on(sync_session(config, dir, true, &mut |_| {}))
 }
 
 /// IMAP 草稿的正文不可原地修改。先追加新版本，再只清除已核对的旧 UID。

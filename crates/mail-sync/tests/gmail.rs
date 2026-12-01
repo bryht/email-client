@@ -145,3 +145,40 @@ fn wrong_app_password_is_an_auth_error() {
     .unwrap_err();
     assert!(matches!(err, SyncError::Auth(_)), "{err}");
 }
+
+#[test]
+fn gmail_resumes_after_the_first_uid_batch() {
+    let (mailbox, imap, smtp, loaded) = setup();
+    for i in 0..52 {
+        mailbox.deliver(format!("From: sender@example.com\r\nTo: lin@example.com\r\nSubject: Batch {i}\r\nMessage-ID: <{i}@batch.test>\r\n\r\nLine").into_bytes()).unwrap();
+    }
+    let config = GmailConfig::plain(
+        "127.0.0.1",
+        imap.port,
+        smtp.port,
+        "lin@example.com",
+        APP_PASSWORD,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mail_sync::gmail::sync_gmail_with_progress(&config, dir.path(), &mut |count| {
+            if count == 51 {
+                panic!("模拟第二批下载中断");
+            }
+        })
+        .unwrap();
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!(read_messages(dir.path()).len(), 50);
+    let partial = Store::open(dir.path())
+        .unwrap()
+        .begin_folder()
+        .unwrap()
+        .state;
+    assert_eq!(partial.imap["INBOX"].files.len(), 50);
+    assert_eq!(
+        sync_gmail_to_dir(&config, dir.path()).unwrap().downloaded,
+        loaded + 2
+    );
+    assert_eq!(read_messages(dir.path()).len(), loaded + 52);
+}

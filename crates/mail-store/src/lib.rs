@@ -53,6 +53,9 @@ pub struct SyncState {
     pub account: Option<String>,
     #[serde(default)]
     pub delta_links: BTreeMap<String, String>,
+    /// 首次 Outlook 同步中已提交页的后续地址；最后一页改存 delta_links。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graph_next_links: BTreeMap<String, String>,
     /// 迁移时可能被旧文件名改写的 Graph ID，需要按文件夹恢复。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub refresh_graph_ids: BTreeSet<String>,

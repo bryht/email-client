@@ -158,16 +158,30 @@ impl OutlookClient {
         folder: &str,
         delta_link: Option<&str>,
     ) -> Result<FolderChanges, SyncError> {
-        let url = match delta_link {
-            Some(link) => link.to_string(),
-            None => delta_start_url(
+        let url = self.folder_url(folder, delta_link);
+        self.follow_delta(url)
+    }
+
+    fn folder_url(&self, folder: &str, link: Option<&str>) -> String {
+        link.map(str::to_owned).unwrap_or_else(|| {
+            delta_start_url(
                 &self.config.graph,
                 folder,
                 self.config.since_days,
                 time::OffsetDateTime::now_utc(),
-            ),
-        };
-        self.follow_delta(url)
+            )
+        })
+    }
+
+    pub(crate) fn first_sync_page(
+        &mut self,
+        folder: &str,
+        link: Option<&str>,
+    ) -> Result<(FolderChanges, Option<String>), SyncError> {
+        let url = self.folder_url(folder, link);
+        let mut changes = FolderChanges::default();
+        let next = self.read_delta_page(&url, &mut changes)?;
+        Ok((changes, next))
     }
 
     /// 不限时间地列出文件夹里的全部邮件，用于恢复旧版本留下的文件名。
@@ -183,41 +197,50 @@ impl OutlookClient {
 
     fn follow_delta(&mut self, mut url: String) -> Result<FolderChanges, SyncError> {
         let mut changes = FolderChanges::default();
-        loop {
-            let page = self.get_json(&url)?;
-            for item in page["value"].as_array().into_iter().flatten() {
-                let Some(id) = item["id"].as_str() else {
-                    continue;
-                };
-                if item.get("@removed").is_some() {
-                    changes.removed.push(id.to_string());
-                } else {
-                    changes.upserted.push(MessageSummary {
-                        etag: item["@odata.etag"]
-                            .as_str()
-                            .map(String::from)
-                            .or_else(|| item["changeKey"].as_str().map(|s| format!("W/\"{s}\""))),
-                        id: id.to_string(),
-                        internet_message_id: item["internetMessageId"].as_str().map(String::from),
-                        subject: item["subject"].as_str().unwrap_or_default().to_string(),
-                        is_read: item["isRead"].as_bool(),
-                        received: item["receivedDateTime"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
-                    });
-                }
-            }
-            if let Some(next) = page["@odata.nextLink"].as_str() {
-                url = next.to_string();
-            } else if let Some(delta) = page["@odata.deltaLink"].as_str() {
-                changes.delta_link = delta.to_string();
-                return Ok(changes);
+        while let Some(next) = self.read_delta_page(&url, &mut changes)? {
+            url = next;
+        }
+        Ok(changes)
+    }
+
+    fn read_delta_page(
+        &mut self,
+        url: &str,
+        changes: &mut FolderChanges,
+    ) -> Result<Option<String>, SyncError> {
+        let page = self.get_json(url)?;
+        for item in page["value"].as_array().into_iter().flatten() {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            if item.get("@removed").is_some() {
+                changes.removed.push(id.to_string());
             } else {
-                return Err(SyncError::Protocol(
-                    "delta 响应既没有 nextLink 也没有 deltaLink".into(),
-                ));
+                changes.upserted.push(MessageSummary {
+                    etag: item["@odata.etag"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| item["changeKey"].as_str().map(|s| format!("W/\"{s}\""))),
+                    id: id.to_string(),
+                    internet_message_id: item["internetMessageId"].as_str().map(String::from),
+                    subject: item["subject"].as_str().unwrap_or_default().to_string(),
+                    is_read: item["isRead"].as_bool(),
+                    received: item["receivedDateTime"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                });
             }
+        }
+        if let Some(next) = page["@odata.nextLink"].as_str() {
+            Ok(Some(next.to_string()))
+        } else if let Some(delta) = page["@odata.deltaLink"].as_str() {
+            changes.delta_link = delta.to_string();
+            Ok(None)
+        } else {
+            Err(SyncError::Protocol(
+                "delta 响应既没有 nextLink 也没有 deltaLink".into(),
+            ))
         }
     }
 
@@ -239,9 +262,18 @@ impl OutlookClient {
 
     /// 下载一封邮件的 MIME 原文。
     pub fn download(&mut self, id: &str) -> Result<Vec<u8>, SyncError> {
+        self.download_if_present(id)?
+            .ok_or_else(|| SyncError::Protocol(format!("邮件 {id} 已删除")))
+    }
+
+    /// 分页列表和下载不是同一次请求，中途移走或删除的邮件可能已不存在。
+    pub(crate) fn download_if_present(&mut self, id: &str) -> Result<Option<Vec<u8>>, SyncError> {
         let id = message_path_id(id);
         let url = format!("{}/v1.0/me/messages/{id}/$value", self.config.graph);
         let mut res = self.get(&url)?;
+        if res.status().as_u16() == 404 {
+            return Ok(None);
+        }
         if res.status().as_u16() != 200 {
             return Err(SyncError::Protocol(format!(
                 "下载邮件 {id} 失败：{}",
@@ -250,6 +282,7 @@ impl OutlookClient {
         }
         res.body_mut()
             .read_to_vec()
+            .map(Some)
             .map_err(|e| SyncError::Network(e.to_string()))
     }
 
