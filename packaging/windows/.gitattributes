@@ -1,0 +1,2 @@
+# Inno Setup 需要带 BOM 的 UTF-8，且保持 CRLF。
+*.iss text eol=crlf

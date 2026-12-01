@@ -79,7 +79,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                     } else {
                         format!("Cc {}", cc.join("、"))
                     };
-                    let unread_count = c.messages.iter().filter(|&&i| props.unread[i]).count();
+                    let unread_count = c.messages.iter().filter(|&&i| props.unread.get(i).copied().unwrap_or(false)).count();
                     let on_select = props.on_select;
                     let class = if i == props.selected { "conv-row selected" } else { "conv-row" };
                     rsx! {
@@ -220,7 +220,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         "{date_of(e)}"
                                         button { class: "ghost small msg-forward", disabled: props.disabled,
                                             aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i), "转发" }
-                                        if props.unread[i] {
+                                        if props.unread.get(i).copied().unwrap_or(false) {
                                             div { class:"unread-count", "未读" }
                                             if props.can_mark_read {
                                                 button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }

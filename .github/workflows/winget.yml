@@ -1,0 +1,63 @@
+name: winget
+
+# GitHub Release 发布（不是草稿）后，向 microsoft/winget-pkgs 提交清单。
+# 需要仓库机密 WINGET_TOKEN（可以 fork winget-pkgs 并开 PR 的 GitHub 令牌）。
+# 只提交正式版本，且安装包须有有效的代码签名（PLAN：正式发布须签名）；不满足时只记录原因并跳过。
+# 也可手动运行，指定已发布的版本号重新提交。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 已发布的版本号（不带 v）
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: windows-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download installer
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.tag_name }}'.TrimStart('v') } else { '${{ inputs.version }}' }
+          $prerelease = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.prerelease }}' } else { 'false' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          gh release download "v$version" --pattern 'Letterdesk-*-x64-setup.exe' --dir dist
+          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $signature = (Get-AuthenticodeSignature $setup.FullName).Status
+          $skip = @()
+          if ($prerelease -eq 'true') { $skip += '预发布版本' }
+          if ($signature -ne 'Valid') { $skip += "安装包签名状态为 $signature" }
+          if (-not $env:WINGET_TOKEN) { $skip += '没有配置 WINGET_TOKEN' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "installer=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "url=https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)" >> $env:GITHUB_OUTPUT
+          "skip=$($skip -join '；')" >> $env:GITHUB_OUTPUT
+          if ($skip) { Write-Output "::notice::跳过 winget 提交：$($skip -join '；')" }
+
+      - name: Submit manifests
+        if: steps.release.outputs.skip == ''
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 '${{ steps.release.outputs.installer }}').Hash
+          $manifests = & packaging\winget\render.ps1 -Version '${{ steps.release.outputs.version }}' `
+            -InstallerUrl '${{ steps.release.outputs.url }}' -InstallerSha256 $hash -OutDir target\winget
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest $manifests
+            if ($LASTEXITCODE -ne 0) { throw "清单校验失败" }
+          }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --token $env:WINGET_TOKEN $manifests
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate 提交失败：$LASTEXITCODE" }

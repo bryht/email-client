@@ -18,6 +18,8 @@ mod collection;
 mod composer;
 mod folders;
 mod html;
+mod icon;
+mod identity;
 mod inbox;
 mod instance;
 mod mailbox;
@@ -28,6 +30,7 @@ mod search;
 mod selftest;
 mod settings;
 mod tray;
+mod uninstall;
 
 use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai::cli::{CliKind, Login};
@@ -239,6 +242,21 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() {
+    // 卸载程序调用：清理后立即退出，不打开窗口。
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some(uninstall::FLAG) {
+        let remove_data = raw.iter().any(|a| a == uninstall::REMOVE_DATA);
+        match uninstall::run(remove_data) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("卸载清理未完成：{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if identity::installed() {
+        identity::declare();
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -267,7 +285,10 @@ fn main() {
         .with_title("Letterdesk")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         // 开机自启时只在托盘中运行，点托盘图标再显示窗口。
-        .with_visible(!(hidden && tray::SUPPORTED));
+        .with_visible(!(hidden && tray::SUPPORTED))
+        .with_window_icon(
+            dioxus::desktop::tao::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok(),
+        );
     let mut config = Config::new()
         .with_window(window)
         .with_menu(None)
@@ -398,17 +419,17 @@ fn MailboxSession(
         }
         initial
     });
-    let mail = use_memo(move || Messages::collect(&batches.read()));
+    // 邮件和按人归组在同一个 memo 中计算：分成两个 memo 时，同步删掉邮件后其他 memo 可能读到
+    // 新邮件列表配旧的归组，序号越界。
+    let mail = use_memo(move || Messages::grouped(&batches.read(), &collection.read().me));
     let filed_items = use_memo(move || folders::collect(&filed.read()));
-    // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
+    // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
     // 上一次移回收件箱的结果，只在它所指的邮件（成功后为空）仍在阅读区时显示。
     let mut folder_status = use_signal(|| None::<(Option<MessageKey>, String)>);
-    let conversations =
-        use_memo(move || conversation::group(&mail.read().emails, &collection.read().me));
     let mut pinned = use_signal(|| None::<MessageKey>);
     let mut selected = use_signal(|| 0usize);
     // 搜索词、结果和从结果打开的原信放在这一层，切换原信重建界面时保留。
@@ -772,7 +793,7 @@ fn MailboxSession(
             if *dialog.peek() || *syncing.peek() {
                 continue;
             }
-            if conversations.peek().is_empty() {
+            if mail.peek().conversations.is_empty() {
                 sync.call((LoginMode::SavedOnly, None));
             } else {
                 tick += 1;
@@ -787,7 +808,7 @@ fn MailboxSession(
             return;
         }
         last_request.set(sync_request);
-        if conversations.peek().is_empty() {
+        if mail.peek().conversations.is_empty() {
             sync.call((LoginMode::SavedOnly, None));
         } else {
             tick += 1;
@@ -807,7 +828,10 @@ fn MailboxSession(
         });
         let Some(source) = source else { return };
         let key = MessageKey { source, id };
-        if let Some(i) = mail.peek().conversation_for(&key, &conversations.peek()) {
+        if let Some(i) = mail
+            .peek()
+            .conversation_for(&key, &mail.peek().conversations)
+        {
             calendar_open.set(false);
             folder_view.set(None);
             folder_pick.set(None);
@@ -843,21 +867,36 @@ fn MailboxSession(
     });
 
     // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
-    let open_reply = use_memo(move || {
-        let _ = revision();
-        let data = collection.read();
-        let convs = conversations.read();
+    let locate = move |snapshot: &Messages| {
+        let data = collection.peek();
+        let convs = &snapshot.conversations;
         if convs.is_empty() {
             return (0, None, None);
         }
-        mail.read().open_reply(
-            &convs[selected().min(convs.len() - 1)],
+        snapshot.open_reply(
+            &convs[selected.peek().min(convs.len() - 1)],
             &data.me,
             &data.sources,
-            pinned.read().as_ref(),
+            pinned.peek().as_ref(),
         )
+    };
+    let open_reply = use_memo(move || {
+        let _ = (revision(), selected(), pinned(), collection.read());
+        let snapshot = mail.read();
+        let found = locate(&snapshot);
+        let key = snapshot.keys.get(found.0).cloned();
+        (found, key)
     });
-    let (active, saved, load_error) = open_reply();
+    // 备忘的结果可能还对应同步前的邮件列表；不一致时按当前列表重新定位，避免序号错位。
+    let (active, saved, load_error) = {
+        let snapshot = mail.read();
+        let ((active, saved, load_error), key) = open_reply();
+        if snapshot.keys.get(active) == key.as_ref() {
+            (active, saved, load_error)
+        } else {
+            locate(&snapshot)
+        }
+    };
     let mut initial = use_signal(|| if !managed { args.draft.clone() } else { None });
     let source_labels = if profiles.len() > 1 {
         labels.peek().clone()
@@ -876,7 +915,7 @@ fn MailboxSession(
         let source = &collection.peek().sources[i.key.source];
         source.account.is_some() && source.directory.is_some()
     });
-    if conversations.read().is_empty() {
+    if mail.read().conversations.is_empty() {
         // 按人列表为空时（例如全部邮件都已归档）仍可打开文件夹区。
         return rsx! {
             style { {STYLE} }
@@ -929,12 +968,12 @@ fn MailboxSession(
             unread:flags, read_error, on_read:move |index|mark_read.call(index),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
-            conversations: conversations(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
+            conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
             selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
-                if let Some(i) = mail.peek().conversation_for(&key, &conversations.peek()) {
+                if let Some(i) = mail.peek().conversation_for(&key, &mail.peek().conversations) {
                     initial.set(None);
                     pinned.set(None);
                     folder_pick.set(None);

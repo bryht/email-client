@@ -110,9 +110,6 @@ mod platform {
     use std::collections::VecDeque;
     use tauri_winrt_notification::{Duration, Toast};
 
-    // 安装包（M5）注册 Letterdesk 自己的 AppUserModelID 之前，借用 PowerShell 的标识显示通知。
-    const APP_ID: &str = Toast::POWERSHELL_APP_ID;
-
     thread_local! {
         // 通知对象释放后点击回调可能不再触发，保留最近几条。
         static SHOWN: RefCell<VecDeque<Toast>> = const { RefCell::new(VecDeque::new()) };
@@ -120,7 +117,13 @@ mod platform {
 
     pub fn show(title: &str, text: &str, target: Activation) {
         let sender = super::channel().0.clone();
-        let toast = Toast::new(APP_ID)
+        // 安装版使用开始菜单快捷方式登记的 Letterdesk 身份；直接运行的开发版没有登记，借用 PowerShell 的身份。
+        let app_id = if crate::identity::installed() {
+            crate::identity::APP_ID
+        } else {
+            Toast::POWERSHELL_APP_ID
+        };
+        let toast = Toast::new(app_id)
             .title(title)
             .text1(text)
             .text2("Letterdesk")

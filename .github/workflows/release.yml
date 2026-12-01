@@ -1,0 +1,167 @@
+name: Release
+
+# 推送 v* 标签时构建 Windows 安装包并创建 GitHub Release 草稿；也可手动运行，只构建并上传构件，用来检查安装包。
+#
+# 代码签名（SignPath Foundation）获批前，安装包未签名，发布说明中会注明。配置下列内容后自动签名：
+#   仓库机密 SIGNPATH_API_TOKEN；
+#   仓库变量 SIGNPATH_ORGANIZATION_ID、SIGNPATH_PROJECT_SLUG、SIGNPATH_SIGNING_POLICY_SLUG。
+# SignPath 项目中需要两个构件配置：exe（签名 letterdesk-desktop.exe 和 letterdesk.exe）与 installer（签名安装包）。
+# Release 草稿经人工确认后发布；发布后由 winget.yml 向 winget 提交清单。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object name -eq 'letterdesk-desktop').version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "标签 $env:GITHUB_REF_NAME 与 Cargo 版本 $version 不一致"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "numeric=$(($version -split '[-+]')[0])" >> $env:GITHUB_OUTPUT
+          "prerelease=$($version.Contains('-'))".ToLower() >> $env:GITHUB_OUTPUT
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
+
+      - name: Upload binaries for signing
+        if: env.SIGNPATH_API_TOKEN != ''
+        id: unsigned-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: |
+            target/release/letterdesk-desktop.exe
+            target/release/letterdesk.exe
+      - name: Sign binaries
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/release
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path $iscc)) { throw "找不到 ISCC.exe" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & $env:ISCC /Qp "/DAppVersion=${{ steps.version.outputs.version }}" "/DFileVersion=${{ steps.version.outputs.numeric }}" `
+            "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\dist" packaging\windows\letterdesk.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 失败：$LASTEXITCODE" }
+
+      - name: Upload installer for signing
+        if: env.SIGNPATH_API_TOKEN != ''
+        id: unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: dist/*.exe
+      - name: Sign installer
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+
+      # 静默安装到临时目录，检查文件、快捷方式和清理命令，再静默卸载。
+      - name: Smoke test install and uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk'
+          $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', "/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
+          foreach ($f in 'letterdesk-desktop.exe', 'letterdesk.exe', 'LICENSE.txt', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "缺少 $f" }
+          }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Letterdesk.lnk'
+          if (-not (Test-Path $lnk)) { throw "缺少开始菜单快捷方式" }
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk
+          if ($run -ne "`"$dir\letterdesk-desktop.exe`" --hidden") { throw "开机启动项不正确：$run" }
+          & "$dir\letterdesk.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "命令行无法运行" }
+          $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path "$dir\letterdesk-desktop.exe") { throw "卸载后仍有程序文件" }
+          if (Test-Path $lnk) { throw "卸载后仍有快捷方式" }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "卸载后仍有开机启动项" }
+
+      - name: Checksums and winget manifests
+        id: package
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash
+          "$($hash.ToLower())  $($setup.Name)" | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
+          $manifests = & packaging\winget\render.ps1 -Version $version -InstallerUrl $url -InstallerSha256 $hash -OutDir target\winget
+          Compress-Archive -Path "$manifests\*" -DestinationPath "dist\Letterdesk.Letterdesk-$version-winget.zip"
+          $signature = (Get-AuthenticodeSignature $setup.FullName).Status
+          "signed=$($signature -eq 'Valid')".ToLower() >> $env:GITHUB_OUTPUT
+          "installer=$($setup.Name)" >> $env:GITHUB_OUTPUT
+          Write-Output "签名状态：$signature"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: letterdesk-${{ steps.version.outputs.version }}-windows
+          path: dist/*
+
+      - name: Create draft release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @()
+          if ('${{ steps.package.outputs.signed }}' -ne 'true') {
+            $notes += '> **注意**：此版本的安装包未经代码签名，Windows SmartScreen 会提示“未知发布者”。代码签名获批后的版本才会提交到 winget。'
+            $notes += ''
+          }
+          $notes += '安装：下载 `${{ steps.package.outputs.installer }}` 并运行，按当前用户安装，不需要管理员权限。可用 `SHA256SUMS.txt` 核对文件。'
+          $notes | Out-File -Encoding utf8 notes.md
+          $ghArgs = @('release', 'create', $env:GITHUB_REF_NAME, '--draft', '--title', "Letterdesk ${{ steps.version.outputs.version }}", '--notes-file', 'notes.md', '--generate-notes')
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
+          $ghArgs += (Get-ChildItem dist\* | ForEach-Object FullName)
+          gh @ghArgs

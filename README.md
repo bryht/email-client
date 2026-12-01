@@ -14,6 +14,19 @@ Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人�
 cargo build --release
 ```
 
+Windows 构建时把图标和版本信息嵌入 `letterdesk-desktop.exe`，需要 Windows SDK 的 `rc.exe`（随 Visual Studio 的 C++ 工具安装）。
+
+### Windows 安装包
+
+需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`winget install JRSoftware.InnoSetup`）。在仓库根目录：
+
+```powershell
+cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 packaging\windows\letterdesk.iss
+```
+
+安装包输出到 `target\installer\Letterdesk-<版本>-x64-setup.exe`。安装包按当前用户安装，不需要管理员权限。正式版本由 GitHub Actions 构建，见下文“发布”。
+
 ### AI 后端
 
 AI 功能调用本机已登录的官方命令行工具，至少需要安装一个：
@@ -157,9 +170,23 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 | M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 基本完成：模拟服务全部通过，含“归档”“垃圾邮件”“已删除”文件夹区；个人 Outlook.com 真实登录与首次同步已通过；Gmail、Microsoft 365 真实账号待验收 |
 | M3 | 发信与草稿同步 | 进行中：回信、新邮件、转发、`mailto:`、草稿双向同步和发件别名已通过模拟服务；真实账号发信与草稿验收待做 |
 | M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 基本完成：多账号、统一视图、按账号签名、后台定时同步、Outlook 日历、新邮件通知、托盘与开机自启已实现；真实 Outlook 日历授权、托盘菜单和开机自启待实机验收，通知点击打开邮件要等安装包注册应用身份 |
-| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 未开始 |
+| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，发布工作流尚未在 GitHub 上运行，WebView2 补装和 Windows 10 待验证 |
 
-### 最近进展（2026-12-01）：Outlook 日历、新邮件通知、托盘与开机自启
+### 最近进展（2026-12-01）：Windows 安装包与发布流程（M5）
+
+**安装包**（`packaging/windows/letterdesk.iss`，Inno Setup 6）。按当前用户安装到 `%LOCALAPPDATA%\Programs\Letterdesk`，不需要管理员权限，要求 Windows 10 22H2 及以上的 x64。内容为桌面程序、命令行 `letterdesk.exe` 和 LICENSE。开始菜单快捷方式登记 AppUserModelID `Letterdesk.Letterdesk`；可选桌面快捷方式和“登录 Windows 时在托盘中启动”，后者与托盘菜单写入的启动项相同。没有 WebView2 运行时（Windows 10）时，在安装过程中（静默安装也会）下载微软的引导程序并静默安装。同一 AppId 覆盖安装即升级，保留之前选择的任务。Letterdesk 运行时持有命名互斥量 `Letterdesk.Running`，安装、升级和卸载前会提示先从托盘退出。卸载时总是取消开机启动；交互卸载时以中英文询问是否同时删除本地数据（默认“否”）。选“是”则删除各账号在 Windows 凭据管理器中的凭据、`%LOCALAPPDATA%\Letterdesk` 和配置目录；用户自己指定的缓存目录保留。静默卸载保留数据。
+
+**程序。** 图标为深绿圆角方块上的白色信封，由 `crates/desktop/src/icon.rs` 绘制（4×4 超采样抗锯齿），托盘、窗口和 `assets/letterdesk.ico` 共用同一个图形；测试会核对 ico 文件与图形一致。`build.rs` 用 winresource 把图标和版本信息嵌入 exe。从安装目录运行时（目录中有 `unins000.exe`），程序声明 AppUserModelID 并创建上述互斥量，新邮件通知显示为“Letterdesk”而不是借用的“Windows PowerShell”。卸载程序调用 `letterdesk-desktop --uninstall-cleanup [--remove-data]` 做清理。
+
+**发布**（`.github/workflows/release.yml`）。推送 `v*` 标签时：核对标签与 Cargo 版本一致，构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项、静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建 GitHub Release **草稿**，由维护者确认后发布。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。Release 发布后由 `.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
+
+**修复：同步删掉邮件后程序崩溃。** 用安装版测试时发现：服务器上删除邮件后，下一次同步使邮件变少，按人归组（单独的 memo）仍是旧的，回信定位按旧序号读取邮件而越界崩溃。现在邮件和归组在同一个 memo 中计算；回信定位还记下所选邮件的标识，与当前列表不一致时立即重新定位；未读标记按序号读取时不再越界。已在调试版和安装版上重现并确认修复。
+
+**在 Windows 11 上实测**：静默安装、文件、快捷方式的 AppUserModelID、开机启动项、卸载注册信息；覆盖安装升级；安装版的通知显示为 Letterdesk（带图标），任务栏显示 Letterdesk 图标；交互卸载的确认和“是否删除本地数据”提问（选“否”，本机已有的账号数据保留），卸载后程序、快捷方式、启动项和注册信息均已清除。
+
+**尚未验证或已知限制**：发布和 winget 工作流还没在 GitHub 上运行过；SignPath 签名步骤要等审批后才能实际验证；Windows 10 上补装 WebView2；交互安装向导的界面。安装程序界面目前只有英文（Inno Setup 不自带简体中文），只有卸载时的提问为中英文。从通知中心点通知仍不会打开对应邮件：这需要注册 COM 激活器，现在点击只会关闭通知。命令行 `letterdesk.exe` 没有加入 PATH。
+
+### Outlook 日历、新邮件通知、托盘与开机自启（2026-12-01）
 
 **Outlook 日历（只读）。** 点左侧的 Calendar 按周（周一开始）查看日程，可切换上一周、本周、下一周并手动刷新。时间换算为本地时区；全天事件按日期显示，可跨多天；已取消的事件划掉，暂定、外出、空闲、在别处办公带标记。多个邮箱时注明来源，Gmail 账号注明日历暂不显示。显示日历时邮件各栏隐藏，编辑器和草稿保留。
 
@@ -214,11 +241,14 @@ Gmail 和 Outlook 模拟测试覆盖了两台设备恢复草稿、用别名回�
 
 ### 下一步
 
-1. 继续真实 Outlook.com 验收：重启后复用登录、后台续期、回信与新邮件发送、草稿跨设备同步、服务器搜索；重新连接后授权并读取日历。
-2. 用真实 Gmail 和 Microsoft 365 账号验收首次授权、续期、草稿（含 Gmail 网页版是否保留 `X-Letterdesk-Draft` 信头）和回信。
-3. 用真实邮箱的已授权别名各发一封测试邮件，在收件端核对 From，并检查网页草稿箱。
-4. 实机检查托盘右键菜单（立即同步、通知开关、开机时启动、退出）和重启后的开机自启。
-5. 在真实 Gmail 和 Outlook 上验收文件夹区：网页版归档、标为垃圾邮件、删除后同步，再从 Letterdesk 移回收件箱；确认 Gmail 的 `X-GM-RAW` 归档查询与网页版一致。
+1. 申请 SignPath Foundation 的开源项目代码签名；获批后在仓库配置机密和变量，签名正式版本。
+2. 手动运行一次 Release 工作流，检查在 GitHub Windows 运行器上构建安装包和安装、卸载冒烟测试；再用预发布标签（如 `v0.1.0-rc.1`）走一遍 Release 草稿。
+3. 在 Windows 10 22H2 上验证全新安装（含补装 WebView2）、升级和卸载；在 winget 上验证安装与升级（需要签名版本和 `WINGET_TOKEN`）。
+4. 继续真实 Outlook.com 验收：重启后复用登录、后台续期、回信与新邮件发送、草稿跨设备同步、服务器搜索；重新连接后授权并读取日历。
+5. 用真实 Gmail 和 Microsoft 365 账号验收首次授权、续期、草稿（含 Gmail 网页版是否保留 `X-Letterdesk-Draft` 信头）和回信。
+6. 用真实邮箱的已授权别名各发一封测试邮件，在收件端核对 From，并检查网页草稿箱。
+7. 实机检查托盘右键菜单（立即同步、通知开关、开机时启动、退出）和重启后的开机自启。
+8. 在真实 Gmail 和 Outlook 上验收文件夹区：网页版归档、标为垃圾邮件、删除后同步，再从 Letterdesk 移回收件箱；确认 Gmail 的 `X-GM-RAW` 归档查询与网页版一致。
 
 M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可在具备条件的环境中随时补做。
 
@@ -241,8 +271,13 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 3. 密送、自己添加附件；邮箱为空（首次连接的空邮箱）时界面不显示“写信”。
 
 **M4**：
-1. 通知点击回到对应邮件：安装包（M5）注册 AppUserModelID 和通知激活方式后，改用 Letterdesk 自己的身份。
+1. 通知点击回到对应邮件：安装版已使用 Letterdesk 自己的身份显示通知；从通知中心点击仍需注册 COM 激活器（快捷方式的 ToastActivatorCLSID）。
 2. 为文件夹区和日历补 Linux 桌面验收脚本（参照 `scripts/desktop-search-test.py`，用 `/mock/file` 和模拟日历事件），加入 CI。
+
+**M5**：
+1. 安装程序的简体中文界面（Inno Setup 的简体中文语言文件为社区维护，需审阅后加入）。
+2. 客户端检查 GitHub Releases 的新版本并提示用户，不静默下载（PLAN“更新”）。
+3. 可选把命令行 `letterdesk.exe` 加入当前用户的 PATH。
 
 **其他**：
 - HTTPS 目前使用 ureq 内置的 Mozilla 根证书，计划改为系统证书库（企业网络常有自定义根证书）。
@@ -314,6 +349,13 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 - **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 jiff 按系统时区（含夏令时）划分周和天，全天事件按日期判断。chrono 已被标为停止维护，cargo-deny 不允许直接依赖它。
 - **通知**（`desktop/src/notify.rs`）：`fresh_mail` 比较同步前后的邮件和收件箱未读标记，选出要通知的邮件；Windows 用 `tauri-winrt-notification` 显示 Toast。
 - **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。
+
+### 发布
+
+- **版本**：工作区 `Cargo.toml` 的 `version`；标签写作 `v<版本>`，带 `-` 的版本（如 `0.1.0-rc.1`）作为预发布。安装包文件版本使用 `-` 之前的数字部分。
+- **流程**：推送标签 → `release.yml` 构建、签名（已配置时）、冒烟测试并创建 Release 草稿 → 维护者检查后发布 → `winget.yml` 向 winget 提交清单（正式版本且签名有效）。
+- **winget 清单**：模板在 `packaging/winget/`，包标识 `Letterdesk.Letterdesk`，类型 `inno`、按用户安装，依赖 `Microsoft.EdgeWebView2Runtime`；`render.ps1` 填入版本、安装包地址和 SHA256。
+- **安装包 AppId**：`{6279795B-95D0-421E-A8DF-DBCD5819449A}`，升级和 winget 的 ProductCode 依赖它，不能修改。
 
 ## 许可证
 

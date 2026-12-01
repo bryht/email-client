@@ -25,6 +25,8 @@ pub struct MessageKey {
 pub struct Messages {
     pub emails: Vec<Email>,
     pub keys: Vec<MessageKey>,
+    /// 按人归组的结果，序号指向 `emails`。与邮件在同一次计算中得出，二者不会错位。
+    pub conversations: Vec<Conversation>,
 }
 
 pub type Batch = Vec<(Email, String)>;
@@ -43,6 +45,13 @@ impl Messages {
                 });
             }
         }
+        result
+    }
+
+    /// 合并各邮箱的邮件并按人归组。
+    pub fn grouped(batches: &[Batch], me: &[String]) -> Self {
+        let mut result = Self::collect(batches);
+        result.conversations = conversation::group(&result.emails, me);
         result
     }
 
