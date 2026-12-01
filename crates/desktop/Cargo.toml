@@ -31,7 +31,7 @@ serde.workspace = true
 conversation.workspace = true
 uuid.workspace = true
 mail-sync = { path = "../mail-sync" }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = "0.2"
 
 [dev-dependencies]
 mock-servers = { path = "../mock-servers" }

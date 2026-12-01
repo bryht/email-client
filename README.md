@@ -311,7 +311,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 ### 文件夹区、日历、通知与托盘
 
 - **文件夹区**（`desktop/src/folders.rs`）：检查点 `filed` 记录归档、垃圾邮件、已删除中的邮件键；桌面按 `mail_store::visit_placed` 的位置把这些邮件从按人列表中分出。“移回收件箱”经 `SyncConnection::restore_to_inbox` 完成后同步该邮箱。
-- **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 chrono 按本地时区划分周和天，全天事件按日期判断。
+- **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 jiff 按系统时区（含夏令时）划分周和天，全天事件按日期判断。chrono 已被标为停止维护，cargo-deny 不允许直接依赖它。
 - **通知**（`desktop/src/notify.rs`）：`fresh_mail` 比较同步前后的邮件和收件箱未读标记，选出要通知的邮件；Windows 用 `tauri-winrt-notification` 显示 Toast。
 - **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。
 

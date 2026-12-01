@@ -1,43 +1,46 @@
 //! Calendar 入口（PLAN 第 3 节）：按周显示 Outlook 账号的日历事件，只读。
 //! 同步时刷新的缓存覆盖今天前 7 天到后 60 天；翻到范围以外的周时直接向 Graph 读取。
 use crate::collection::Source;
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use dioxus::prelude::*;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan, Zoned};
 use mail_sync::account::{AccountConfig, LoginMode};
 use mail_sync::calendar::{CalendarCache, CalendarEvent, load_cache};
 use std::collections::BTreeMap;
 
-/// 本地某天 0 点对应的 UTC 秒（夏令时跳过 0 点时取当天最早的时刻）。
-fn midnight<Tz: TimeZone>(tz: &Tz, date: NaiveDate) -> i64 {
-    let naive = date.and_hms_opt(0, 0, 0).expect("midnight");
-    tz.from_local_datetime(&naive)
-        .earliest()
-        .map_or_else(|| naive.and_utc().timestamp(), |t| t.timestamp())
+/// 本地某天开始时刻的 UTC 秒（夏令时跳过 0 点时取当天最早的时刻）。
+fn midnight(tz: &TimeZone, date: Date) -> i64 {
+    date.to_zoned(tz.clone())
+        .and_then(|z| z.start_of_day())
+        .map_or_else(|_| utc_day(date), |z| z.timestamp().as_second())
+}
+
+/// 全天事件以日期 00:00 UTC 表示。
+fn utc_day(date: Date) -> i64 {
+    date.to_zoned(TimeZone::UTC)
+        .map_or(0, |z| z.timestamp().as_second())
 }
 
 /// 一周（周一开始）的日期和对应的 UTC 秒范围 `[from, to)`。
-pub fn week<Tz: TimeZone>(tz: &Tz, today: NaiveDate, offset: i64) -> (NaiveDate, i64, i64) {
-    let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()))
-        + Duration::weeks(offset);
+pub fn week(tz: &TimeZone, today: Date, offset: i64) -> (Date, i64, i64) {
+    let back = i64::from(today.weekday().to_monday_zero_offset());
+    let monday = today - back.days() + (offset * 7).days();
     (
         monday,
         midnight(tz, monday),
-        midnight(tz, monday + Duration::days(7)),
+        midnight(tz, monday + 7.days()),
     )
 }
 
 /// 全天事件按日期判断；定时事件按本地时区的当天范围判断。
-pub fn on_day<'a, Tz: TimeZone>(
-    tz: &Tz,
-    date: NaiveDate,
+pub fn on_day<'a>(
+    tz: &TimeZone,
+    date: Date,
     events: &'a [(usize, CalendarEvent)],
 ) -> Vec<&'a (usize, CalendarEvent)> {
-    let (from, to) = (midnight(tz, date), midnight(tz, date + Duration::days(1)));
-    let day = date
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight")
-        .and_utc()
-        .timestamp();
+    let (from, to) = (midnight(tz, date), midnight(tz, date + 1.day()));
+    let day = utc_day(date);
     let mut found: Vec<_> = events
         .iter()
         .filter(|(_, e)| {
@@ -52,27 +55,25 @@ pub fn on_day<'a, Tz: TimeZone>(
     found
 }
 
-fn local(ts: i64) -> DateTime<Local> {
-    Utc.timestamp_opt(ts, 0)
-        .single()
-        .unwrap_or_default()
-        .with_timezone(&Local)
+fn local(ts: i64) -> Zoned {
+    Timestamp::from_second(ts)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned(TimeZone::system())
 }
 
 /// 定时事件的时间段；跨天时写明日期。
-fn span(event: &CalendarEvent, date: NaiveDate) -> String {
+fn span(event: &CalendarEvent, date: Date) -> String {
     if event.all_day {
         return "全天".into();
     }
-    let (start, end) = (local(event.start), local(event.end));
-    let part = |t: DateTime<Local>| {
-        if t.date_naive() == date {
-            t.format("%H:%M").to_string()
+    let part = |t: Zoned| {
+        if t.date() == date {
+            t.strftime("%H:%M").to_string()
         } else {
-            t.format("%-m月%-d日 %H:%M").to_string()
+            t.strftime("%-m月%-d日 %H:%M").to_string()
         }
     };
-    format!("{}–{}", part(start), part(end))
+    format!("{}–{}", part(local(event.start)), part(local(event.end)))
 }
 
 fn show_as(value: &str) -> Option<&'static str> {
@@ -160,13 +161,14 @@ pub fn CalendarView(
     let mut refresh_errors = use_signal(Vec::<String>::new);
     // 来源序号 → (这一周的事件或错误, 缓存时间)。
     let mut loaded = use_signal(|| None::<BTreeMap<usize, (Loaded, Option<i64>)>>);
-    let today = Local::now().date_naive();
-    let (monday, _, _) = week(&Local, today, offset());
+    let tz = TimeZone::system();
+    let today = Zoned::now().date();
+    let (monday, _, _) = week(&tz, today, offset());
     let calendars_key = calendars.clone();
     use_effect(use_reactive!(|(revision, calendars_key)| {
         // 同步（revision）、刷新或翻页后重新读取。
         let _ = (revision, reload(), offset());
-        let (_, from, to) = week(&Local, Local::now().date_naive(), *offset.peek());
+        let (_, from, to) = week(&TimeZone::system(), Zoned::now().date(), *offset.peek());
         loaded.set(None);
         let list = calendars_key.clone();
         spawn(async move {
@@ -180,7 +182,7 @@ pub fn CalendarView(
             });
             if let Ok(result) = rx.await {
                 // 期间又翻了一周时丢弃旧结果。
-                if week(&Local, Local::now().date_naive(), *offset.peek()).1 == from {
+                if week(&TimeZone::system(), Zoned::now().date(), *offset.peek()).1 == from {
                     loaded.set(Some(result));
                 }
             }
@@ -238,7 +240,7 @@ pub fn CalendarView(
             }
         }
     }
-    let sunday = monday + Duration::days(6);
+    let sunday = monday + 6.days();
     let title = if monday.month() == sunday.month() {
         format!(
             "{}年{}月{}日 – {}日",
@@ -283,11 +285,11 @@ pub fn CalendarView(
                     if state.is_none() {
                         p { class: "ai-note", "正在读取日程……" }
                     } else {
-                        if let Some(at) = fetched_at { p { class: "ai-note", {format!("日程更新于 {}", local(at).format("%-m月%-d日 %H:%M"))} } }
+                        if let Some(at) = fetched_at { p { class: "ai-note", {format!("日程更新于 {}", local(at).strftime("%-m月%-d日 %H:%M"))} } }
                         for n in 0..7i64 {
                             {
-                                let date = monday + Duration::days(n);
-                                let list = on_day(&Local, date, &events);
+                                let date = monday + n.days();
+                                let list = on_day(&tz, date, &events);
                                 let is_today = date == today;
                                 rsx! {
                                     div { key: "{date}", class: if is_today { "calendar-day today" } else { "calendar-day" },
@@ -328,9 +330,14 @@ pub fn CalendarView(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
+    use jiff::civil::date;
+    use jiff::tz;
 
     const DAY: i64 = 86_400;
+
+    fn beijing() -> TimeZone {
+        TimeZone::fixed(tz::offset(8))
+    }
 
     fn event(id: &str, start: i64, end: i64, all_day: bool) -> (usize, CalendarEvent) {
         (
@@ -351,36 +358,35 @@ mod tests {
 
     #[test]
     fn weeks_start_on_monday_in_local_time() {
-        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
         // 2026-12-02 是周三。
-        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
-        let (monday, from, to) = week(&tz, today, 0);
-        assert_eq!(monday, NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        let today = date(2026, 12, 2);
+        let (monday, from, to) = week(&beijing(), today, 0);
+        assert_eq!(monday, date(2026, 11, 30));
         // 北京时间周一 0 点是前一天 16:00 UTC。
         assert_eq!(
-            Utc.timestamp_opt(from, 0).unwrap().to_rfc3339(),
-            "2026-11-29T16:00:00+00:00"
+            Timestamp::from_second(from).unwrap().to_string(),
+            "2026-11-29T16:00:00Z"
         );
         assert_eq!(to - from, 7 * DAY);
-        assert_eq!(
-            week(&tz, today, -1).0,
-            NaiveDate::from_ymd_opt(2026, 11, 23).unwrap()
-        );
+        assert_eq!(week(&beijing(), today, -1).0, date(2026, 11, 23));
+        // 夏令时开始的那一周只有 167 小时。
+        let amsterdam = TimeZone::get("Europe/Amsterdam").unwrap();
+        let (_, from, to) = week(&amsterdam, date(2026, 3, 25), 0);
+        assert_eq!(to - from, 7 * DAY - 3600);
     }
 
     #[test]
     fn events_fall_on_local_days_and_all_day_events_keep_their_dates() {
-        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
-        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
-        let utc =
-            |d: u32, h: i64| day(d).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() + h * 3600;
+        let tz = beijing();
+        let day = |d: i8| date(2026, 12, d);
+        let utc = |d: i8, h: i64| utc_day(day(d)) + h * 3600;
         let events = vec![
             // 12 月 2 日 23:00 UTC = 北京时间 12 月 3 日 7:00。
             event("early", utc(2, 23), utc(3, 0), false),
             event("offsite", utc(3, 0), utc(5, 0), true),
             event("lunch", utc(3, 4), utc(3, 5), false),
         ];
-        let ids = |d: u32| -> Vec<&str> {
+        let ids = |d: i8| -> Vec<&str> {
             on_day(&tz, day(d), &events)
                 .iter()
                 .map(|(_, e)| e.id.as_str())
