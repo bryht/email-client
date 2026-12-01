@@ -19,6 +19,7 @@ mod composer;
 mod folders;
 mod html;
 mod inbox;
+mod instance;
 mod mailbox;
 mod newmsg;
 mod notify;
@@ -247,6 +248,19 @@ fn main() {
     };
     let selftest = args.selftest;
     let hidden = args.hidden;
+    // 正常启动（不带开发用参数）时只运行一份：已在托盘中运行时唤出已有窗口后退出。
+    let _instance = match settings::config_dir()
+        .filter(|_| args.restore_account)
+        .map(|dir| instance::acquire(&dir, !hidden))
+    {
+        Some(Ok(instance::Start::AlreadyRunning)) => return,
+        Some(Ok(instance::Start::First(guard))) => Some(guard),
+        Some(Err(e)) => {
+            eprintln!("无法确认 Letterdesk 是否已在运行：{e}");
+            None
+        }
+        None => None,
+    };
     ARGS.set(args).expect("args set once");
 
     let window = WindowBuilder::new()
@@ -307,6 +321,16 @@ fn App() -> Element {
         while let Some(target) = clicks.next().await {
             tray::show_window();
             activated.set(Some(target));
+        }
+    });
+    // 程序已在运行时再次启动：唤出这个窗口。
+    use_future(move || async move {
+        use futures_util::StreamExt;
+        let Some(mut starts) = instance::take_show_receiver() else {
+            return;
+        };
+        while starts.next().await.is_some() {
+            tray::show_window();
         }
     });
     // 托盘菜单的“立即同步”。
@@ -861,9 +885,15 @@ fn MailboxSession(
                     h2 { "邮箱中暂无可浏览的邮件" }
                     button { class:"ghost small", disabled:syncing(), onclick: move |_| sync.call((LoginMode::Interactive,None)), "同步" }
                     button {class:"ghost small",disabled:syncing(),onclick:move |_|dialog.set(true),"邮箱账号"}
+                    button { class:"ghost small", aria_pressed:"{calendar_open()}",
+                        onclick: move |_| { calendar_open.toggle(); folder_view.set(None); folder_pick.set(None); },
+                        if calendar_open() { "关闭日历" } else { "日历" } }
                     if let Some(status) = sync_status() { p { "{status}" } }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: syncing(),
-                        on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
+                        on_open: move |folder| { calendar_open.set(false); folder_view.set(folder); folder_pick.set(None); } }
+                }
+                if calendar_open() {
+                    calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), revision: revision(), managed }
                 }
                 if let Some(folder) = folder_view() {
                     div { class: "folder-standalone",

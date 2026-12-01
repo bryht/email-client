@@ -171,3 +171,4 @@ button.rail-item:disabled { cursor: default; opacity: .6; }
 .calendar-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .calendar-subject { font-weight: 600; }
 .calendar-event.cancelled .calendar-subject { text-decoration: line-through; color: var(--muted); }
+.empty-layout > .calendar { flex: 1; border-top: 1px solid var(--line); }
