@@ -111,26 +111,32 @@ def run(root):
 
     import gi
     gi.require_version("Atspi", "2.0")
-    from gi.repository import Atspi
+    from gi.repository import Atspi, GLib
 
     def nodes():
+        """遍历可访问性树。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
         pending = [Atspi.get_desktop(0)]
         while pending:
             node = pending.pop()
             if node is None:
                 continue
-            yield node
-            pending.extend(node.get_child_at_index(i) for i in reversed(range(node.get_child_count())))
+            try:
+                role, name = node.get_role_name(), node.get_name().strip()
+                children = [node.get_child_at_index(i) for i in reversed(range(node.get_child_count()))]
+            except GLib.Error:
+                continue
+            yield node, role, name
+            pending.extend(children)
 
     def control(role, name):
         found = []
         def locate():
-            found[:] = [n for n in nodes() if n.get_role_name() in role.split("|") and n.get_name().strip() == name]
+            found[:] = [n for n, r, label in nodes() if (role is None or r in role.split("|")) and label == name]
             return bool(found)
         try:
             wait_for(name, locate, 15)
         except RuntimeError:
-            print([(n.get_role_name(), n.get_name()) for n in nodes() if n.get_role_name() in
+            print([(r, label) for _, r, label in nodes() if r in
                    ("button", "push button", "password text", "entry", "dialog", "text", "alert")], file=sys.stderr)
             raise
         return found[0]
@@ -208,8 +214,7 @@ def run(root):
                 assert PASSWORD not in registry.read_text()
                 if i == 0:
                     open_panel()
-                    wait_for("账号签名入口", lambda: any(n.get_name() == f"编辑 {address} 的签名" for n in nodes()))
-                    click_node(next(n for n in nodes() if n.get_name() == f"编辑 {address} 的签名"))
+                    click_node(control(None, f"编辑 {address} 的签名"))
                     focus_entry("entry|text", "邮件签名")
                     command("xdotool", "type", "First account signature")
                     press("保存签名")
