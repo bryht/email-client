@@ -119,9 +119,7 @@ fn AccountForm(
     let mut password_version = use_signal(|| 0u64);
     let client_id = use_hook(|| match source.peek().as_ref().map(|p| &p.account) {
         Some(AccountConfig::Outlook { client_id, .. }) => client_id.clone(),
-        _ => option_env!("LETTERDESK_OUTLOOK_CLIENT_ID")
-            .unwrap_or("")
-            .to_owned(),
+        _ => mail_sync::oauth::DEFAULT_OUTLOOK_CLIENT_ID.to_owned(),
     });
     let directory = use_hook(|| {
         source

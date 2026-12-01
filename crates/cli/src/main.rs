@@ -107,8 +107,8 @@ enum SyncAccount {
         /// 保存邮件的目录
         #[arg(long)]
         out: PathBuf,
-        /// 应用（客户端）ID；对着模拟服务时用 letterdesk-mock 打印的 ID
-        #[arg(long)]
+        /// 默认使用 Letterdesk 的应用（客户端）ID；模拟服务请指定 letterdesk-mock 打印的 ID
+        #[arg(long, default_value = mail_sync::oauth::DEFAULT_OUTLOOK_CLIENT_ID)]
         client_id: String,
         /// 登录与 Graph 的基地址，例如模拟服务 http://127.0.0.1:8901；不填则连接真实的微软服务
         #[arg(long)]

@@ -108,7 +108,7 @@ Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人�
    - `maildir.rs`：把收件箱、已发送、草稿的变更和 deltaLink 按文件夹提交到 SQLite，中断后从上次提交处继续。
    - 命令：`letterdesk sync outlook --base http://127.0.0.1:8901 --client-id <ID> --out mail/`（不填 `--base` 时连接真实的微软服务；`--headless-login` 只能用于模拟服务）。之后 `letterdesk-desktop --mailbox mail/ --me <地址>` 即可浏览。
    - 测试：完整流程（浏览器登录 → 首次同步 → 无变化 → 新邮件与删除 → 令牌过期后自动刷新）和伪造回调被拒绝；另用真实命令跑通“模拟服务 → 同步 → 桌面界面”。
-   - **还差**：连接真实账号需要你在 Azure 门户注册一个“公共客户端/本机”应用（允许个人 Microsoft 账号和组织账号，回调 `http://localhost`，委托权限 `Mail.ReadWrite`、`Mail.Send`、`offline_access`、`User.Read`），把**应用（客户端）ID** 给我；客户端 ID 不是机密。HTTPS 目前使用 ureq 内置的 Mozilla 根证书，计划改为系统证书库（企业网络常有自定义根证书）。
+   - **真实账号接入**：桌面与命令行已内置 Letterdesk 的微软公共客户端 ID。`letterdesk sync outlook --out mail/` 使用系统浏览器授权，回调为 `http://localhost`，申请委托权限 `User.Read`、`Mail.ReadWrite`、`Mail.Send`、`offline_access`。首次登录、续期和收发仍待真实 Outlook.com 与 Microsoft 365 邮箱验收。HTTPS 目前使用 ureq 内置的 Mozilla 根证书，计划改为系统证书库（企业网络常有自定义根证书）。
 2. **Gmail 收信客户端**（`crates/mail-sync/src/gmail.rs`）——**已对着模拟服务完成**：
    - IMAP：用 async-imap（Delta Chat 在 Gmail 上长期使用的库）；按 SPECIAL-USE 找收件箱、已发送和草稿，不同步“所有邮件”以免重复下载；数据库以 `X-GM-MSGID` 去重，同一封邮件在多个文件夹里只存一份；按 UID 增量同步，`UIDVALIDITY` 变化时重新同步该文件夹；服务器上删除的邮件在没有其他文件夹引用时删除本地记录；默认只同步最近 90 天。状态存入同一 SQLite 邮箱。
    - SMTP：`send_gmail` 用 lettre 发出已生成的 MIME 邮件，信封收件人可含 Bcc；不再另存“已发送”（Gmail 会自动保存）。
@@ -156,7 +156,7 @@ Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人�
 
 ### 桌面账号与后台同步
 
-打开左侧“邮箱账号”，选择服务商并填写邮箱地址。Gmail 使用开启两步验证后生成的应用专用密码。Outlook 使用公共客户端的应用 ID，并在系统浏览器完成微软授权。可沿用默认的独立缓存目录，也可填写绝对路径。从 `--account` 和 `--mailbox` 启动时，账号窗口会预填该连接的信息。首次连接成功、凭据写入系统凭据管理器后，账号才会出现在清单中。
+打开左侧“邮箱账号”，选择服务商并填写邮箱地址。Gmail 使用开启两步验证后生成的应用专用密码。选择 Outlook 后，客户端会预填应用 ID；填写邮箱地址并点击“连接邮箱”，即可在系统浏览器完成微软授权。使用自己的应用注册时可以修改预填值。可沿用默认的独立缓存目录，也可填写绝对路径。从 `--account` 和 `--mailbox` 启动时，账号窗口会预填该连接的信息。首次连接成功、凭据写入系统凭据管理器后，账号才会出现在清单中。
 
 账号窗口可切换邮箱或重新连接。切换前会保存当前回信，邮件、草稿和发件账号随所选邮箱切换。下次直接启动桌面应用会打开上次使用的账号。指定邮箱或样例的命令行参数仍然优先。配置目录的 `accounts.json` 记录连接信息、缓存位置和当前账号，密码和 OAuth 令牌保存在系统凭据管理器中。
 
