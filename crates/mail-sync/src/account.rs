@@ -32,6 +32,9 @@ pub enum AccountConfig {
         /// 登录与 Graph 的基地址；为空时连接真实的微软服务。
         #[serde(default)]
         base: Option<String>,
+        /// 首次同步只取最近多少天；为空时 7 天，0 表示全部。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
     },
     Gmail {
         address: String,
@@ -62,11 +65,22 @@ impl AccountConfig {
     fn outlook_config(&self) -> Option<OutlookConfig> {
         match self {
             AccountConfig::Outlook {
-                client_id, base, ..
-            } => Some(match base {
-                Some(b) => OutlookConfig::with_base(b, b, client_id),
-                None => OutlookConfig::microsoft(client_id),
-            }),
+                client_id,
+                base,
+                days,
+                ..
+            } => {
+                let mut config = match base {
+                    Some(b) => OutlookConfig::with_base(b, b, client_id),
+                    None => OutlookConfig::microsoft(client_id),
+                };
+                config.since_days = match days {
+                    Some(0) => None,
+                    Some(d) => Some(*d),
+                    None => config.since_days,
+                };
+                Some(config)
+            }
             _ => None,
         }
     }
@@ -662,6 +676,7 @@ mod tests {
             address: "user@example.com".into(),
             client_id: "id".into(),
             base: None,
+            days: None,
         };
         assert!(matches!(
             account.connection(&MemoryStore::default(), LoginMode::SavedOnly),

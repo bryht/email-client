@@ -36,6 +36,30 @@ pub struct KeyringStore;
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>, SyncError> {
+        chunked_get(&OsKeyring, key)
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), SyncError> {
+        chunked_set(&OsKeyring, key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SyncError> {
+        chunked_delete(&OsKeyring, key)
+    }
+}
+
+/// 系统凭据管理器中的单个条目，不做分段。
+trait RawStore {
+    fn read(&self, key: &str) -> Result<Option<String>, SyncError>;
+    fn write(&self, key: &str, value: &str) -> Result<(), SyncError>;
+    /// 删除；不存在时不报错。
+    fn remove(&self, key: &str) -> Result<(), SyncError>;
+}
+
+struct OsKeyring;
+
+impl RawStore for OsKeyring {
+    fn read(&self, key: &str) -> Result<Option<String>, SyncError> {
         let entry = keyring::Entry::new(SERVICE, key).map_err(credential_err)?;
         match entry.get_password() {
             Ok(v) => Ok(Some(v)),
@@ -44,19 +68,83 @@ impl SecretStore for KeyringStore {
         }
     }
 
-    fn set(&self, key: &str, value: &str) -> Result<(), SyncError> {
+    fn write(&self, key: &str, value: &str) -> Result<(), SyncError> {
         keyring::Entry::new(SERVICE, key)
             .and_then(|e| e.set_password(value))
             .map_err(credential_err)
     }
 
-    fn delete(&self, key: &str) -> Result<(), SyncError> {
+    fn remove(&self, key: &str) -> Result<(), SyncError> {
         let entry = keyring::Entry::new(SERVICE, key).map_err(credential_err)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(credential_err(e)),
         }
     }
+}
+
+// Windows 凭据管理器每条最多 2560 字节（UTF-16），微软的令牌会超过这个长度，
+// 所以长的值分段保存：主条目记下段数，各段存在 `键#序号` 下。
+/// 每段的字符数：每个字符最多占 4 字节 UTF-16，600 个字符仍低于 2560 字节。
+const CHUNK_CHARS: usize = 600;
+const CHUNK_HEADER: &str = "letterdesk-chunks:";
+
+fn part_key(key: &str, index: usize) -> String {
+    format!("{key}#{index}")
+}
+
+fn chunk_count(head: &str) -> Option<usize> {
+    head.strip_prefix(CHUNK_HEADER)?.parse().ok()
+}
+
+fn chunked_get(raw: &dyn RawStore, key: &str) -> Result<Option<String>, SyncError> {
+    let Some(head) = raw.read(key)? else {
+        return Ok(None);
+    };
+    let Some(count) = chunk_count(&head) else {
+        return Ok(Some(head));
+    };
+    let mut value = String::new();
+    for index in 0..count {
+        let part = raw.read(&part_key(key, index))?.ok_or_else(|| {
+            SyncError::Credential("系统凭据管理器中的凭据不完整，请重新连接账号".into())
+        })?;
+        value.push_str(&part);
+    }
+    Ok(Some(value))
+}
+
+fn chunked_set(raw: &dyn RawStore, key: &str, value: &str) -> Result<(), SyncError> {
+    let old = raw.read(key)?.as_deref().and_then(chunk_count).unwrap_or(0);
+    let chars: Vec<char> = value.chars().collect();
+    let parts: Vec<String> = if chars.len() <= CHUNK_CHARS && !value.starts_with(CHUNK_HEADER) {
+        Vec::new()
+    } else {
+        chars
+            .chunks(CHUNK_CHARS)
+            .map(|c| c.iter().collect())
+            .collect()
+    };
+    for (index, part) in parts.iter().enumerate() {
+        raw.write(&part_key(key, index), part)?;
+    }
+    if parts.is_empty() {
+        raw.write(key, value)?;
+    } else {
+        raw.write(key, &format!("{CHUNK_HEADER}{}", parts.len()))?;
+    }
+    for index in parts.len()..old {
+        raw.remove(&part_key(key, index))?;
+    }
+    Ok(())
+}
+
+fn chunked_delete(raw: &dyn RawStore, key: &str) -> Result<(), SyncError> {
+    let count = raw.read(key)?.as_deref().and_then(chunk_count).unwrap_or(0);
+    for index in 0..count {
+        raw.remove(&part_key(key, index))?;
+    }
+    raw.remove(key)
 }
 
 /// 已在桌面验证的账号始终使用该地址的凭据，命令行的全局覆盖值只用于显式启动的连接。
@@ -206,6 +294,58 @@ mod tests {
         );
         // 删除不存在的凭据不报错。
         forget(&store, "lin@example.com").unwrap();
+    }
+
+    /// 和 Windows 一样限制每条 2560 字节（UTF-16）的存储。
+    #[derive(Default)]
+    struct LimitedStore(Mutex<HashMap<String, String>>);
+
+    impl RawStore for LimitedStore {
+        fn read(&self, key: &str) -> Result<Option<String>, SyncError> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn write(&self, key: &str, value: &str) -> Result<(), SyncError> {
+            if value.encode_utf16().count() * 2 > 2560 {
+                return Err(SyncError::Credential("longer than platform limit".into()));
+            }
+            self.0.lock().unwrap().insert(key.into(), value.into());
+            Ok(())
+        }
+        fn remove(&self, key: &str) -> Result<(), SyncError> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn long_secrets_are_split_under_the_platform_limit() {
+        let raw = LimitedStore::default();
+        let long = format!("{}😀{}", "t".repeat(3000), "令牌".repeat(700));
+        chunked_set(&raw, "outlook:a", &long).unwrap();
+        assert_eq!(chunked_get(&raw, "outlook:a").unwrap(), Some(long));
+        let parts = raw.0.lock().unwrap().len();
+        assert!(parts > 2, "expected several entries, got {parts}");
+
+        // 变短后不留下多余的分段。
+        chunked_set(&raw, "outlook:a", "short").unwrap();
+        assert_eq!(
+            chunked_get(&raw, "outlook:a").unwrap().as_deref(),
+            Some("short")
+        );
+        assert_eq!(raw.0.lock().unwrap().len(), 1);
+
+        chunked_set(&raw, "outlook:a", &"x".repeat(5000)).unwrap();
+        chunked_delete(&raw, "outlook:a").unwrap();
+        assert!(raw.0.lock().unwrap().is_empty());
+        assert_eq!(chunked_get(&raw, "outlook:a").unwrap(), None);
+    }
+
+    #[test]
+    fn a_missing_part_is_reported() {
+        let raw = LimitedStore::default();
+        chunked_set(&raw, "k", &"x".repeat(2000)).unwrap();
+        raw.remove(&part_key("k", 1)).unwrap();
+        assert!(chunked_get(&raw, "k").is_err());
     }
 
     #[test]

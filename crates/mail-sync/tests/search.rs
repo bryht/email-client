@@ -97,6 +97,7 @@ fn outlook_server_search_downloads_missing_messages() {
         address: "lin@example.com".into(),
         client_id: CLIENT_ID.into(),
         base: Some(mock.base_url.clone()),
+        days: None,
     };
     let dir = tempfile::tempdir().unwrap();
     let mut connection = account

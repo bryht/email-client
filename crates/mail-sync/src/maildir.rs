@@ -57,7 +57,7 @@ pub fn sync_outlook_to_dir(client: &mut OutlookClient, dir: &Path) -> Result<Syn
         }
         if restore_ids || backfill_unread {
             // 先恢复不可逆的旧文件名，再用原检查点追回期间的新增与删除。
-            for msg in client.sync_folder(folder, None)?.upserted {
+            for msg in client.relist_folder(folder)?.upserted {
                 if backfill_unread && msg.is_read == Some(false) {
                     update
                         .state

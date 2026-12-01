@@ -9,8 +9,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 /// Letterdesk 的公共客户端 ID；使用其他应用注册的发行版可在构建时覆盖。
@@ -31,7 +32,12 @@ pub struct OutlookConfig {
     /// 在 Azure 门户注册的应用（客户端）ID。
     pub client_id: String,
     pub scopes: Vec<String>,
+    /// 首次同步只取最近多少天的邮件；`None` 表示全部。
+    pub since_days: Option<u32>,
 }
+
+/// Outlook 首次同步默认只取最近几天的邮件。
+pub const DEFAULT_OUTLOOK_SYNC_DAYS: u32 = 7;
 
 impl OutlookConfig {
     /// 真实微软服务的配置。
@@ -53,6 +59,7 @@ impl OutlookConfig {
             scopes: ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send"]
                 .map(String::from)
                 .to_vec(),
+            since_days: Some(DEFAULT_OUTLOOK_SYNC_DAYS),
         }
     }
 
@@ -171,63 +178,104 @@ impl PendingLogin {
         )
     }
 
+    /// 浏览器常会预先打开不发送请求的空连接，所以所有连接都以非阻塞方式轮询，
+    /// 谁先送来完整请求头就处理谁，空连接不会挡住真正的回调。
     fn wait_for_code(&self, timeout: Duration) -> Result<String, SyncError> {
         self.listener.set_nonblocking(true)?;
         let deadline = Instant::now() + timeout;
+        let mut pending: Vec<(TcpStream, Vec<u8>)> = Vec::new();
         loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false)?;
-                    let mut reader = BufReader::new(stream.try_clone()?);
-                    let mut request_line = String::new();
-                    reader.read_line(&mut request_line)?;
-                    // 读完请求头。
-                    loop {
-                        let mut l = String::new();
-                        if reader.read_line(&mut l)? == 0 || l == "\r\n" || l == "\n" {
-                            break;
+            loop {
+                match self.listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(true)?;
+                        pending.push((stream, Vec::new()));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let mut i = 0;
+            while i < pending.len() {
+                match read_request(&mut pending[i]) {
+                    Request::Waiting => i += 1,
+                    Request::Closed => drop(pending.swap_remove(i)),
+                    Request::Target(target) => {
+                        let (stream, _) = pending.swap_remove(i);
+                        if let Some(result) = self.answer(stream, &target) {
+                            return result;
                         }
                     }
-                    let target = request_line.split_whitespace().nth(1).unwrap_or("/");
-                    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-                    let params: std::collections::HashMap<String, String> =
-                        form_urlencoded::parse(query.as_bytes())
-                            .into_owned()
-                            .collect();
-                    let mut out = stream;
-                    let respond = |out: &mut std::net::TcpStream, body: &str| {
-                        let _ = write!(
-                            out,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                    };
-                    if let Some(error) = params.get("error") {
-                        respond(&mut out, "登录未完成，请回到 Letterdesk 重试。");
-                        let detail = params.get("error_description").cloned().unwrap_or_default();
-                        return Err(SyncError::Auth(format!("{error}: {detail}")));
-                    }
-                    let Some(code) = params.get("code") else {
-                        // 浏览器可能先请求 favicon 等，忽略。
-                        respond(&mut out, "");
-                        continue;
-                    };
-                    if params.get("state") != Some(&self.state) {
-                        respond(&mut out, "登录状态不匹配，请回到 Letterdesk 重试。");
-                        return Err(SyncError::Auth("state 不匹配，可能是伪造的回调".into()));
-                    }
-                    respond(&mut out, DONE_PAGE);
-                    return Ok(code.clone());
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(SyncError::Auth("等待浏览器登录超时".into()));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => return Err(e.into()),
             }
+            if Instant::now() >= deadline {
+                return Err(SyncError::Auth("等待浏览器登录超时".into()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// 回应一个回调请求；不带授权码的请求（例如 favicon）返回 `None`，继续等待。
+    fn answer(&self, mut out: TcpStream, target: &str) -> Option<Result<String, SyncError>> {
+        let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let mut respond = |body: &str| {
+            let _ = out.set_nonblocking(false);
+            let _ = write!(
+                out,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        };
+        if let Some(error) = params.get("error") {
+            respond("登录未完成，请回到 Letterdesk 重试。");
+            let detail = params.get("error_description").cloned().unwrap_or_default();
+            return Some(Err(SyncError::Auth(format!("{error}: {detail}"))));
+        }
+        let code = params.get("code")?;
+        if params.get("state") != Some(&self.state) {
+            respond("登录状态不匹配，请回到 Letterdesk 重试。");
+            return Some(Err(SyncError::Auth(
+                "state 不匹配，可能是伪造的回调".into(),
+            )));
+        }
+        respond(DONE_PAGE);
+        Some(Ok(code.clone()))
+    }
+}
+
+enum Request {
+    /// 请求头还没收完。
+    Waiting,
+    /// 连接已关闭、出错或请求头过大，丢弃。
+    Closed,
+    /// 收到完整请求头，附请求行里的目标路径。
+    Target(String),
+}
+
+/// 读取非阻塞连接上已到达的数据，判断请求头是否完整。
+fn read_request((stream, buf): &mut (TcpStream, Vec<u8>)) -> Request {
+    let mut chunk = [0u8; 2048];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return Request::Closed,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Request::Closed,
+        }
+    }
+    let text = String::from_utf8_lossy(buf);
+    if text.contains("\r\n\r\n") || text.contains("\n\n") {
+        let target = text.split_whitespace().nth(1).unwrap_or("/");
+        return Request::Target(target.to_owned());
+    }
+    if buf.len() > 16 * 1024 {
+        Request::Closed
+    } else {
+        Request::Waiting
     }
 }
 
@@ -310,5 +358,28 @@ mod tests {
             assert!(url.contains(part), "{part} missing in {url}");
         }
         assert!(login.redirect_uri.starts_with("http://localhost:"));
+    }
+
+    #[test]
+    fn idle_preconnect_does_not_block_the_callback() {
+        let login = begin_login(&OutlookConfig::microsoft("my-client")).unwrap();
+        let port = login.listener.local_addr().unwrap().port();
+        // 浏览器预连接：打开后一直不发送任何内容。
+        let _idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let state = login.state.clone();
+        let browser = std::thread::spawn(move || {
+            let mut real = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                real,
+                "GET /?code=abc&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            )
+            .unwrap();
+            let mut page = String::new();
+            real.read_to_string(&mut page).unwrap();
+            page
+        });
+        let code = login.wait_for_code(Duration::from_secs(5)).unwrap();
+        assert_eq!(code, "abc");
+        assert!(browser.join().unwrap().contains("登录完成"));
     }
 }

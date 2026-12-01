@@ -62,6 +62,7 @@ impl Profile {
                 address: address.into(),
                 client_id: client_id.into(),
                 base: None,
+                days: None,
             }
         } else {
             AccountConfig::Gmail {

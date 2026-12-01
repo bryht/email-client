@@ -856,6 +856,7 @@ mod tests {
             address: ADDRESS.into(),
             client_id: CLIENT_ID.into(),
             base: Some(base.clone()),
+            days: None,
         };
         let store = MemoryStore::default();
         save_outlook_tokens(&store, ADDRESS, &tokens).unwrap();

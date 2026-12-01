@@ -16,6 +16,28 @@ fn message_path_id(id: &str) -> percent_encoding::PercentEncode<'_> {
     percent_encoding::utf8_percent_encode(id, ESCAPE)
 }
 
+/// 首次 delta 查询的地址；`since_days` 有值时只要求这段时间内收到的邮件。
+fn delta_start_url(
+    graph: &str,
+    folder: &str,
+    since_days: Option<u32>,
+    now: time::OffsetDateTime,
+) -> String {
+    let mut url = format!(
+        "{graph}/v1.0/me/mailFolders/{folder}/messages/delta?$select=id,internetMessageId,subject,isRead,receivedDateTime,changeKey"
+    );
+    if let Some(days) = since_days {
+        let start = now - time::Duration::days(i64::from(days));
+        url.push_str(&format!(
+            "&$filter=receivedDateTime%20ge%20{:04}-{:02}-{:02}T00:00:00Z",
+            start.year(),
+            u8::from(start.month()),
+            start.day()
+        ));
+    }
+    url
+}
+
 /// 一封邮件的摘要（来自 delta 结果）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageSummary {
@@ -129,19 +151,37 @@ impl OutlookClient {
     }
 
     /// 增量同步一个文件夹（`inbox`、`sentitems`、`drafts`）。
-    /// `delta_link` 为上次返回的值；为空时做首次同步。
+    /// `delta_link` 为上次返回的值；为空时做首次同步，只取最近 `since_days` 天的邮件，
+    /// 之后的 delta 链接会沿用同一个时间范围。
     pub fn sync_folder(
         &mut self,
         folder: &str,
         delta_link: Option<&str>,
     ) -> Result<FolderChanges, SyncError> {
-        let mut url = match delta_link {
+        let url = match delta_link {
             Some(link) => link.to_string(),
-            None => format!(
-                "{}/v1.0/me/mailFolders/{folder}/messages/delta?$select=id,internetMessageId,subject,isRead,receivedDateTime,changeKey",
-                self.config.graph
+            None => delta_start_url(
+                &self.config.graph,
+                folder,
+                self.config.since_days,
+                time::OffsetDateTime::now_utc(),
             ),
         };
+        self.follow_delta(url)
+    }
+
+    /// 不限时间地列出文件夹里的全部邮件，用于恢复旧版本留下的文件名。
+    pub fn relist_folder(&mut self, folder: &str) -> Result<FolderChanges, SyncError> {
+        let url = delta_start_url(
+            &self.config.graph,
+            folder,
+            None,
+            time::OffsetDateTime::now_utc(),
+        );
+        self.follow_delta(url)
+    }
+
+    fn follow_delta(&mut self, mut url: String) -> Result<FolderChanges, SyncError> {
         let mut changes = FolderChanges::default();
         loop {
             let page = self.get_json(&url)?;
@@ -556,5 +596,26 @@ impl OutlookClient {
         );
         let body = self.get_json(&url)?;
         Ok(body["value"].as_array().is_some_and(|v| !v.is_empty()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_delta_query_is_limited_to_recent_days() {
+        let now = time::Date::from_calendar_date(2026, time::Month::December, 1)
+            .unwrap()
+            .with_hms(9, 30, 0)
+            .unwrap()
+            .assume_utc();
+        let url = delta_start_url("https://graph", "inbox", Some(7), now);
+        assert!(
+            url.ends_with("&$filter=receivedDateTime%20ge%202026-11-24T00:00:00Z"),
+            "{url}"
+        );
+        let all = delta_start_url("https://graph", "inbox", None, now);
+        assert!(!all.contains("$filter"), "{all}");
     }
 }
