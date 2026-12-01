@@ -141,6 +141,17 @@ impl Compose {
         }
     }
 
+    pub fn resume((source, id, draft): (usize, String, NewDraft)) -> Self {
+        Self {
+            id,
+            source,
+            saved: Some(draft.clone()),
+            draft,
+            pending: None,
+            version: 0,
+        }
+    }
+
     /// 同步之后按本地草稿刷新：内容被服务端版本替换时更新面板；草稿已在别处发出或删除时返回 false。
     pub fn refresh(&mut self, sources: &[Source]) -> Result<bool, String> {
         let Some(dir) = sources
@@ -278,6 +289,33 @@ pub async fn read_panel(only_idle: bool) -> Option<NewDraft> {
     })
 }
 
+/// 离开编辑器前保存屏幕上的最后一次输入。后台同步遇到正在输入的字段时延后。
+pub async fn save_open(
+    mut compose: Signal<Option<Compose>>,
+    sources: &[Source],
+    only_idle: bool,
+) -> Result<bool, String> {
+    let Some(id) = compose.peek().as_ref().map(|c| c.id.clone()) else {
+        return Ok(true);
+    };
+    let Some(live) = read_panel(only_idle).await else {
+        return if only_idle {
+            Ok(false)
+        } else {
+            Err("无法读取当前草稿，请重试。".into())
+        };
+    };
+    let mut open = compose.write();
+    let Some(state) = open.as_mut().filter(|c| c.id == id) else {
+        return Ok(false);
+    };
+    state.apply(&live);
+    state
+        .store(sources)
+        .map_err(|e| format!("保存草稿失败：{e}"))?;
+    Ok(true)
+}
+
 fn sender_label(source: &Source) -> String {
     source
         .account
@@ -346,6 +384,56 @@ fn summary(draft: &NewDraft) -> String {
         format!("致 {}", draft.to.trim())
     };
     format!("{subject} · {to}")
+}
+
+#[component]
+fn SavedMessages(
+    list: Vec<(usize, String, NewDraft)>,
+    sources: Vec<Source>,
+    busy: bool,
+    on_open: EventHandler<(usize, String, NewDraft)>,
+) -> Element {
+    rsx! {
+        if !list.is_empty() {
+            div { class: "new-saved",
+                div { class: "ai-note", "未发草稿（{list.len()}）" }
+                for (source, id, draft) in list {
+                    div { key: "{source}:{id}", class: "new-saved-row",
+                        span { "{summary(&draft)}" }
+                        if sources.len() > 1 { span { class: "ai-note", "{sender_label(&sources[source])}" } }
+                        button { class: "ghost small", disabled: busy, aria_label: "继续编辑 {summary(&draft)}",
+                            onclick: move |_| on_open.call((source, id.clone(), draft.clone())), "继续编辑" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn EmptyInbox(
+    sources: Vec<Source>,
+    revision: u64,
+    busy: bool,
+    on_new: EventHandler<()>,
+    on_resume: EventHandler<(usize, String, NewDraft)>,
+) -> Element {
+    let source_list = use_signal(|| sources.clone());
+    let saved = use_memo(use_reactive!(|revision| {
+        let _ = revision;
+        saved_drafts(&source_list.read())
+    }));
+    rsx! {
+        section { class:"empty-welcome",
+            h1 { "还没有邮件对话" }
+            p { "收到的来信和已发送的邮件会按联系人显示在这里。" }
+            button { class:"primary", disabled:busy, onclick:move |_|on_new.call(()), "写新邮件" }
+            match saved() {
+                Ok(list) => rsx! { SavedMessages { list, sources, busy, on_open:on_resume } },
+                Err(e) => rsx! { p { class:"send-status error", role:"alert", "读取未发草稿失败：{e}" } },
+            }
+        }
+    }
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -563,17 +651,16 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             return;
         }
         spawn(async move {
-            if let Some(live) = read_panel(false).await {
-                update(&|c| c.apply(&live));
+            let sources = sources.peek().clone();
+            match save_open(compose, &sources, false).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    error.set(Some(e));
+                    return;
+                }
             }
-            compose.set(Some(Compose {
-                id,
-                source,
-                saved: Some(draft.clone()),
-                draft,
-                pending: None,
-                version: 0,
-            }));
+            compose.set(Some(Compose::resume((source, id, draft))));
         });
     };
     let list = match &*others.read() {
@@ -589,12 +676,14 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             h2 { if current.draft.forward.is_some() { "转发" } else { "新邮件" } }
             button { class: "ghost small", disabled: busy(), onclick: move |_| {
                 spawn(async move {
-                    if let Some(live) = read_panel(false).await {
-                        update(&|c| c.apply(&live));
+                    let sources = sources.peek().clone();
+                    match save_open(compose, &sources, false).await {
+                        Ok(true) => compose.set(None),
+                        Err(e) => error.set(Some(e)),
+                        _ => {}
                     }
-                    if error.peek().is_none() { compose.set(None); }
                 });
-            }, "关闭" }
+            }, if current.saved.is_some() { "保存并关闭" } else { "关闭" } }
             button { class: "ghost small", disabled: busy(), onclick: move |_| {
                 let mut state = compose.write();
                 if let Some(c) = state.as_mut() {
@@ -606,19 +695,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             }, "放弃" }
         }
         if let Err(e) = &*others.read() { div { class: "send-status error", "读取未发送的新邮件失败：{e}" } }
-        if !list.is_empty() {
-            div { class: "new-saved",
-                div { class: "ai-note", "其他未发送的新邮件（{list.len()}）" }
-                for (source, id, draft) in list {
-                    div { key: "{source}:{id}", class: "new-saved-row",
-                        span { "{summary(&draft)}" }
-                        if props.sources.len() > 1 { span { class: "ai-note", "{sender_label(&props.sources[source])}" } }
-                        button { class: "ghost small", disabled: busy(), aria_label: "继续编辑 {summary(&draft)}",
-                            onclick: move |_| open_other((source, id.clone(), draft.clone())), "继续编辑" }
-                    }
-                }
-            }
-        }
+        SavedMessages { list, sources: props.sources.clone(), busy:busy(), on_open:open_other }
         if let Some((class, note)) = forward_note.clone() { div { class: "{class}", "{note}" } }
         if let Some(e) = error() { div { class: "send-status error", "{e}" } }
         div { class: "reply-bar",

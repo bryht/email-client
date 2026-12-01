@@ -396,7 +396,7 @@ fn App() -> Element {
 fn MailboxSession(
     profiles: Vec<Profile>,
     dialog: Signal<bool>,
-    mailto: Signal<Option<mail_store::compose::NewDraft>>,
+    mut mailto: Signal<Option<mail_store::compose::NewDraft>>,
     mut activated: Signal<Option<(String, String)>>,
     /// 托盘菜单每点一次“立即同步”加一。
     sync_request: u64,
@@ -439,6 +439,7 @@ fn MailboxSession(
     let mut search_task = use_signal(|| None::<dioxus::core::Task>);
     // 正在写的新邮件，切换对话或原信时保留。
     let mut compose = use_signal(|| None::<newmsg::Compose>);
+    let new_busy = use_signal(|| false);
     let remote_images = use_signal(|| true);
 
     let mut syncing = use_signal(|| false);
@@ -772,6 +773,28 @@ fn MailboxSession(
         });
     });
 
+    // 空邮箱也可能正在编辑新邮件。同步前保存屏幕上的内容，输入时推迟后台同步。
+    let save_empty_editor = move |only_idle| async move {
+        let sources = collection.peek().sources.clone();
+        match newmsg::save_open(compose, &sources, only_idle).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                sync_status.set(Some(e));
+                false
+            }
+        }
+    };
+    let empty_sync = use_callback(move |mode: LoginMode| {
+        if *new_busy.peek() || *syncing.peek() || *dialog.peek() {
+            return;
+        }
+        spawn(async move {
+            if save_empty_editor(mode == LoginMode::SavedOnly).await && !*new_busy.peek() {
+                sync.call((mode, None));
+            }
+        });
+    });
+
     use_future(move || async move {
         let connected = collection
             .peek()
@@ -794,7 +817,7 @@ fn MailboxSession(
                 continue;
             }
             if mail.peek().conversations.is_empty() {
-                sync.call((LoginMode::SavedOnly, None));
+                empty_sync.call(LoginMode::SavedOnly);
             } else {
                 tick += 1;
             }
@@ -809,7 +832,7 @@ fn MailboxSession(
         }
         last_request.set(sync_request);
         if mail.peek().conversations.is_empty() {
-            sync.call((LoginMode::SavedOnly, None));
+            empty_sync.call(LoginMode::SavedOnly);
         } else {
             tick += 1;
         }
@@ -915,36 +938,117 @@ fn MailboxSession(
         let source = &collection.peek().sources[i.key.source];
         source.account.is_some() && source.directory.is_some()
     });
+    let mut empty_compose = move |draft| {
+        let data = collection.peek();
+        let sender = data
+            .sources
+            .iter()
+            .position(|s| s.account.is_some())
+            .unwrap_or(0);
+        let mut state = newmsg::Compose::new(sender, draft, &data.sources[sender].signature);
+        match state.store(&data.sources) {
+            Ok(()) => {
+                compose.set(Some(state));
+                calendar_open.set(false);
+            }
+            Err(e) => sync_status.set(Some(e)),
+        }
+    };
+    use_effect(move || {
+        if !mail.read().conversations.is_empty()
+            || syncing()
+            || new_busy()
+            || dialog()
+            || mailto.read().is_none()
+        {
+            return;
+        }
+        let Some(draft) = mailto.write().take() else {
+            return;
+        };
+        spawn(async move {
+            if save_empty_editor(false).await {
+                empty_compose(draft);
+            }
+        });
+    });
     if mail.read().conversations.is_empty() {
-        // 按人列表为空时（例如全部邮件都已归档）仍可打开文件夹区。
+        let can_sync = collection
+            .peek()
+            .sources
+            .iter()
+            .any(|s| s.account.is_some() && s.directory.is_some());
+        let panel = compose.read().as_ref().map(|c| {
+            let id = format!("{}:{}", c.id, c.version);
+            rsx! { newmsg::NewMessage { key:"{id}", compose, sources:collection.peek().sources.clone(),
+                my_name:args.ai.my_name.clone(), managed, syncing:syncing(), busy:new_busy,
+                on_sent:move |_|sync.call((LoginMode::Interactive,None)) } }
+        });
+        let account_label = if profiles.len() > 1 {
+            Some("全部邮箱".to_owned())
+        } else {
+            collection.peek().sources[0]
+                .account
+                .as_ref()
+                .map(|a| a.address().to_owned())
+        };
+        let busy = syncing() || new_busy();
         return rsx! {
             style { {STYLE} }
-            div { class: "empty-layout",
-                section { class:"reader",
-                    h2 { "邮箱中暂无可浏览的邮件" }
-                    button { class:"ghost small", disabled:syncing(), onclick: move |_| sync.call((LoginMode::Interactive,None)), "同步" }
-                    button {class:"ghost small",disabled:syncing(),onclick:move |_|dialog.set(true),"邮箱账号"}
-                    button { class:"ghost small", aria_pressed:"{calendar_open()}",
-                        onclick: move |_| { calendar_open.toggle(); folder_view.set(None); folder_pick.set(None); },
-                        if calendar_open() { "关闭日历" } else { "日历" } }
-                    if let Some(status) = sync_status() { p { "{status}" } }
-                    folders::FolderNav { items: items.clone(), active: folder_view(), disabled: syncing(),
-                        on_open: move |folder| { calendar_open.set(false); folder_view.set(folder); folder_pick.set(None); } }
+            div { class: "app empty-mailbox",
+                MailRail { calendar_open, busy, composing: panel.is_some(), selftest: false,
+                    on_compose: move |_| {
+                        if compose.peek().is_some() { calendar_open.set(false); }
+                        else { empty_compose(Default::default()); }
+                    },
+                    on_accounts: move |_| {
+                        spawn(async move {
+                            if save_empty_editor(false).await { dialog.set(true); }
+                        });
+                    }
                 }
                 if calendar_open() {
                     calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), revision: revision(), managed }
                 }
-                if let Some(folder) = folder_view() {
-                    div { class: "folder-standalone",
-                        div { class: "conv-col",
-                            folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(),
-                                on_pick: move |k| folder_pick.set(Some(k)),
-                                on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
+                aside { class:"conv-col", hidden: calendar_open(), aria_label:"邮箱",
+                    div { class:"sync-bar",
+                        if can_sync {
+                            button { class:"ghost small", disabled:busy, onclick: move |_| empty_sync.call(LoginMode::Interactive),
+                                if syncing() { "同步中…" } else { "同步" } }
                         }
-                        section { class: "reader",
-                            folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore, busy: syncing(),
-                                status: shown_status.clone(), remote_images, on_restore: move |k| restore.call((k, None)) }
+                        div { class:"sync-details",
+                            if let Some(label) = &account_label { span { class:"ai-note account-address", title:"{label}", "{label}" } }
+                            if let Some(status) = sync_status() { span { class:"ai-note", role:"status", "{status}" } }
                         }
+                    }
+                    if let Some(folder) = folder_view() {
+                        folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(),
+                            on_pick: move |k| folder_pick.set(Some(k)),
+                            on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
+                    } else {
+                        div { class:"empty-list", "按人浏览 · 0" }
+                    }
+                    folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
+                        on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
+                }
+                if !calendar_open() && folder_view().is_none() && panel.is_none() {
+                    newmsg::EmptyInbox { sources:collection.peek().sources.clone(), revision:revision(), busy,
+                        on_new:move |_|empty_compose(Default::default()),
+                        on_resume:move |entry|compose.set(Some(newmsg::Compose::resume(entry))) }
+                }
+                if folder_view().is_some() {
+                    section { class: if panel.is_some() { "reader" } else { "reader folder-reader" }, hidden: calendar_open(),
+                        folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
+                            busy, status: shown_status.clone(), remote_images, on_restore: move |k| {
+                                spawn(async move {
+                                    if save_empty_editor(false).await { restore.call((k, None)); }
+                                });
+                            } }
+                    }
+                }
+                if let Some(panel) = panel {
+                    section { class:"compose", hidden:calendar_open(), inert:syncing().then_some(""), aria_label:"新邮件",
+                        {panel}
                     }
                 }
             }
@@ -990,11 +1094,38 @@ fn MailboxSession(
             on_search_server: move |query: String| search_server.call((query, Some(key.clone()))),
             background_tick:tick(),dialog,managed,
             remote_images,
-            compose, incoming: mailto, sources: collection.peek().sources.clone(), source_index,
+            compose, new_busy, incoming: mailto, sources: collection.peek().sources.clone(), source_index,
         }
     };
     // Dioxus 在动态子节点中比较 key，原信变化时需重建编辑器及其异步任务。
     rsx! { {view} }
+}
+
+#[component]
+fn MailRail(
+    mut calendar_open: Signal<bool>,
+    busy: bool,
+    composing: bool,
+    selftest: bool,
+    on_compose: EventHandler<()>,
+    on_accounts: EventHandler<()>,
+) -> Element {
+    rsx! {
+        nav { class: "rail", aria_label: "主导航",
+            if !selftest {
+                button { class: "primary rail-compose", disabled: busy || (composing && !calendar_open()),
+                    onclick: move |_| on_compose.call(()),
+                    if composing && calendar_open() { "继续写信" } else { "写信" } }
+            }
+            button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
+                aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false), "邮件" }
+            button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
+                aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true), "日历" }
+            if !selftest {
+                button { class:"ghost small account-trigger", disabled:busy, onclick:move |_|on_accounts.call(()), "邮箱账号" }
+            }
+        }
+    }
 }
 
 /// 切换前先保存写信框，然后打开的目标。
@@ -1036,6 +1167,7 @@ fn MailboxView(
     focus: Option<MessageKey>,
     on_found: EventHandler<usize>,
     mut compose: Signal<Option<newmsg::Compose>>,
+    new_busy: Signal<bool>,
     mut incoming: Signal<Option<mail_store::compose::NewDraft>>,
     sources: Vec<Source>,
     source_index: usize,
@@ -1056,7 +1188,6 @@ fn MailboxView(
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
     let all_sources = use_signal(|| sources);
-    let new_busy = use_signal(|| false);
     let mut search_input = use_signal(|| 0u64);
     let focus_index = focus
         .as_ref()
@@ -1149,15 +1280,14 @@ fn MailboxView(
     // 先保存右栏（回信或新邮件）中尚未送达 Rust 的文字。`only_idle` 时光标在输入控件中则不保存。
     let save_editors = move |only_idle: bool| async move {
         if compose.peek().is_some() {
-            let Some(live) = newmsg::read_panel(only_idle).await else {
-                return false;
-            };
-            let mut state = compose.write();
-            let Some(state) = state.as_mut() else {
-                return true;
-            };
-            state.apply(&live);
-            state.store(&all_sources.peek()).is_ok()
+            let sources = all_sources.peek().clone();
+            match newmsg::save_open(compose, &sources, only_idle).await {
+                Ok(saved) => saved,
+                Err(e) => {
+                    save_error.set(Some(e));
+                    false
+                }
+            }
         } else {
             let draft = if only_idle {
                 reply::idle_draft().await
@@ -1189,6 +1319,7 @@ fn MailboxView(
             save_error.set(Some(e));
         }
         compose.set(Some(state));
+        calendar_open.set(false);
     };
     use_effect(move || {
         if incoming.read().is_none() {
@@ -1260,29 +1391,23 @@ fn MailboxView(
     rsx! {
         style { {STYLE} }
         div { class: "app",
-            nav { class: "rail",
-                if !args.selftest {
-                    button { class: "primary rail-compose", disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
-                        onclick: move |_| {
-                            spawn(async move {
-                                if save_editors(false).await {
-                                    open_new(Default::default(), None);
-                                } else {
-                                    save_error.set(Some("保存当前回信失败，请重试".into()));
-                                }
-                            });
-                        }, "写信" }
-                }
-                button { class: if calendar_open() { "rail-item" } else { "rail-item active" }, aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false), "Mail" }
-                div { class: "rail-item", "People" }
-                button { class: if calendar_open() { "rail-item active" } else { "rail-item" }, aria_pressed: "{calendar_open()}", disabled: syncing || sending() || ai_busy() || new_busy(), onclick: move |_| calendar_open.set(true), "Calendar" }
-                if !args.selftest {
-                    button {class:"ghost small account-trigger",disabled:syncing || sending() || ai_busy() || new_busy(),onclick:move |_| {
-                        spawn(async move {
-                            if save_editors(false).await {dialog.set(true);}
-                        });
-                    },"邮箱账号"}
-                }
+            MailRail { calendar_open, busy: syncing || sending() || ai_busy() || new_busy(),
+                composing: compose.read().is_some(), selftest: args.selftest,
+                on_compose: move |_| {
+                    if compose.peek().is_some() {
+                        calendar_open.set(false);
+                        return;
+                    }
+                    spawn(async move {
+                        if save_editors(false).await { open_new(Default::default(), None); }
+                        else { save_error.set(Some("保存当前回信失败，请重试".into())); }
+                    });
+                },
+                on_accounts: move |_| {
+                    spawn(async move {
+                        if save_editors(false).await { dialog.set(true); }
+                    });
+                },
             }
             if calendar_open() {
                 calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), revision: calendar_revision, managed }

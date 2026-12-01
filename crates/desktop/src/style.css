@@ -150,10 +150,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .folder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .reader.folder-reader { grid-column: span 2; }
 .search-row .tag { align-self: flex-start; margin-left: 0; }
-.empty-layout { display: flex; flex-direction: column; height: 100vh; }
-.empty-layout > .reader { flex: 0 0 auto; padding: 16px 20px; gap: 8px; align-items: flex-start; }
-.empty-layout .folder-area { flex-direction: row; padding: 8px 0 0; border-top: 0; }
-.folder-standalone { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); border-top: 1px solid var(--line); }
+.empty-list { flex: 1; padding: 18px 16px; color: var(--muted); }
+.empty-welcome { grid-column: 3 / -1; align-self: center; justify-self: center; max-width: 34em; padding: 24px; }
+.empty-welcome h1 { margin: 0; font-size: 24px; }
+.empty-welcome .new-saved { margin-top: 20px; background: var(--panel); }
+.empty-welcome p { color: var(--muted); line-height: 1.6; margin: 8px 0 18px; }
+.empty-mailbox > .compose { grid-column: 3 / -1; width: 100%; max-width: 760px; justify-self: center; overflow-y: auto; }
+.empty-mailbox > .reader + .compose { grid-column: 4; }
 /* 左侧入口与日历 */
 button.rail-item { border: 0; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 button.rail-item:hover:not(.active):not(:disabled) { background: var(--accent-soft); }
@@ -171,4 +174,5 @@ button.rail-item:disabled { cursor: default; opacity: .6; }
 .calendar-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .calendar-subject { font-weight: 600; }
 .calendar-event.cancelled .calendar-subject { text-decoration: line-through; color: var(--muted); }
-.empty-layout > .calendar { flex: 1; border-top: 1px solid var(--line); }
+button.rail-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.rail button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
