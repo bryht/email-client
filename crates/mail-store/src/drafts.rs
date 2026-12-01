@@ -356,6 +356,7 @@ pub fn restore_copy(
 ) -> Result<LocalDraft, Error> {
     let mut conn = Connection::open(dir.join(FILE))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    schema(&tx)?;
     let value: String = tx.query_row(
         "SELECT content FROM draft_copies WHERE parent=?1 AND id=?2",
         params![parent, id],
@@ -409,6 +410,24 @@ pub fn copies(dir: &Path, parent: &str) -> Result<Vec<(i64, LocalDraft)>, Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restores_a_copy_before_the_first_sync_after_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(FILE)).unwrap();
+        db.execute_batch(r#"
+            CREATE TABLE drafts (parent TEXT PRIMARY KEY, recipient TEXT NOT NULL, cc TEXT NOT NULL, html TEXT NOT NULL);
+            CREATE TABLE draft_copies (id INTEGER PRIMARY KEY, parent TEXT NOT NULL, content TEXT NOT NULL, UNIQUE(parent, content));
+            INSERT INTO drafts VALUES ('first', 'a@example.com', '', '当前版本');
+            INSERT INTO draft_copies VALUES (1, 'first', '{"to":"a@example.com","cc":"","html":"旧副本"}');
+            PRAGMA user_version=2;"#).unwrap();
+        drop(db);
+        let old = load(dir.path()).unwrap().remove("first").unwrap();
+        let restored = restore_copy(dir.path(), "first", 1, Some(&old)).unwrap();
+        assert_eq!(restored.html, "旧副本");
+        assert_eq!(restored.sender, None);
+        assert_eq!(load(dir.path()).unwrap()["first"], restored);
+    }
+
     #[test]
     fn restores_recipients_and_body_and_only_clears_the_sent_version() {
         let dir = tempfile::tempdir().unwrap();
