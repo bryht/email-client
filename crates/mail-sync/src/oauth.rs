@@ -56,9 +56,15 @@ impl OutlookConfig {
             tenant: "common".into(),
             graph: graph.trim_end_matches('/').to_string(),
             client_id: client_id.to_string(),
-            scopes: ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send"]
-                .map(String::from)
-                .to_vec(),
+            scopes: [
+                "offline_access",
+                "User.Read",
+                "Mail.ReadWrite",
+                "Mail.Send",
+                CALENDAR_SCOPE,
+            ]
+            .map(String::from)
+            .to_vec(),
             since_days: Some(DEFAULT_OUTLOOK_SYNC_DAYS),
         }
     }
@@ -75,9 +81,27 @@ pub struct Tokens {
     pub refresh_token: String,
     /// 访问令牌过期的 Unix 时间（秒）。
     pub expires_at: u64,
+    /// 服务端确认授予的权限（空格分隔）。旧版保存的令牌没有这一项，视为没有日历权限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
+/// 读取日历的权限。较早登录的账号没有授予它；刷新令牌时不能请求未授予的权限，
+/// 所以这些账号照常同步邮件，重新连接后才能查看日历。
+pub const CALENDAR_SCOPE: &str = "Calendars.Read";
+
 impl Tokens {
+    /// 是否已授予某项权限（不区分大小写，兼容 `https://graph.microsoft.com/…` 的完整写法）。
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scope.as_deref().is_some_and(|granted| {
+            granted.split_whitespace().any(|s| {
+                s.rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(scope))
+            })
+        })
+    }
+
     pub fn is_expired(&self) -> bool {
         now_secs() + 60 >= self.expires_at
     }
@@ -165,7 +189,8 @@ impl PendingLogin {
     /// 等待浏览器带着授权码跳回（最长 `timeout`），再换取令牌。
     pub fn finish(self, config: &OutlookConfig, timeout: Duration) -> Result<Tokens, SyncError> {
         let code = self.wait_for_code(timeout)?;
-        exchange(
+        let requested = config.scopes.join(" ");
+        let mut tokens = exchange(
             config,
             &[
                 ("client_id", config.client_id.as_str()),
@@ -173,9 +198,13 @@ impl PendingLogin {
                 ("code", code.as_str()),
                 ("redirect_uri", self.redirect_uri.as_str()),
                 ("code_verifier", self.pkce.verifier.as_str()),
-                ("scope", config.scopes.join(" ").as_str()),
+                ("scope", requested.as_str()),
             ],
-        )
+        )?;
+        if tokens.scope.is_none() {
+            tokens.scope = Some(requested);
+        }
+        Ok(tokens)
     }
 
     /// 浏览器常会预先打开不发送请求的空连接，所以所有连接都以非阻塞方式轮询，
@@ -280,16 +309,28 @@ fn read_request((stream, buf): &mut (TcpStream, Vec<u8>)) -> Request {
 }
 
 /// 用刷新令牌换取新的令牌（刷新令牌只能用一次，需保存新的）。
+/// 只请求这份令牌已经授予过的日历权限，以免旧账号因未同意的新权限而无法刷新、连邮件也同步不了。
 pub fn refresh(config: &OutlookConfig, tokens: &Tokens) -> Result<Tokens, SyncError> {
-    exchange(
+    let scopes: Vec<&str> = config
+        .scopes
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.eq_ignore_ascii_case(CALENDAR_SCOPE) || tokens.has_scope(CALENDAR_SCOPE))
+        .collect();
+    let requested = scopes.join(" ");
+    let mut fresh = exchange(
         config,
         &[
             ("client_id", config.client_id.as_str()),
             ("grant_type", "refresh_token"),
             ("refresh_token", tokens.refresh_token.as_str()),
-            ("scope", config.scopes.join(" ").as_str()),
+            ("scope", requested.as_str()),
         ],
-    )
+    )?;
+    if fresh.scope.is_none() {
+        fresh.scope = Some(requested);
+    }
+    Ok(fresh)
 }
 
 #[derive(Deserialize)]
@@ -297,6 +338,8 @@ struct TokenResponse {
     access_token: String,
     refresh_token: String,
     expires_in: u64,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn exchange(config: &OutlookConfig, form: &[(&str, &str)]) -> Result<Tokens, SyncError> {
@@ -324,6 +367,7 @@ fn exchange(config: &OutlookConfig, form: &[(&str, &str)]) -> Result<Tokens, Syn
         access_token: t.access_token,
         refresh_token: t.refresh_token,
         expires_at: now_secs() + t.expires_in,
+        scope: t.scope,
     })
 }
 

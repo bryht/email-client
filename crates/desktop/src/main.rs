@@ -13,6 +13,7 @@
 mod account_panel;
 mod accounts;
 mod ai_panel;
+mod calendar;
 mod collection;
 mod composer;
 mod folders;
@@ -20,10 +21,12 @@ mod html;
 mod inbox;
 mod mailbox;
 mod newmsg;
+mod notify;
 mod reply;
 mod search;
 mod selftest;
 mod settings;
+mod tray;
 
 use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai::cli::{CliKind, Login};
@@ -45,7 +48,7 @@ const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
 const USAGE: &str = "用法：letterdesk-desktop [--mailbox 目录] [--account 账号.json] [--email 来信.eml ...] [--me 我的地址 ...] \
 [--draft 草稿.txt] [--backend claude|ollama|codex] [--model 模型] [--login api-key|subscription] \
-[--allow-unverified] [--my-name 名字] [--autopilot] [--selftest]";
+[--allow-unverified] [--my-name 名字] [--autopilot] [--hidden] [--selftest]";
 
 #[derive(Debug, Clone)]
 pub struct Args {
@@ -63,6 +66,8 @@ pub struct Args {
     pub ai: AiSettings,
     pub selftest: bool,
     pub restore_account: bool,
+    /// `--hidden`：启动后只在托盘中运行（开机自启使用）。
+    pub hidden: bool,
 }
 
 static ARGS: OnceLock<Args> = OnceLock::new();
@@ -128,6 +133,7 @@ fn parse_args() -> Result<Args, String> {
     let mut me: Vec<String> = Vec::new();
     let mut draft_path = None;
     let mut selftest = false;
+    let mut hidden = false;
     let mut ai = AiSettings {
         kind: CliKind::ClaudeCode,
         model: None,
@@ -181,6 +187,7 @@ fn parse_args() -> Result<Args, String> {
             "--my-name" => ai.my_name = Some(value(&mut it, "--my-name")?),
             "--autopilot" => ai.autopilot = true,
             "--selftest" => selftest = true,
+            "--hidden" => hidden = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -226,6 +233,7 @@ fn parse_args() -> Result<Args, String> {
         ai,
         selftest,
         restore_account,
+        hidden,
     })
 }
 
@@ -238,11 +246,14 @@ fn main() {
         }
     };
     let selftest = args.selftest;
+    let hidden = args.hidden;
     ARGS.set(args).expect("args set once");
 
     let window = WindowBuilder::new()
         .with_title("Letterdesk")
-        .with_inner_size(LogicalSize::new(1280.0, 820.0));
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        // 开机自启时只在托盘中运行，点托盘图标再显示窗口。
+        .with_visible(!(hidden && tray::SUPPORTED));
     let mut config = Config::new()
         .with_window(window)
         .with_menu(None)
@@ -250,6 +261,9 @@ fn main() {
         .with_navigation_handler(newmsg::intercept_navigation);
     if selftest {
         config = config.with_custom_head(selftest::HEAD_PROBE.to_string());
+    } else if tray::SUPPORTED {
+        // 关闭窗口时缩到托盘，继续定时收信；从托盘菜单退出。
+        config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
     }
     dioxus::LaunchBuilder::desktop()
         .with_cfg(config)
@@ -283,6 +297,21 @@ fn App() -> Element {
             }
         }
     });
+    // 被点击的新邮件通知（邮箱地址, 邮件标识），由当前邮箱界面打开这封邮件。
+    let mut activated = use_signal(|| None::<(String, String)>);
+    use_future(move || async move {
+        use futures_util::StreamExt;
+        let Some(mut clicks) = notify::take_activation_receiver() else {
+            return;
+        };
+        while let Some(target) = clicks.next().await {
+            tray::show_window();
+            activated.set(Some(target));
+        }
+    });
+    // 托盘菜单的“立即同步”。
+    let mut sync_request = use_signal(|| 0u64);
+    tray::use_tray(tray::SUPPORTED && !boot.selftest, move || sync_request += 1);
     let panel = dialog();
     let current = selected();
     let suggested = current
@@ -295,7 +324,7 @@ fn App() -> Element {
             signature: String::new(),
             dir: std::path::absolute(&dir).unwrap_or(dir),
         });
-    let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto} };
+    let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
         div { inert:panel.then_some(""), style:"display:contents", {view} }
         if panel {
@@ -323,6 +352,9 @@ fn MailboxSession(
     profiles: Vec<Profile>,
     dialog: Signal<bool>,
     mailto: Signal<Option<mail_store::compose::NewDraft>>,
+    mut activated: Signal<Option<(String, String)>>,
+    /// 托盘菜单每点一次“立即同步”加一。
+    sync_request: u64,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let collection = use_signal(|| Collection::new(&profiles, args));
@@ -345,6 +377,8 @@ fn MailboxSession(
     let mail = use_memo(move || Messages::collect(&batches.read()));
     let filed_items = use_memo(move || folders::collect(&filed.read()));
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
+    // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
+    let mut calendar_open = use_signal(|| false);
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
     // 上一次移回收件箱的结果，只在它所指的邮件（成功后为空）仍在阅读区时显示。
@@ -610,7 +644,9 @@ fn MailboxSession(
                         login,
                     ) {
                         Ok(result) => {
-                            updates.push((i, (result.messages, result.filed)));
+                            // 读取失败时不通知，邮件照常显示。
+                            let unread = mail_store::inbox_unread(dir).unwrap_or_default();
+                            updates.push((i, (result.messages, result.filed), unread));
                             result.status
                         }
                         Err(e) => format!("同步失败：{e}"),
@@ -629,9 +665,28 @@ fn MailboxSession(
                 Ok((updates, status, anchor, changed)) => {
                     if !updates.is_empty() {
                         let mut current = batches.write();
-                        for (i, (messages, now_filed)) in updates {
+                        let mut arrived = Vec::new();
+                        for (i, (messages, now_filed), unread) in updates {
+                            if let Some(account) = &collection.peek().sources[i].account {
+                                arrived.extend(notify::fresh_mail(
+                                    account.address(),
+                                    &current[i],
+                                    &messages,
+                                    &unread,
+                                    &collection.peek().me,
+                                ));
+                            }
                             current[i] = messages;
                             filed.write()[i] = now_filed;
+                        }
+                        // 窗口在前台时不打扰；关闭到托盘或在其他窗口工作时弹出系统通知。
+                        let window = dioxus::desktop::window();
+                        let watching = window.is_visible() && window.is_focused();
+                        if !arrived.is_empty()
+                            && !watching
+                            && !settings::Settings::load().mute_notifications
+                        {
+                            notify::show(&arrived);
                         }
                         if let Some(key) = anchor {
                             let mail = Messages::collect(&current);
@@ -698,6 +753,43 @@ fn MailboxSession(
             } else {
                 tick += 1;
             }
+        }
+    });
+
+    // 托盘菜单“立即同步”：与定时同步相同，先保存空闲的编辑器再同步。
+    let mut last_request = use_signal(|| sync_request);
+    use_effect(use_reactive!(|sync_request| {
+        if *last_request.peek() == sync_request {
+            return;
+        }
+        last_request.set(sync_request);
+        if conversations.peek().is_empty() {
+            sync.call((LoginMode::SavedOnly, None));
+        } else {
+            tick += 1;
+        }
+    }));
+
+    // 点击新邮件通知：回到邮件，打开这封邮件所在的对话。
+    use_effect(move || {
+        let Some((address, id)) = activated() else {
+            return;
+        };
+        activated.set(None);
+        let source = collection.peek().sources.iter().position(|s| {
+            s.account
+                .as_ref()
+                .is_some_and(|a| a.address().eq_ignore_ascii_case(&address))
+        });
+        let Some(source) = source else { return };
+        let key = MessageKey { source, id };
+        if let Some(i) = mail.peek().conversation_for(&key, &conversations.peek()) {
+            calendar_open.set(false);
+            folder_view.set(None);
+            folder_pick.set(None);
+            pinned.set(Some(key.clone()));
+            selected.set(i);
+            focus.set(Some(key));
         }
     });
 
@@ -821,7 +913,7 @@ fn MailboxSession(
                 }
             },
             on_message:move |i:usize| {initial.set(None); folder_pick.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
-            filed_items: items, folder_view, folder_pick, folder_status: shown_status,
+            filed_items: items, folder_view, folder_pick, folder_status: shown_status, calendar_open, calendar_revision: revision(),
             picked, picked_origin, can_restore, source_labels,
             on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
             syncing: syncing(), sync_status: sync_status(), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
@@ -889,6 +981,8 @@ fn MailboxView(
     can_restore: bool,
     source_labels: Vec<String>,
     on_restore: EventHandler<MessageKey>,
+    mut calendar_open: Signal<bool>,
+    calendar_revision: u64,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
@@ -1110,9 +1204,9 @@ fn MailboxView(
                             });
                         }, "写信" }
                 }
-                div { class: "rail-item active", "Mail" }
+                button { class: if calendar_open() { "rail-item" } else { "rail-item active" }, aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false), "Mail" }
                 div { class: "rail-item", "People" }
-                div { class: "rail-item", "Calendar" }
+                button { class: if calendar_open() { "rail-item active" } else { "rail-item" }, aria_pressed: "{calendar_open()}", disabled: syncing || sending() || ai_busy() || new_busy(), onclick: move |_| calendar_open.set(true), "Calendar" }
                 if !args.selftest {
                     button {class:"ghost small account-trigger",disabled:syncing || sending() || ai_busy() || new_busy(),onclick:move |_| {
                         spawn(async move {
@@ -1121,7 +1215,10 @@ fn MailboxView(
                     },"邮箱账号"}
                 }
             }
-            div { class: "conv-col",
+            if calendar_open() {
+                calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), revision: calendar_revision, managed }
+            }
+            div { class: "conv-col", hidden: calendar_open(),
                 if can_sync {
                     div { class: "sync-bar",
                         button {
@@ -1204,7 +1301,7 @@ fn MailboxView(
                 }
             }
             if folder_mode {
-                section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""),
+                section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""), hidden: calendar_open(),
                     folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
                         busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(), remote_images,
                         on_restore: move |k| {
@@ -1219,7 +1316,7 @@ fn MailboxView(
                     }
                 }
             }
-            section { class: "reader", inert: syncing.then_some(""), hidden: folder_mode,
+            section { class: "reader", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
                 Timeline {
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
@@ -1266,10 +1363,10 @@ fn MailboxView(
                 }
             }
             if let Some(panel) = new_panel {
-                section { class: "compose", inert: syncing.then_some(""), aria_label: "新邮件", {panel} }
+                section { class: "compose", inert: syncing.then_some(""), aria_label: "新邮件", hidden: calendar_open(), {panel} }
             } else {
             // 查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
-            section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode,
+            section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
                 h2 { "回复 {active_email.from.display_name()}" }
                 if let Some(address) = origins.get(active) { div {class:"meta", "发件邮箱 {address}"} }
                 if let Some(err) = save_error.read().as_ref() {

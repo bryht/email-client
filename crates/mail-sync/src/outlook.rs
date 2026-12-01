@@ -110,7 +110,14 @@ impl OutlookClient {
                     "Authorization",
                     &format!("Bearer {}", self.tokens.access_token),
                 )
-                .header("Prefer", &format!("odata.maxpagesize={}", self.page_size))
+                // 日历时间按 UTC 返回，由界面换算为本地时间；邮件的时间字段本来就是 UTC。
+                .header(
+                    "Prefer",
+                    &format!(
+                        "odata.maxpagesize={}, outlook.timezone=\"UTC\"",
+                        self.page_size
+                    ),
+                )
                 .call()
                 .map_err(|e| SyncError::Network(e.to_string()))?;
             if res.status().as_u16() == 401 && attempt == 0 {
@@ -242,6 +249,58 @@ impl OutlookClient {
                 "delta 响应既没有 nextLink 也没有 deltaLink".into(),
             ))
         }
+    }
+
+    /// 读取 `[from, to)` 内的日历事件（展开重复事件），按开始时间排序。
+    /// 令牌没有日历权限时返回提示重新连接的错误。
+    pub fn calendar_view(
+        &mut self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<crate::calendar::CalendarEvent>, SyncError> {
+        use crate::calendar::{iso, parse_event};
+        let mut url = format!(
+            "{}/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$orderby=start/dateTime&$select=id,subject,start,end,isAllDay,location,organizer,showAs,isCancelled",
+            self.config.graph,
+            iso(from),
+            iso(to)
+        );
+        let mut events = Vec::new();
+        loop {
+            let mut res = self.get(&url)?;
+            let status = res.status().as_u16();
+            let page: Value = res
+                .body_mut()
+                .read_json()
+                .map_err(|e| SyncError::Protocol(e.to_string()))?;
+            match status {
+                200 => {}
+                401 | 403 => {
+                    return Err(SyncError::Auth(
+                        "此账号尚未授权读取日历，请在“邮箱账号”中重新连接".into(),
+                    ));
+                }
+                _ => {
+                    let code = page["error"]["code"].as_str().unwrap_or("unknown");
+                    return Err(SyncError::Protocol(format!(
+                        "读取日历失败（HTTP {status}：{code}）"
+                    )));
+                }
+            }
+            events.extend(
+                page["value"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(parse_event),
+            );
+            match page["@odata.nextLink"].as_str() {
+                Some(next) => url = next.to_owned(),
+                None => break,
+            }
+        }
+        events.sort_by_key(|e| (e.start, e.end));
+        Ok(events)
     }
 
     /// 邮箱中是否有这个 well-known 文件夹（部分组织邮箱没有“存档”）。

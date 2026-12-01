@@ -261,6 +261,7 @@ mod tests {
             access_token: "a".into(),
             refresh_token: "r".into(),
             expires_at: 42,
+            scope: None,
         };
         assert_eq!(
             load_outlook_tokens(&store, "Lin@Example.com").unwrap(),

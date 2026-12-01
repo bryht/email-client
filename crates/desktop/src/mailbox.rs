@@ -452,6 +452,9 @@ pub fn sync(
     if let Some(error) = errors.first() {
         status.push_str(&format!("；{} 份草稿未同步：{error}", errors.len()));
     }
+    // Outlook 账号顺便刷新日历缓存；失败（例如较早登录的账号没有日历权限）不影响邮件同步，
+    // 打开 Calendar 时会显示原因。
+    let _ = connection.sync_calendar(dir);
     let (mut messages, mut filed) = (Vec::new(), Vec::new());
     for (email, id) in snapshot.messages {
         match snapshot.filed.get(&id) {

@@ -4,11 +4,13 @@
 //! - [`outlook`]：Microsoft Graph 按文件夹增量同步、下载原文；
 //! - [`credentials`]：令牌与应用专用密码存入系统凭据管理器；
 //! - [`gmail`]：Gmail 的 IMAP 增量同步（按 X-GM-MSGID 去重）与 SMTP 发信；
-//! - [`maildir`]：把邮件和同步状态写入本地 SQLite 邮箱。
+//! - [`maildir`]：把邮件和同步状态写入本地 SQLite 邮箱；
+//! - [`calendar`]：Outlook 日历（只读）与本地缓存。
 //!
 //! 可以对着 `mock-servers` 的模拟服务开发与测试，换成真实地址即可连接真实账号。
 
 pub mod account;
+pub mod calendar;
 pub mod compose;
 pub mod credentials;
 pub mod gmail;

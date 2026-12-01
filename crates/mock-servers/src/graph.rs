@@ -10,6 +10,8 @@
 //!   （`Prefer: odata.maxpagesize=N`、`@odata.nextLink`），最后一页给 `@odata.deltaLink`；
 //!   带 `$deltatoken` 时只返回变化，删除的邮件以 `@removed` 表示
 //! - `GET  /v1.0/me/mailFolders/{folder}`：文件夹是否存在
+//! - `GET  /v1.0/me/calendarView?startDateTime=…&endDateTime=…`：日历事件（UTC，分页），
+//!   令牌没有 `Calendars.Read` 时返回 403；刷新令牌时请求未同意的权限返回 `invalid_grant`
 //! - `GET  /v1.0/me/messages/{id}`、`GET /v1.0/me/messages/{id}/$value`（MIME 原文）
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
@@ -53,7 +55,8 @@ struct CodeGrant {
 #[derive(Default)]
 struct AuthState {
     codes: HashMap<String, CodeGrant>,
-    access: HashSet<String>,
+    /// 访问令牌 → 授予的权限（空格分隔）。
+    access: HashMap<String, String>,
     refresh: HashMap<String, String>,
     /// 下一次发送时服务器照常发出，但返回 503（模拟“已发出但客户端没收到确认”）。
     drop_next_send: bool,
@@ -270,18 +273,35 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
     }
 
     // ---- Graph：需要有效的访问令牌 ----
-    let authorized = bearer(&request).is_some_and(|t| {
+    let granted = bearer(&request).and_then(|t| {
         auth.lock()
             .unwrap_or_else(|e| e.into_inner())
             .access
-            .contains(&t)
+            .get(&t)
+            .cloned()
     });
-    if !authorized {
+    let Some(granted) = granted else {
         let _ = request.respond(graph_error(
             401,
             "InvalidAuthenticationToken",
             "Access token is empty, invalid or expired.",
         ));
+        return;
+    };
+    if segments.as_slice() == ["v1.0", "me", "calendarView"] {
+        let allowed = granted
+            .split_whitespace()
+            .any(|s| s.eq_ignore_ascii_case("Calendars.Read"));
+        let response = if allowed {
+            calendar_view(mailbox, &params, page_size(&request), base)
+        } else {
+            graph_error(
+                403,
+                "ErrorAccessDenied",
+                "Access is denied. Check credentials and try again.",
+            )
+        };
+        let _ = request.respond(response);
         return;
     }
 
@@ -566,7 +586,24 @@ fn token_endpoint(
             grant.scope
         }
         "refresh_token" => match state.refresh.remove(get("refresh_token")) {
-            Some(scope) => scope,
+            // 与微软一致：刷新时不能请求用户没有同意过的权限。
+            Some(scope) => {
+                let granted: HashSet<String> =
+                    scope.split_whitespace().map(str::to_lowercase).collect();
+                let missing = get("scope")
+                    .split_whitespace()
+                    .filter(|s| !matches!(*s, "offline_access" | "openid" | "profile" | "email"))
+                    .find(|s| !granted.contains(&s.to_lowercase()));
+                if let Some(missing) = missing {
+                    let refresh = get("refresh_token").to_owned();
+                    state.refresh.insert(refresh, scope);
+                    return oauth_error(
+                        "invalid_grant",
+                        &format!("AADSTS65001: The user has not consented to {missing}"),
+                    );
+                }
+                scope
+            }
             None => return oauth_error("invalid_grant", "AADSTS70000: refresh token is invalid"),
         },
         other => {
@@ -576,15 +613,19 @@ fn token_endpoint(
             );
         }
     };
+    // 访问令牌只带本次请求的权限；刷新令牌保留用户同意过的全部权限。
+    let issued = Some(get("scope"))
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| scope.clone(), str::to_owned);
     let access = token();
     let refresh = token();
-    state.access.insert(access.clone());
+    state.access.insert(access.clone(), issued.clone());
     state.refresh.insert(refresh.clone(), scope.clone());
     json_response(
         200,
         &json!({
             "token_type": "Bearer",
-            "scope": scope,
+            "scope": issued,
             "expires_in": 3600,
             "access_token": access,
             "refresh_token": refresh,
@@ -648,6 +689,80 @@ fn delta(
         body["@odata.deltaLink"] = json!(format!("{link}?$deltatoken={upto}"));
     }
     json_response(200, &body)
+}
+
+/// `calendarView`：与 `[startDateTime, endDateTime)` 重叠的事件，时间按 UTC 返回，分页。
+/// `$skip` 用于分页（真实服务使用不透明的 `$skiptoken`）。
+fn calendar_view(
+    mailbox: &Mailbox,
+    params: &HashMap<String, String>,
+    page: usize,
+    base: &str,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let parse = |k: &str| params.get(k).and_then(|v| parse_iso(v));
+    let (Some(from), Some(to)) = (parse("startDateTime"), parse("endDateTime")) else {
+        return graph_error(
+            400,
+            "ErrorInvalidParameter",
+            "startDateTime and endDateTime are required",
+        );
+    };
+    let skip: usize = params
+        .get("$skip")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut events: Vec<_> = mailbox
+        .events()
+        .into_iter()
+        .filter(|e| e.start < to && e.end.max(e.start + 1) > from)
+        .collect();
+    events.sort_by_key(|e| (e.start, e.end));
+    let time = |ts: i64| {
+        let iso = iso8601(ts);
+        json!({ "dateTime": format!("{}.0000000", iso.trim_end_matches('Z')), "timeZone": "UTC" })
+    };
+    let items: Vec<Value> = events
+        .iter()
+        .skip(skip)
+        .take(page)
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "subject": e.subject,
+                "isAllDay": e.all_day,
+                "start": time(e.start),
+                "end": time(e.end),
+                "location": { "displayName": e.location },
+                "organizer": { "emailAddress": { "name": e.organizer } },
+                "showAs": e.show_as,
+                "isCancelled": e.cancelled,
+            })
+        })
+        .collect();
+    let mut body = json!({ "value": items });
+    if skip + page < events.len() {
+        let query: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("startDateTime", &params["startDateTime"])
+            .append_pair("endDateTime", &params["endDateTime"])
+            .append_pair("$skip", &(skip + page).to_string())
+            .finish();
+        body["@odata.nextLink"] = json!(format!("{base}/v1.0/me/calendarView?{query}"));
+    }
+    json_response(200, &body)
+}
+
+/// `2026-12-01T00:00:00Z`（秒及以下可省略小数）→ Unix 秒。
+fn parse_iso(value: &str) -> Option<i64> {
+    let (date, clock) = value.trim_end_matches('Z').split_once('T')?;
+    let mut d = date.split('-').filter_map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()?, d.next()?, d.next()?);
+    let mut c = clock
+        .split('.')
+        .next()?
+        .split(':')
+        .filter_map(|p| p.parse::<i64>().ok());
+    let (h, min, s) = (c.next()?, c.next()?, c.next().unwrap_or(0));
+    Some(crate::store::days_to_ts(y, m as u32, day as u32) + h * 3600 + min * 60 + s)
 }
 
 /// 生成 MIME 时的线程信息。

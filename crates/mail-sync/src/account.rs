@@ -496,6 +496,40 @@ impl SyncConnection<'_> {
         }
     }
 
+    /// 读取一段日程。只有 Outlook 账号有日历；Gmail 返回 None（1.0 不支持 Google 日历）。
+    pub fn calendar(
+        &mut self,
+        from: i64,
+        to: i64,
+    ) -> Result<Option<Vec<crate::calendar::CalendarEvent>>, SyncError> {
+        match &mut self.provider {
+            Provider::Gmail(_) => Ok(None),
+            Provider::Outlook(client) => client.calendar_view(from, to).map(Some),
+        }
+    }
+
+    /// 刷新邮箱目录中的日历缓存（默认范围）。Gmail 账号不做任何事。
+    pub fn sync_calendar(
+        &mut self,
+        dir: &Path,
+    ) -> Result<Option<crate::calendar::CalendarCache>, SyncError> {
+        use crate::calendar::{CalendarCache, default_window, now, save_cache};
+        let fetched_at = now();
+        let (from, to) = default_window(fetched_at);
+        let Some(events) = self.calendar(from, to)? else {
+            return Ok(None);
+        };
+        let cache = CalendarCache {
+            account: self.account.address().to_owned(),
+            from,
+            to,
+            fetched_at,
+            events,
+        };
+        save_cache(dir, &cache)?;
+        Ok(Some(cache))
+    }
+
     fn open_store(&self, dir: &Path) -> Result<mail_store::Store, SyncError> {
         let mut store = mail_store::Store::open(dir)?;
         let provider = match self.provider {

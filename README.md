@@ -154,12 +154,39 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 |---|---|---|
 | M0 | AI 命令行原型 | 完成；Ollama 安全验收、Codex、Windows 上真实 npm 版 `claude` 待补测 |
 | M1 | 桌面界面原型：写信框、HTML 邮件隔离 | 进行中：两项高风险设计已验证；Windows / macOS 上的链接、撤销、输入法与自检待验证 |
-| M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 基本完成：模拟服务全部通过；个人 Outlook.com 真实登录与首次同步已通过；Gmail、Microsoft 365 真实账号待验收 |
+| M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 基本完成：模拟服务全部通过，含“归档”“垃圾邮件”“已删除”文件夹区；个人 Outlook.com 真实登录与首次同步已通过；Gmail、Microsoft 365 真实账号待验收 |
 | M3 | 发信与草稿同步 | 进行中：回信、新邮件、转发、`mailto:`、草稿双向同步和发件别名已通过模拟服务；真实账号发信与草稿验收待做 |
-| M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 进行中：多账号、统一视图、按账号签名、后台定时同步已完成；日历、通知与托盘待做 |
+| M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 基本完成：多账号、统一视图、按账号签名、后台定时同步、Outlook 日历、新邮件通知、托盘与开机自启已实现；真实 Outlook 日历授权、托盘菜单和开机自启待实机验收，通知点击打开邮件要等安装包注册应用身份 |
 | M5 | 签名安装包，GitHub Releases 与 winget 发布 | 未开始 |
 
-### 最近进展（2026-12-01）：首次同步进度与中断恢复
+### 最近进展（2026-12-01）：Outlook 日历、新邮件通知、托盘与开机自启
+
+**Outlook 日历（只读）。** 点左侧的 Calendar 按周（周一开始）查看日程，可切换上一周、本周、下一周并手动刷新。时间换算为本地时区；全天事件按日期显示，可跨多天；已取消的事件划掉，暂定、外出、空闲、在别处办公带标记。多个邮箱时注明来源，Gmail 账号注明日历暂不显示。显示日历时邮件各栏隐藏，编辑器和草稿保留。
+
+- 每次同步时，Outlook 账号顺带用 Graph `calendarView` 刷新日历，范围为今天前 7 天到后 60 天，缓存到邮箱目录的 `calendar.json`（先写临时文件再改名），离线也能查看。翻到范围以外的周时直接读取服务器。请求带 `Prefer: outlook.timezone="UTC"`，由界面换算本地时间。
+- 登录时多申请 `Calendars.Read`。令牌记录服务端授予的权限（`Tokens.scope`）。刷新令牌时只请求已授予的日历权限：较早登录的账号如果请求未同意的权限，微软会拒绝刷新，连邮件也无法同步。所以这些账号照常同步邮件，日历提示“请在‘邮箱账号’中重新连接”，重新连接后即可读取。
+- 模拟 Graph 服务新增 `calendarView`（UTC、分页），按访问令牌的权限返回 403；刷新时请求未同意的权限返回 `invalid_grant`（AADSTS65001），与微软一致。`crates/mail-sync/tests/calendar.rs` 覆盖分页、全天事件、已取消事件、缓存，以及“旧登录照常同步邮件、重新连接后读取日历”。
+
+**新邮件通知。** 同步后，收件箱中新出现、未读、且不是自己发出的邮件弹出系统通知：一封时写发件人和主题，多封时合并为“N 封新邮件”。窗口在前台时不弹；某个邮箱首次同步（同步前为空）时不弹。可在托盘菜单关闭，设置保存在 `settings.json` 的 `mute_notifications`。Windows 上用 Toast；其他平台暂不显示。安装包注册 Letterdesk 自己的 AppUserModelID 之前，通知借用 PowerShell 的身份，显示为“Windows PowerShell”。
+
+**托盘与开机自启（Windows）。** 关闭窗口后缩到托盘（`WindowCloseBehaviour::WindowHides`），继续定时收信；左键点托盘图标回到窗口。托盘菜单：打开 Letterdesk、立即同步、新邮件通知、开机时启动、退出。开机自启在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中登记当前程序加 `--hidden`，启动后只在托盘中运行。托盘图标创建失败时恢复“关闭即退出”。macOS 和 Linux 保持关闭即退出。
+
+在 Windows 上用模拟服务实际确认过：日历周视图（本地时区、全天、取消、标记）；范围外的周读取失败时显示原因；关闭窗口后进程仍在、点托盘图标回到原界面；`--hidden` 启动只显示托盘图标；同步到新邮件后通知中心出现该通知（当时开着“勿扰”，没有弹出横幅）。
+
+**尚未验证或已知限制**：托盘右键菜单和“开机时启动”的注册表写入未实机点过；从通知中心点击借用 PowerShell 身份的通知不会回到 Letterdesk（横幅点击未测）；真实 Outlook.com / Microsoft 365 的日历授权（组织账号可能需要管理员同意）；程序已在托盘中时再次启动会开出第二个进程；按人列表为空时的界面没有 Calendar 入口。
+
+### 文件夹区：归档、垃圾邮件、已删除（2026-12-01）
+
+左栏底部有三个入口，显示各自的封数。点开后左栏列出该文件夹的邮件，阅读区显示原文和“移回收件箱”按钮（垃圾邮件为“不是垃圾邮件，移回收件箱”，已删除为“恢复到收件箱”）。查看文件夹时隐藏回信面板，编辑器和草稿保留。按人列表为空（例如邮件全部归档）时仍可打开文件夹区。
+
+- **同步**：Outlook 增加 `archive`、`junkemail`、`deleteditems` 三个 delta 文件夹，邮箱没有“存档”时（部分组织邮箱）跳过并在下次同步再检查。Gmail 按 SPECIAL-USE 找 `\Junk`、`\Trash`；归档邮件在“所有邮件”中用 `X-GM-RAW "-in:inbox -in:sent -in:drafts -in:chats"` 筛出。时间范围与其他文件夹相同。
+- **存储**：检查点的 `filed` 记下每个文件夹的邮件键，与该文件夹的同步一起提交。`visit_placed` 返回每封邮件的位置（对话、草稿或三个文件夹之一），按人列表只用对话中的邮件。草稿同步仍把文件夹区的邮件当作原信，原信被归档后回信草稿照常同步。
+- **搜索**：本地搜索包括归档，不含垃圾邮件和已删除；归档结果带“归档”标记，点开在阅读区单独显示。
+- **移回收件箱**：Outlook 用 `POST /me/messages/{id}/move`（移动后 id 改变）。Gmail 对归档邮件 `UID COPY` 到收件箱，即加上收件箱标签：从“所有邮件”移出会删除邮件。垃圾邮件和已删除用 `UID MOVE`。都要核对 UIDVALIDITY，完成后立即同步该邮箱。
+
+`crates/mail-sync/tests/folders.rs` 对两套模拟服务走完整流程。模拟服务新增 `UID COPY`/`UID MOVE`、Graph `move` 和管理接口 `POST /mock/file/{id}/{folder}`（原地移动，便于演示和验收脚本）。在 Windows 上实际操作过三个文件夹、移回收件箱，以及从搜索结果打开归档邮件。
+
+### 首次同步进度与中断恢复（2026-12-01）
 
 Outlook 首次同步把每页邮件、未读状态、草稿索引和下一页地址一起提交到 SQLite，收到最后一页才保存增量同步地址。Gmail 每批取最多 50 个 UID，并记录已下载的邮件；需要清理旧 UID 时仍按文件夹提交。账号清单与凭据在首次同步成功后保存，中断后须重新连接同一邮箱。桌面按钮显示本次下载数，重新连接时从零计数。
 
@@ -185,10 +212,12 @@ Gmail 和 Outlook 模拟测试覆盖了两台设备恢复草稿、用别名回�
 
 ### 下一步
 
-1. 继续真实 Outlook.com 验收：重启后复用登录、后台续期、回信与新邮件发送、草稿跨设备同步、服务器搜索。
+1. 继续真实 Outlook.com 验收：重启后复用登录、后台续期、回信与新邮件发送、草稿跨设备同步、服务器搜索；重新连接后授权并读取日历。
 2. 用真实 Gmail 和 Microsoft 365 账号验收首次授权、续期、草稿（含 Gmail 网页版是否保留 `X-Letterdesk-Draft` 信头）和回信。
 3. 用真实邮箱的已授权别名各发一封测试邮件，在收件端核对 From，并检查网页草稿箱。
-4. 左栏底部的“归档”“垃圾邮件”“已删除”文件夹区（PLAN 第 2 节“文件夹”）。
+4. 实机检查托盘右键菜单（立即同步、通知开关、开机时启动、退出）和重启后的开机自启。
+5. 在真实 Gmail 和 Outlook 上验收文件夹区：网页版归档、标为垃圾邮件、删除后同步，再从 Letterdesk 移回收件箱；确认 Gmail 的 `X-GM-RAW` 归档查询与网页版一致。
+6. 单实例：程序已在托盘中时，再次启动应唤出已有窗口而不是开新进程。
 
 M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可在具备条件的环境中随时补做。
 
@@ -209,6 +238,11 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 1. 发件别名的真实邮箱投递验收。
 2. Outlook 首次发送尚未同步过的本地草稿时，若新建服务端草稿后发送失败，重试还需关联该草稿。
 3. 密送、自己添加附件；邮箱为空（首次连接的空邮箱）时界面不显示“写信”。
+
+**M4**：
+1. 通知点击回到对应邮件：安装包（M5）注册 AppUserModelID 和通知激活方式后，改用 Letterdesk 自己的身份。
+2. 按人列表为空时的界面补上 Calendar 入口。
+3. 为文件夹区和日历补 Linux 桌面验收脚本（参照 `scripts/desktop-search-test.py`，用 `/mock/file` 和模拟日历事件），加入 CI。
 
 **其他**：
 - HTTPS 目前使用 ureq 内置的 Mozilla 根证书，计划改为系统证书库（企业网络常有自定义根证书）。
@@ -252,8 +286,8 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 
 ### 收信同步（`crates/mail-sync`）
 
-- **Outlook**：`oauth.rs` 授权码 + PKCE，在回环地址随机端口监听回调（非阻塞轮询，见“最近进展”），校验 `state`，刷新令牌；申请委托权限 `User.Read`、`Mail.ReadWrite`、`Mail.Send`、`offline_access`，桌面与命令行内置 Letterdesk 的公共客户端 ID（构建时可用 `LETTERDESK_OUTLOOK_CLIENT_ID` 覆盖）。`outlook.rs` 按文件夹（收件箱、已发送、草稿）走 Graph delta 增量同步，首次默认最近 7 天，跟随 nextLink、保存 deltaLink，下载 MIME 原文；令牌过期或 401 时刷新重试一次。
-- **Gmail**（`gmail.rs`）：async-imap，按 SPECIAL-USE 找收件箱、已发送和草稿，不同步“所有邮件”以免重复；以 `X-GM-MSGID` 去重；按 UID 增量同步，`UIDVALIDITY` 变化时重同步该文件夹；默认最近 90 天。真实 Gmail 走 993/465 TLS（rustls + ring），明文只用于本机模拟服务。
+- **Outlook**：`oauth.rs` 授权码 + PKCE，在回环地址随机端口监听回调（非阻塞轮询，见“最近进展”），校验 `state`，刷新令牌；申请委托权限 `User.Read`、`Mail.ReadWrite`、`Mail.Send`、`Calendars.Read`、`offline_access`；令牌记下服务端授予的权限，刷新时只请求已授予的日历权限（见“最近进展”）。桌面与命令行内置 Letterdesk 的公共客户端 ID（构建时可用 `LETTERDESK_OUTLOOK_CLIENT_ID` 覆盖）。`outlook.rs` 按文件夹（收件箱、已发送、草稿，以及存档、垃圾邮件、已删除邮件）走 Graph delta 增量同步，首次默认最近 7 天，跟随 nextLink、保存 deltaLink，下载 MIME 原文；令牌过期或 401 时刷新重试一次。
+- **Gmail**（`gmail.rs`）：async-imap，按 SPECIAL-USE 找收件箱、已发送、草稿、垃圾邮件和已删除；“所有邮件”只用 `X-GM-RAW` 筛出归档的邮件，以免重复下载；以 `X-GM-MSGID` 去重；按 UID 增量同步，`UIDVALIDITY` 变化时重同步该文件夹；默认最近 90 天。真实 Gmail 走 993/465 TLS（rustls + ring），明文只用于本机模拟服务。
 - **本地存储**（`crates/mail-store`）：每个邮箱目录一份 `letterdesk.sqlite3`，原始 MIME 和该文件夹的同步检查点在同一事务中提交，出错一起回滚。首次打开旧目录时导入 `.eml` 和 `sync-state.json`；旧 Outlook 文件名可能丢失原始 ID 时重新列出文件夹恢复。
 - **凭据**（`credentials.rs`）：`keyring` 3（Windows 凭据管理器、macOS 钥匙串、Linux Secret Service），服务名 `Letterdesk`，条目 `outlook:<地址>` / `gmail:<地址>`，长值分段保存（见“最近进展”）。每次同步后保存轮换后的刷新令牌。Gmail 应用专用密码按“环境变量 `LETTERDESK_GMAIL_APP_PASSWORD` → 凭据管理器 → 提示输入”取得，不放在命令行参数里。已在真实 gnome-keyring 下验证第二次起不再登录或输入密码。
 - **账号文件**（`account.rs`）：JSON 只写连接信息，例如 `{"kind":"outlook","address":"…","client_id":"…","days":7}`、`{"kind":"gmail","address":"…","mock":"127.0.0.1:1143:1025","days":0}`。桌面的 `accounts.json`（配置目录）记录各账号的连接信息、缓存目录、签名和当前视图。
@@ -270,9 +304,16 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 
 ### 搜索
 
-- **本地搜索**：左栏搜索框，停顿约 0.15 秒后后台查询，结果按时间倒序并高亮命中词；点结果打开所在对话并展开该邮件。每个词都要出现在主题、发件人/收件人/抄送或正文中，不区分大小写，双引号包住的词组按原样匹配，中英文按子串查找。
+- **本地搜索**：左栏搜索框，停顿约 0.15 秒后后台查询，结果按时间倒序并高亮命中词；点结果打开所在对话并展开该邮件。归档的邮件也在结果中（带“归档”标记，在阅读区单独打开）；垃圾邮件、已删除和草稿不搜。每个词都要出现在主题、发件人/收件人/抄送或正文中，不区分大小写，双引号包住的词组按原样匹配，中英文按子串查找。
 - **索引**（`mail-store/src/search.rs`）：SQLite FTS5 trigram 索引，与邮件写入在同一事务中更新；不足三个字符的词改用 LIKE。没有数据库的目录在内存中建立同样的索引。
 - **服务器搜索**：配置了账号时可“在服务器上搜索更早邮件”。Gmail 在“所有邮件”中用 `X-GM-RAW`（排除草稿），Outlook 用 Graph `$search`；每个账号取最新 50 封，只下载本地没有的邮件并写入数据库，之后增量同步不会删除它们。
+
+### 文件夹区、日历、通知与托盘
+
+- **文件夹区**（`desktop/src/folders.rs`）：检查点 `filed` 记录归档、垃圾邮件、已删除中的邮件键；桌面按 `mail_store::visit_placed` 的位置把这些邮件从按人列表中分出。“移回收件箱”经 `SyncConnection::restore_to_inbox` 完成后同步该邮箱。
+- **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 chrono 按本地时区划分周和天，全天事件按日期判断。
+- **通知**（`desktop/src/notify.rs`）：`fresh_mail` 比较同步前后的邮件和收件箱未读标记，选出要通知的邮件；Windows 用 `tauri-winrt-notification` 显示 Toast。
+- **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。
 
 ## 许可证
 

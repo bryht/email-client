@@ -68,12 +68,28 @@ impl StoredMessage {
     }
 }
 
+/// 一项日历事件（Graph 模拟服务的 `calendarView` 使用）。时间为 UTC 秒；
+/// 全天事件的开始和结束为当天 00:00 UTC，结束日期不含当天。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockEvent {
+    pub id: String,
+    pub subject: String,
+    pub start: i64,
+    pub end: i64,
+    pub all_day: bool,
+    pub location: String,
+    pub organizer: String,
+    pub show_as: String,
+    pub cancelled: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct MailboxData {
     pub owner: String,
     pub owner_name: String,
     pub messages: Vec<StoredMessage>,
     pub version: u64,
+    pub events: Vec<MockEvent>,
 }
 
 /// 线程安全的共享邮箱。
@@ -196,6 +212,41 @@ impl Mailbox {
                 m.seen = true;
             }
         })
+    }
+
+    /// 加入一项日历事件，返回它的 id。
+    pub fn add_event(&self, subject: &str, start: i64, end: i64, all_day: bool) -> String {
+        let mut d = self.lock();
+        let id = format!("AAMkEV{:08}", d.events.len() + 1);
+        let organizer = d.owner_name.clone();
+        d.events.push(MockEvent {
+            id: id.clone(),
+            subject: subject.into(),
+            start,
+            end,
+            all_day,
+            location: String::new(),
+            organizer,
+            show_as: "busy".into(),
+            cancelled: false,
+        });
+        id
+    }
+
+    /// 修改一项日历事件（例如地点、取消）。
+    pub fn edit_event(&self, id: &str, f: impl FnOnce(&mut MockEvent)) -> bool {
+        let mut d = self.lock();
+        match d.events.iter_mut().find(|e| e.id == id) {
+            Some(e) => {
+                f(e);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn events(&self) -> Vec<MockEvent> {
+        self.lock().events.clone()
     }
 
     /// 原地移到另一个文件夹，保留已读状态和标识（Gmail 的标签语义：X-GM-MSGID 不变）。

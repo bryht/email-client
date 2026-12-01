@@ -1,6 +1,7 @@
 //! 本地设置：保存在系统的配置目录中（可用环境变量 `LETTERDESK_CONFIG_DIR` 覆盖）。
 //!
-//! 目前只保存“自动分析”的选择：按 AI 连接分别记录。没有记录时，界面会先询问用户。
+//! 保存“自动分析”的选择（按 AI 连接分别记录，没有记录时界面会先询问用户），
+//! 以及是否显示新邮件通知。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +12,9 @@ pub struct Settings {
     /// 连接标识 → 是否开启自动分析。
     #[serde(default)]
     pub auto_analyze: BTreeMap<String, bool>,
+    /// 关闭新邮件的系统通知（默认显示）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute_notifications: bool,
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
