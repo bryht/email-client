@@ -15,6 +15,7 @@ mod accounts;
 mod ai_panel;
 mod collection;
 mod composer;
+mod folders;
 mod html;
 mod inbox;
 mod mailbox;
@@ -27,7 +28,7 @@ mod settings;
 use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai::cli::{CliKind, Login};
 use ai_panel::{AiPanel, AiSettings};
-use collection::{Collection, MessageKey, Messages, Source};
+use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
 use composer::{Composer, write_editor_html};
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
@@ -78,24 +79,32 @@ fn stem(path: &Path) -> String {
 }
 
 /// 同步邮箱优先读 SQLite；普通 .eml 目录仍可直接浏览。
-pub fn load_mailbox(dir: &Path) -> Result<Vec<(Email, String)>, String> {
+/// 返回组成按人列表的邮件，以及归档、垃圾邮件和已删除中的邮件。
+pub fn load_mailbox(dir: &Path) -> Result<(Batch, FiledBatch), String> {
     let mut emails = Vec::new();
-    let stored = mail_store::visit_mailbox(dir, |key, raw, location| {
-        if location.is_some() {
+    let mut filed = Vec::new();
+    let stored = mail_store::visit_placed(dir, |key, raw, place| {
+        if matches!(place, mail_store::Place::Draft(_)) {
             return;
         }
         match Email::parse(&raw) {
             Ok(email) => {
                 // 逻辑键沿用 .eml 扩展名；Graph ID 自身可以包含点或路径分隔符。
-                let id = key.rsplit_once('.').map_or(key.as_str(), |(id, _)| id);
-                emails.push((email, id.to_owned()));
+                let id = key
+                    .rsplit_once('.')
+                    .map_or(key.as_str(), |(id, _)| id)
+                    .to_owned();
+                match place {
+                    mail_store::Place::Filed(folder) => filed.push((folder, email, id)),
+                    _ => emails.push((email, id)),
+                }
             }
             Err(e) => eprintln!("跳过 {key}：{e}"),
         }
     })
     .map_err(|e| e.to_string())?;
     if stored {
-        return Ok(emails);
+        return Ok((emails, filed));
     }
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("无法读取目录 {}：{e}", dir.display()))?
@@ -109,7 +118,7 @@ pub fn load_mailbox(dir: &Path) -> Result<Vec<(Email, String)>, String> {
             Err(err) => eprintln!("跳过：{err}"),
         }
     }
-    Ok(emails)
+    Ok((emails, filed))
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -141,7 +150,7 @@ fn parse_args() -> Result<Args, String> {
             "--mailbox" => {
                 let dir = PathBuf::from(value(&mut it, "--mailbox")?);
                 if dir.exists() {
-                    emails.extend(load_mailbox(&dir)?);
+                    emails.extend(load_mailbox(&dir)?.0);
                 }
                 mailbox_dir = Some(dir);
             }
@@ -324,14 +333,22 @@ fn MailboxSession(
             .collect::<Vec<_>>()
     });
     let mut sync_status = use_signal(|| None::<String>);
+    let mut filed = use_signal(Vec::<FiledBatch>::new);
     let mut batches = use_signal(|| {
-        let (initial, warning) = Collection::load(&profiles, args);
+        let (initial, folders, warning) = Collection::load(&profiles, args);
+        filed.set(folders);
         if warning.is_some() {
             sync_status.set(warning);
         }
         initial
     });
     let mail = use_memo(move || Messages::collect(&batches.read()));
+    let filed_items = use_memo(move || folders::collect(&filed.read()));
+    // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
+    let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
+    let mut folder_pick = use_signal(|| None::<MessageKey>);
+    // 上一次移回收件箱的结果，只在它所指的邮件（成功后为空）仍在阅读区时显示。
+    let mut folder_status = use_signal(|| None::<(Option<MessageKey>, String)>);
     let conversations =
         use_memo(move || conversation::group(&mail.read().emails, &collection.read().me));
     let mut pinned = use_signal(|| None::<MessageKey>);
@@ -419,6 +436,57 @@ fn MailboxSession(
             syncing.set(false);
         });
     });
+    // 把文件夹区中的一封邮件移回收件箱：服务商确认后同步该邮箱并重新读取。
+    let restore = use_callback(move |(key, anchor): (MessageKey, Option<MessageKey>)| {
+        if syncing() || *dialog.peek() {
+            return;
+        }
+        let source = collection.peek().sources[key.source].clone();
+        let (Some(account), Some(dir)) = (source.account, source.directory) else {
+            return;
+        };
+        syncing.set(true);
+        folder_status.set(None);
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            let id = key.id.clone();
+            std::thread::spawn(move || {
+                let credentials =
+                    mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                let result = account
+                    .connection(credentials, LoginMode::Interactive)
+                    .and_then(|mut c| c.restore_to_inbox(&dir, &id))
+                    .map_err(|e| e.to_string())
+                    .and_then(|folder| load_mailbox(&dir).map(|loaded| (folder, loaded)));
+                let _ = tx.send(result);
+            });
+            match rx.await {
+                Ok(Ok((folder, (messages, now_filed)))) => {
+                    batches.write()[key.source] = messages;
+                    filed.write()[key.source] = now_filed;
+                    if let Some(anchor) = anchor {
+                        let mail = Messages::collect(&batches.peek());
+                        let conversations =
+                            conversation::group(&mail.emails, &collection.peek().me);
+                        if let Some(i) = mail.conversation_for(&anchor, &conversations) {
+                            selected.set(i);
+                        }
+                    }
+                    folder_pick.set(None);
+                    revision += 1;
+                    folder_status.set(Some((
+                        None,
+                        format!("已从“{}”移回收件箱，可在按人列表中找到。", folder.label()),
+                    )));
+                }
+                Ok(Err(e)) => folder_status.set(Some((Some(key), format!("移回收件箱失败：{e}")))),
+                Err(_) => {
+                    folder_status.set(Some((Some(key), "移回收件箱的后台任务意外结束".into())))
+                }
+            }
+            syncing.set(false);
+        });
+    });
     // 在服务器上搜索更早的邮件：下载本地还没有的结果后重新读取邮箱，结果随即出现在本地搜索中。
     let mut server_status = use_signal(|| None::<(String, String)>);
     let search_server = use_callback(move |(query, anchor): (String, Option<MessageKey>)| {
@@ -476,8 +544,9 @@ fn MailboxSession(
                 Ok((updates, status)) => {
                     if !updates.is_empty() {
                         let mut current = batches.write();
-                        for (i, messages) in updates {
+                        for (i, (messages, now_filed)) in updates {
                             current[i] = messages;
+                            filed.write()[i] = now_filed;
                         }
                         // 新下载的邮件会改变对话顺序，按原信重新定位当前对话。
                         if let Some(key) = anchor {
@@ -541,7 +610,7 @@ fn MailboxSession(
                         login,
                     ) {
                         Ok(result) => {
-                            updates.push((i, result.messages));
+                            updates.push((i, (result.messages, result.filed)));
                             result.status
                         }
                         Err(e) => format!("同步失败：{e}"),
@@ -560,8 +629,9 @@ fn MailboxSession(
                 Ok((updates, status, anchor, changed)) => {
                     if !updates.is_empty() {
                         let mut current = batches.write();
-                        for (i, messages) in updates {
+                        for (i, (messages, now_filed)) in updates {
                             current[i] = messages;
+                            filed.write()[i] = now_filed;
                         }
                         if let Some(key) = anchor {
                             let mail = Messages::collect(&current);
@@ -673,14 +743,49 @@ fn MailboxSession(
     });
     let (active, saved, load_error) = open_reply();
     let mut initial = use_signal(|| if !managed { args.draft.clone() } else { None });
+    let source_labels = if profiles.len() > 1 {
+        labels.peek().clone()
+    } else {
+        Vec::new()
+    };
+    let items = filed_items();
+    let picked = folder_pick().and_then(|k| items.iter().find(|i| i.key == k).cloned());
+    let shown_status = folder_status()
+        .filter(|(key, _)| *key == folder_pick())
+        .map(|(_, status)| status);
+    let picked_origin = picked
+        .as_ref()
+        .and_then(|i| source_labels.get(i.key.source).cloned());
+    let can_restore = picked.as_ref().is_some_and(|i| {
+        let source = &collection.peek().sources[i.key.source];
+        source.account.is_some() && source.directory.is_some()
+    });
     if conversations.read().is_empty() {
+        // 按人列表为空时（例如全部邮件都已归档）仍可打开文件夹区。
         return rsx! {
             style { {STYLE} }
-            section { class:"reader",
-                h2 { "邮箱中暂无可浏览的邮件" }
-                button { class:"ghost small", disabled:syncing(), onclick: move |_| sync.call((LoginMode::Interactive,None)), "同步" }
-                button {class:"ghost small",disabled:syncing(),onclick:move |_|dialog.set(true),"邮箱账号"}
-                if let Some(status) = sync_status() { p { "{status}" } }
+            div { class: "empty-layout",
+                section { class:"reader",
+                    h2 { "邮箱中暂无可浏览的邮件" }
+                    button { class:"ghost small", disabled:syncing(), onclick: move |_| sync.call((LoginMode::Interactive,None)), "同步" }
+                    button {class:"ghost small",disabled:syncing(),onclick:move |_|dialog.set(true),"邮箱账号"}
+                    if let Some(status) = sync_status() { p { "{status}" } }
+                    folders::FolderNav { items: items.clone(), active: folder_view(), disabled: syncing(),
+                        on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
+                }
+                if let Some(folder) = folder_view() {
+                    div { class: "folder-standalone",
+                        div { class: "conv-col",
+                            folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(),
+                                on_pick: move |k| folder_pick.set(Some(k)),
+                                on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
+                        }
+                        section { class: "reader",
+                            folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore, busy: syncing(),
+                                status: shown_status.clone(), remote_images, on_restore: move |k| restore.call((k, None)) }
+                        }
+                    }
+                }
             }
         };
     }
@@ -703,18 +808,22 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: conversations(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); selected.set(i); },
+            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
                 if let Some(i) = mail.peek().conversation_for(&key, &conversations.peek()) {
                     initial.set(None);
                     pinned.set(None);
+                    folder_pick.set(None);
                     selected.set(i);
                     focus.set(Some(key));
                 }
             },
-            on_message:move |i:usize| {initial.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
+            on_message:move |i:usize| {initial.set(None); folder_pick.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
+            filed_items: items, folder_view, folder_pick, folder_status: shown_status,
+            picked, picked_origin, can_restore, source_labels,
+            on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
             syncing: syncing(), sync_status: sync_status(), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
             server_status: server_status(),
             on_search_server: move |query: String| search_server.call((query, Some(key.clone()))),
@@ -771,6 +880,15 @@ fn MailboxView(
     source_index: usize,
     server_status: Option<(String, String)>,
     on_search_server: EventHandler<String>,
+    filed_items: Vec<folders::Item>,
+    mut folder_view: Signal<Option<mail_store::SpecialFolder>>,
+    mut folder_pick: Signal<Option<MessageKey>>,
+    folder_status: Option<String>,
+    picked: Option<folders::Item>,
+    picked_origin: Option<String>,
+    can_restore: bool,
+    source_labels: Vec<String>,
+    on_restore: EventHandler<MessageKey>,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
@@ -960,6 +1078,8 @@ fn MailboxView(
         });
     }));
     let can_sync = session.peek().account.is_some() && session.peek().directory.is_some();
+    // 阅读区显示文件夹区的邮件（从文件夹或搜索结果中的归档邮件打开）。
+    let folder_mode = !args.selftest && (picked.is_some() || folder_view().is_some());
     // 作为动态子节点插入，换一封新邮件时按 key 重建面板和编辑器。
     let new_panel = compose
         .read()
@@ -1034,26 +1154,34 @@ fn MailboxView(
                         key: "{search_input}", id: "ld-search", r#type: "search",
                         placeholder: "搜索邮件", aria_label: "搜索本机邮件",
                         initial_value: "{search_query.peek()}",
-                        oninput: move |e| search_query.set(e.value()),
+                        oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
                     }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, "清除" }
                     }
                 }
-                if search_query().trim().is_empty() {
+                if let Some(folder) = folder_view() {
+                    folders::FolderList {
+                        folder, items: filed_items.clone(), picked: folder_pick(), origins: source_labels.clone(),
+                        on_pick: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
+                        on_close: move |_| { folder_view.set(None); folder_pick.set(None); },
+                    }
+                } else if search_query().trim().is_empty() {
                     ConversationList {
                         unread:unread.clone(),
                         conversations: conversations.clone(),
                         emails: emails.clone(),
                         me: me.peek().clone(),
                         selected,
-                        on_select: move |i: usize| { if i != selected { navigate.call((i, Navigate::Conversation)); } },
+                        on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation)); } },
                     }
                 } else {
                     search::Results {
                         outcome: search_outcome, emails: emails.clone(), keys: keys.clone(),
                         origins: origins.clone(), focus: focus.clone(),
+                        filed: filed_items.clone(), picked: folder_pick(), source_labels: source_labels.clone(),
+                        on_open_filed: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
                         on_open: move |i| navigate.call((i, Navigate::Found)),
                         can_search_server: all_sources.peek().iter().any(|s| s.account.is_some() && s.directory.is_some()),
                         busy: syncing || sending() || ai_busy() || new_busy(),
@@ -1069,8 +1197,29 @@ fn MailboxView(
                         },
                     }
                 }
+                if !args.selftest {
+                    folders::FolderNav { items: filed_items.clone(), active: folder_view(),
+                        disabled: syncing || sending() || ai_busy() || new_busy(),
+                        on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
+                }
             }
-            section { class: "reader", inert: syncing.then_some(""),
+            if folder_mode {
+                section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""),
+                    folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
+                        busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(), remote_images,
+                        on_restore: move |k| {
+                            spawn(async move {
+                                if save_editors(false).await {
+                                    on_restore.call(k);
+                                } else {
+                                    save_error.set(Some("保存当前草稿失败，未移回收件箱".into()));
+                                }
+                            });
+                        },
+                    }
+                }
+            }
+            section { class: "reader", inert: syncing.then_some(""), hidden: folder_mode,
                 Timeline {
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
@@ -1119,7 +1268,8 @@ fn MailboxView(
             if let Some(panel) = new_panel {
                 section { class: "compose", inert: syncing.then_some(""), aria_label: "新邮件", {panel} }
             } else {
-            section { class: "compose", inert: syncing.then_some(""),
+            // 查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
+            section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode,
                 h2 { "回复 {active_email.from.display_name()}" }
                 if let Some(address) = origins.get(active) { div {class:"meta", "发件邮箱 {address}"} }
                 if let Some(err) = save_error.read().as_ref() {

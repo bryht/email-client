@@ -2,12 +2,29 @@
 
 use crate::SyncError;
 use crate::outlook::OutlookClient;
-use mail_store::Store;
+use mail_store::{SpecialFolder, Store};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Outlook 同步的文件夹（Graph 的 well-known 名称）。
-pub const OUTLOOK_FOLDERS: [&str; 3] = ["inbox", "sentitems", "drafts"];
+/// Outlook 同步的文件夹（Graph 的 well-known 名称）。前三个组成按人列表，后三个是左栏底部的文件夹区。
+pub const OUTLOOK_FOLDERS: [&str; 6] = [
+    "inbox",
+    "sentitems",
+    "drafts",
+    "archive",
+    "junkemail",
+    "deleteditems",
+];
+
+/// Graph 文件夹名对应的文件夹区入口。
+pub fn outlook_special(folder: &str) -> Option<SpecialFolder> {
+    match folder {
+        "archive" => Some(SpecialFolder::Archive),
+        "junkemail" => Some(SpecialFolder::Junk),
+        "deleteditems" => Some(SpecialFolder::Trash),
+        _ => None,
+    }
+}
 
 /// 一次同步的统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,8 +64,17 @@ pub fn sync_outlook_with_progress(
     let mut stats = SyncStats::default();
     progress(0);
     for folder in OUTLOOK_FOLDERS {
+        let special = outlook_special(folder);
         loop {
             let mut update = store.begin_folder()?;
+            if special.is_some()
+                && !update.state.delta_links.contains_key(folder)
+                && !update.state.graph_next_links.contains_key(folder)
+                && !client.folder_exists(folder)?
+            {
+                // 没有这个文件夹（例如组织邮箱未启用“存档”）：下次同步再检查。
+                break;
+            }
             let link = update.state.delta_links.get(folder);
             let mut ids = BTreeMap::new();
             let index_drafts = folder == "drafts" && update.state.draft_keys.is_none();
@@ -125,9 +151,12 @@ pub fn sync_outlook_with_progress(
                         .draft_keys
                         .as_mut()
                         .unwrap()
-                        .insert(key, mail_store::DraftLocation::Outlook { etag });
+                        .insert(key.clone(), mail_store::DraftLocation::Outlook { etag });
                 } else if let Some(keys) = &mut update.state.draft_keys {
                     keys.remove(&key);
+                }
+                if let Some(special) = special {
+                    update.state.filed.entry(special).or_default().insert(key);
                 }
                 stats.downloaded += 1;
                 progress(stats.downloaded);
@@ -139,6 +168,9 @@ pub fn sync_outlook_with_progress(
                 }
                 if folder == "drafts" {
                     update.state.draft_keys.as_mut().unwrap().remove(&key);
+                }
+                if let Some(keys) = special.and_then(|s| update.state.filed.get_mut(&s)) {
+                    keys.remove(&key);
                 }
                 let legacy_removed = update.remove_legacy_alias(&key, &legacy_file_name(id))?;
                 if update.delete(&key)? || legacy_removed {

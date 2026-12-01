@@ -136,3 +136,21 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .msg-forward { margin-left: 6px; height: 24px; padding: 0 8px; font-size: 11px; }
 .search-server { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .search-server p { margin: 0; }
+/* 文件夹区（归档、垃圾邮件、已删除） */
+[hidden] { display: none !important; }
+.folder-area { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-top: 1px solid var(--line); }
+.folder-entry { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.folder-entry:hover:not(:disabled) { background: #f3f2ee; }
+.folder-entry.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.folder-entry:disabled { color: var(--muted); cursor: default; }
+.folder-count { color: var(--muted); font-size: 12px; }
+.folder-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.folder-status { padding: 0 20px; }
+.folder-actions .folder-status { padding: 0; }
+.folder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.reader.folder-reader { grid-column: span 2; }
+.search-row .tag { align-self: flex-start; margin-left: 0; }
+.empty-layout { display: flex; flex-direction: column; height: 100vh; }
+.empty-layout > .reader { flex: 0 0 auto; padding: 16px 20px; gap: 8px; align-items: flex-start; }
+.empty-layout .folder-area { flex-direction: row; padding: 8px 0 0; border-top: 0; }
+.folder-standalone { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); border-top: 1px solid var(--line); }

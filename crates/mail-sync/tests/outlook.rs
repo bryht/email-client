@@ -39,6 +39,11 @@ fn outlook_login_and_incremental_sync() {
     assert_eq!(status, 200);
     assert!(page.contains("登录完成"));
 
+    // 没有“存档”文件夹的邮箱照常同步其余文件夹。
+    agent()
+        .post(&format!("{}/mock/hide-folder/archive", mock.base_url))
+        .send_empty()
+        .unwrap();
     let mut client = OutlookClient::new(config, tokens).with_page_size(3);
     assert_eq!(
         client.me().unwrap(),
@@ -72,7 +77,11 @@ fn outlook_login_and_incremental_sync() {
         .begin_folder()
         .unwrap()
         .state;
-    assert_eq!(state.delta_links.len(), 3);
+    assert_eq!(
+        state.delta_links.len(),
+        mail_sync::maildir::OUTLOOK_FOLDERS.len() - 1
+    );
+    assert!(!state.delta_links.contains_key("archive"));
 
     // 下载的邮件可以解析，并能按人归组。
     let emails: Vec<_> = read_messages(dir.path())

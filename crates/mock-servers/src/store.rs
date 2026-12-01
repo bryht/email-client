@@ -10,6 +10,9 @@ pub enum Folder {
     Inbox,
     Sent,
     Drafts,
+    Archive,
+    Junk,
+    Trash,
 }
 
 impl Folder {
@@ -19,6 +22,9 @@ impl Folder {
             Folder::Inbox => "inbox",
             Folder::Sent => "sentitems",
             Folder::Drafts => "drafts",
+            Folder::Archive => "archive",
+            Folder::Junk => "junkemail",
+            Folder::Trash => "deleteditems",
         }
     }
 
@@ -27,6 +33,9 @@ impl Folder {
             "inbox" => Some(Folder::Inbox),
             "sentitems" => Some(Folder::Sent),
             "drafts" => Some(Folder::Drafts),
+            "archive" => Some(Folder::Archive),
+            "junkemail" => Some(Folder::Junk),
+            "deleteditems" => Some(Folder::Trash),
             _ => None,
         }
     }
@@ -187,6 +196,24 @@ impl Mailbox {
                 m.seen = true;
             }
         })
+    }
+
+    /// 原地移到另一个文件夹，保留已读状态和标识（Gmail 的标签语义：X-GM-MSGID 不变）。
+    pub fn relocate(&self, n: u64, folder: Folder) -> bool {
+        self.change(n, |m| m.folder = folder)
+    }
+
+    /// 像 Graph 的 `move` 一样移动：目标文件夹中出现一封新标识的邮件，原邮件删除。
+    pub fn move_as_new(&self, n: u64, folder: Folder) -> Option<u64> {
+        let (raw, seen) = {
+            let d = self.lock();
+            let m = d.messages.iter().find(|m| m.n == n && !m.deleted)?;
+            (m.raw.clone(), m.seen)
+        };
+        let moved = self.append(folder, raw)?;
+        self.set_seen(moved, seen);
+        self.delete(n);
+        Some(moved)
     }
 
     /// 修改一封未删除的邮件；只有真的找到时才推进版本号。

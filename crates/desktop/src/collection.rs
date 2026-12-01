@@ -2,6 +2,7 @@
 use crate::{Args, Profile, load_mailbox};
 use conversation::Conversation;
 use mail_core::Email;
+use mail_store::SpecialFolder;
 use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
 use std::collections::HashMap;
@@ -27,6 +28,8 @@ pub struct Messages {
 }
 
 pub type Batch = Vec<(Email, String)>;
+/// 一个邮箱中归档、垃圾邮件和已删除里的邮件，不参与按人归组。
+pub type FiledBatch = Vec<(SpecialFolder, Email, String)>;
 
 impl Messages {
     pub fn collect(batches: &[Batch]) -> Self {
@@ -134,8 +137,17 @@ impl Collection {
         }
     }
 
-    pub fn load(profiles: &[Profile], args: &Args) -> (Vec<Batch>, Option<String>) {
+    pub fn load(
+        profiles: &[Profile],
+        args: &Args,
+    ) -> (Vec<Batch>, Vec<FiledBatch>, Option<String>) {
         if profiles.is_empty() {
+            let filed = match &args.mailbox_dir {
+                Some(dir) if args.account.is_some() => load_mailbox(dir)
+                    .map(|(_, filed)| filed)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             return (
                 vec![
                     args.emails
@@ -144,25 +156,30 @@ impl Collection {
                         .zip(args.ids.iter().cloned())
                         .collect(),
                 ],
+                vec![filed],
                 None,
             );
         }
         let mut errors = Vec::new();
-        let batches = profiles
+        let (batches, filed) = profiles
             .iter()
             .map(|p| {
                 match p.dir.try_exists() {
-                    Ok(false) => Ok(vec![]),
+                    Ok(false) => Ok(Default::default()),
                     Ok(true) => load_mailbox(&p.dir),
                     Err(e) => Err(e.to_string()),
                 }
                 .unwrap_or_else(|e| {
                     errors.push(format!("{}：{e}", p.account.address()));
-                    Vec::new()
+                    Default::default()
                 })
             })
-            .collect();
-        (batches, (!errors.is_empty()).then(|| errors.join(" · ")))
+            .unzip();
+        (
+            batches,
+            filed,
+            (!errors.is_empty()).then(|| errors.join(" · ")),
+        )
     }
 }
 

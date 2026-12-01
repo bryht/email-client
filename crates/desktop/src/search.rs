@@ -116,6 +116,14 @@ impl Request {
     }
 }
 
+/// 结果对应的邮件：按人列表中的一封（按序号），或文件夹区中的一封。
+#[derive(Clone)]
+enum Hit {
+    Mail(usize),
+    /// `filed` 中的序号。
+    Filed(usize),
+}
+
 fn day(email: &Email) -> String {
     email
         .date
@@ -134,6 +142,13 @@ pub struct ResultsProps {
     /// 当前在时间线中打开的结果。
     pub focus: Option<MessageKey>,
     pub on_open: EventHandler<usize>,
+    /// 文件夹区中的邮件：本地搜索包含归档，命中时在阅读区单独打开。
+    pub filed: Vec<crate::folders::Item>,
+    /// 当前在阅读区打开的文件夹区邮件。
+    pub picked: Option<MessageKey>,
+    /// 按来源邮箱给出的地址，只有一个邮箱时为空。
+    pub source_labels: Vec<String>,
+    pub on_open_filed: EventHandler<MessageKey>,
     /// 有可连接的账号时提供“在服务器上搜索更早邮件”。
     pub can_search_server: bool,
     /// 正在同步或在服务器上搜索。
@@ -149,10 +164,16 @@ pub fn Results(props: ResultsProps) -> Element {
         return rsx! { section { class:"conv-list", div { class:"conv-list-title", "正在搜索…" } } };
     };
     // 结果指向的邮件可能已在同步中删除，或是没有显示在时间线的草稿。
-    let rows: Vec<(usize, Found)> = outcome
+    let rows: Vec<(Hit, Found)> = outcome
         .found
         .into_iter()
-        .filter_map(|f| Some((props.keys.iter().position(|k| *k == f.key)?, f)))
+        .filter_map(|f| {
+            let hit = match props.keys.iter().position(|k| *k == f.key) {
+                Some(index) => Hit::Mail(index),
+                None => Hit::Filed(props.filed.iter().position(|i| i.key == f.key)?),
+            };
+            Some((hit, f))
+        })
         .collect();
     let title = format!("搜索结果 · {} 封", rows.len());
     rsx! {
@@ -162,11 +183,25 @@ pub fn Results(props: ResultsProps) -> Element {
             if rows.is_empty() {
                 p { class:"search-empty", "本机已同步的邮件中没有包含“{outcome.query}”的邮件。" }
             }
-            for (index, found) in rows {
+            for (hit, found) in rows {
                 {
-                    let email = &props.emails[index];
-                    let on_open = props.on_open;
-                    let selected = props.focus.as_ref() == Some(&found.key);
+                    let (email, folder, origin) = match &hit {
+                        Hit::Mail(index) => (&props.emails[*index], None, props.origins.get(*index)),
+                        Hit::Filed(i) => { let item = &props.filed[*i]; (&item.email, Some(item.folder), props.source_labels.get(item.key.source)) }
+                    };
+                    let selected = match &hit {
+                        Hit::Mail(_) => props.picked.is_none() && props.focus.as_ref() == Some(&found.key),
+                        Hit::Filed(_) => props.picked.as_ref() == Some(&found.key),
+                    };
+                    let (on_open, on_open_filed) = (props.on_open, props.on_open_filed);
+                    let open = {
+                        let (hit, key) = (hit.clone(), found.key.clone());
+                        move || match &hit {
+                            Hit::Mail(index) => on_open.call(*index),
+                            Hit::Filed(_) => on_open_filed.call(key.clone()),
+                        }
+                    };
+                    let open_key = open.clone();
                     rsx! {
                         div {
                             key: "{found.key.source}:{found.key.id}",
@@ -174,20 +209,21 @@ pub fn Results(props: ResultsProps) -> Element {
                             role: "button", tabindex: "0",
                             aria_label: "打开 {email.from.display_name()} 的邮件：{email.subject}",
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_open.call(index); }
+                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
                             },
-                            onclick: move |_| on_open.call(index),
+                            onclick: move |_| open(),
                             div { class:"search-head",
                                 span { class:"conv-names", "{email.from.display_name()}" }
                                 span { class:"conv-date", "{day(email)}" }
                             }
                             div { class:"search-subject", "{email.subject}" }
+                            if let Some(folder) = folder { span { class:"tag", "{folder.label()}" } }
                             div { class:"search-snippet",
                                 for (n, segment) in found.snippet.iter().enumerate() {
                                     if segment.hit { mark { key:"{n}", "{segment.text}" } } else { span { key:"{n}", "{segment.text}" } }
                                 }
                             }
-                            if let Some(origin) = props.origins.get(index) { div { class:"ai-note", "来源邮箱 {origin}" } }
+                            if let Some(origin) = origin { div { class:"ai-note", "来源邮箱 {origin}" } }
                         }
                     }
                 }

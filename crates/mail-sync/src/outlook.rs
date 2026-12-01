@@ -244,6 +244,42 @@ impl OutlookClient {
         }
     }
 
+    /// 邮箱中是否有这个 well-known 文件夹（部分组织邮箱没有“存档”）。
+    pub fn folder_exists(&mut self, folder: &str) -> Result<bool, SyncError> {
+        let url = format!(
+            "{}/v1.0/me/mailFolders/{folder}?$select=id",
+            self.config.graph
+        );
+        let status = self.get(&url)?.status().as_u16();
+        match status {
+            200 => Ok(true),
+            404 => Ok(false),
+            _ => Err(SyncError::Protocol(format!(
+                "读取文件夹 {folder} 失败（HTTP {status}）"
+            ))),
+        }
+    }
+
+    /// 把一封邮件移回收件箱。Graph 会给移动后的邮件新的 id，下次同步时按新 id 下载。
+    pub fn move_to_inbox(&mut self, id: &str) -> Result<(), SyncError> {
+        let url = format!(
+            "{}/v1.0/me/messages/{}/move",
+            self.config.graph,
+            message_path_id(id)
+        );
+        let (status, body) = self.call("POST", &url, Some(&json!({"destinationId": "inbox"})))?;
+        match status {
+            200 | 201 => Ok(()),
+            404 => Err(SyncError::Protocol(
+                "邮件已不在原来的文件夹，请同步后重试".into(),
+            )),
+            _ => Err(SyncError::Protocol(format!(
+                "移回收件箱失败（HTTP {status} {}）",
+                body["error"]["code"]
+            ))),
+        }
+    }
+
     pub fn mark_read(&mut self, id: &str) -> Result<(), SyncError> {
         let url = format!(
             "{}/v1.0/me/messages/{}",

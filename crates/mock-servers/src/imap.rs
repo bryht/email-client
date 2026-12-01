@@ -9,7 +9,7 @@
 //!
 //! 支持的命令：CAPABILITY、ID、ENABLE、LOGIN、AUTHENTICATE PLAIN、LIST、SELECT、EXAMINE、
 //! [UID] SEARCH（ALL / SINCE / UID 范围 / HEADER / X-GM-RAW）、[UID] FETCH、[UID] STORE ±FLAGS (\Seen)、APPEND、
-//! NOOP、CHECK、IDLE、CLOSE、LOGOUT。
+//! UID COPY、UID MOVE、NOOP、CHECK、IDLE、CLOSE、LOGOUT。
 
 use crate::store::{Folder, MONTHS, Mailbox, StoredMessage, days_to_ts, imap_date};
 use base64::Engine;
@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 /// 模拟账号的应用专用密码（Gmail 显示为四组四个字母）。
 pub const APP_PASSWORD: &str = "abcd efgh ijkl mnop";
 
-const CAPABILITIES: &str = "IMAP4rev1 UNSELECT IDLE NAMESPACE ID CHILDREN X-GM-EXT-1 UIDPLUS ENABLE SPECIAL-USE LITERAL+ AUTH=PLAIN";
+const CAPABILITIES: &str = "IMAP4rev1 UNSELECT IDLE NAMESPACE ID CHILDREN X-GM-EXT-1 UIDPLUS MOVE ENABLE SPECIAL-USE LITERAL+ AUTH=PLAIN";
 
 /// 运行中的 IMAP 模拟服务。丢弃时停止接受新连接。
 pub struct ImapMock {
@@ -108,9 +108,10 @@ impl Mbox {
             Mbox::Inbox => m.folder == Folder::Inbox,
             Mbox::Sent => m.folder == Folder::Sent,
             Mbox::Drafts => m.folder == Folder::Drafts,
-            // Gmail 的“所有邮件”不含草稿以外的特殊文件夹；这里包含收件箱与已发送。
-            Mbox::AllMail => matches!(m.folder, Folder::Inbox | Folder::Sent),
-            Mbox::Spam | Mbox::Trash => false,
+            // Gmail 的“所有邮件”不含草稿、垃圾邮件和已删除；归档的邮件只在这里。
+            Mbox::AllMail => matches!(m.folder, Folder::Inbox | Folder::Sent | Folder::Archive),
+            Mbox::Spam => m.folder == Folder::Junk,
+            Mbox::Trash => m.folder == Folder::Trash,
         }
     }
 }
@@ -456,6 +457,48 @@ impl Session {
                 }
             }
             "APPEND" => self.append(tag, args, literal)?,
+            "COPY" | "MOVE" if uid => {
+                let Some((mbox, false)) = self.selected else {
+                    self.send(&format!("{tag} BAD writable mailbox required"))?;
+                    return Ok(true);
+                };
+                let (Some(set), Some(target)) = (args.first(), args.get(1)) else {
+                    self.send(&format!("{tag} BAD Could not parse command"))?;
+                    return Ok(true);
+                };
+                // 模拟服务每封邮件只属于一个文件夹：复制到收件箱等同于加上收件箱标签。
+                let folder = match Mbox::by_name(target) {
+                    Some(Mbox::Inbox) => Folder::Inbox,
+                    Some(Mbox::Spam) => Folder::Junk,
+                    Some(Mbox::Trash) => Folder::Trash,
+                    _ => {
+                        self.send(&format!("{tag} NO [TRYCREATE] Unsupported target"))?;
+                        return Ok(true);
+                    }
+                };
+                let picked = Self::select_set(&self.view(mbox), set, true);
+                for (_, m) in &picked {
+                    self.mailbox.relocate(m.n, folder);
+                }
+                let uids = picked
+                    .iter()
+                    .map(|(_, m)| m.n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if cmd == "MOVE" {
+                    if !uids.is_empty() {
+                        self.send(&format!("* OK [COPYUID 1 {uids} {uids}] Moved"))?;
+                    }
+                    for (seq, _) in picked.iter().rev() {
+                        self.send(&format!("* {seq} EXPUNGE"))?;
+                    }
+                    self.send(&format!("{tag} OK Success"))?;
+                } else if uids.is_empty() {
+                    self.send(&format!("{tag} OK No messages copied"))?;
+                } else {
+                    self.send(&format!("{tag} OK [COPYUID 1 {uids} {uids}] (Success)"))?;
+                }
+            }
             "SEARCH" | "FETCH" | "STORE" => {
                 let Some((mbox, read_only)) = self.selected else {
                     self.send(&format!("{tag} BAD Command not valid in this state"))?;
@@ -504,6 +547,8 @@ impl Session {
         let mut uid_ranges: Option<Vec<(u64, u64)>> = None;
         let mut header: Option<(String, String)> = None;
         let mut raw: Option<Vec<String>> = None;
+        // X-GM-RAW 中的 `-in:inbox` 等：排除带这些系统标签的邮件。
+        let mut not_in: Vec<Folder> = Vec::new();
         let mut i = 0;
         while i < args.len() {
             match args[i].to_ascii_uppercase().as_str() {
@@ -522,10 +567,19 @@ impl Session {
                 }
                 "CHARSET" => i += 1,
                 "X-GM-RAW" => {
-                    // 只模拟最常见的用法：每个词都出现在主题、人名地址或正文中；`-xx` 和 `xx:yy` 运算符忽略。
+                    // 只模拟最常见的用法：每个词都出现在主题、人名地址或正文中；
+                    // `-in:inbox`、`-in:sent`、`-in:drafts` 排除对应邮件，其他 `-xx` 和 `xx:yy` 运算符忽略。
                     let Some(query) = args.get(i + 1) else {
                         return self.send(&format!("{tag} BAD Could not parse command"));
                     };
+                    for token in query.split_whitespace() {
+                        match token.to_ascii_lowercase().as_str() {
+                            "-in:inbox" => not_in.push(Folder::Inbox),
+                            "-in:sent" => not_in.push(Folder::Sent),
+                            "-in:drafts" | "-in:draft" => not_in.push(Folder::Drafts),
+                            _ => {}
+                        }
+                    }
                     raw = Some(
                         query
                             .split_whitespace()
@@ -556,6 +610,7 @@ impl Session {
             .filter(|(_, m)| uid_ranges.as_ref().is_none_or(|r| in_set(r, m.n)))
             .filter(|(_, m)| header.as_ref().is_none_or(|(f, v)| header_matches(m, f, v)))
             .filter(|(_, m)| raw.as_ref().is_none_or(|terms| matches_terms(m, terms)))
+            .filter(|(_, m)| !not_in.contains(&m.folder))
             .map(|(pos, m)| if uid { m.n } else { pos as u64 + 1 }.to_string())
             .collect();
         if hits.is_empty() {
@@ -600,6 +655,7 @@ impl Session {
             Folder::Inbox => "(\"\\\\Inbox\")",
             Folder::Sent => "(\"\\\\Sent\")",
             Folder::Drafts => "(\"\\\\Draft\")",
+            Folder::Archive | Folder::Junk | Folder::Trash => "()",
         }
     }
 
@@ -743,7 +799,9 @@ impl Session {
             Some(Mbox::Drafts) => Folder::Drafts,
             Some(Mbox::Sent) => Folder::Sent,
             Some(Mbox::Inbox) | Some(Mbox::AllMail) => Folder::Inbox,
-            _ => {
+            Some(Mbox::Spam) => Folder::Junk,
+            Some(Mbox::Trash) => Folder::Trash,
+            None => {
                 return self.send(&format!(
                     "{tag} NO [TRYCREATE] Folder doesn't exist. (Failure)"
                 ));

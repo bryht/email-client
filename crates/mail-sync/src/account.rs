@@ -496,14 +496,45 @@ impl SyncConnection<'_> {
         }
     }
 
-    /// 服务商确认成功后，在同一邮箱的检查点中移除未读标记。
-    pub fn mark_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+    fn open_store(&self, dir: &Path) -> Result<mail_store::Store, SyncError> {
         let mut store = mail_store::Store::open(dir)?;
         let provider = match self.provider {
             Provider::Gmail(_) => "gmail",
             Provider::Outlook(_) => "outlook",
         };
         store.bind_account(provider, self.account.address())?;
+        Ok(store)
+    }
+
+    /// 把归档、垃圾邮件或已删除中的一封邮件移回收件箱，然后同步，使它回到按人列表。
+    /// 返回邮件原来所在的文件夹。
+    pub fn restore_to_inbox(
+        &mut self,
+        dir: &Path,
+        id: &str,
+    ) -> Result<mail_store::SpecialFolder, SyncError> {
+        let key = format!("{id}.eml");
+        let (folder, imap) = {
+            let mut store = self.open_store(dir)?;
+            let update = store.begin_folder()?;
+            let mail_store::Place::Filed(folder) = update.state.place(&key) else {
+                return Err(SyncError::Protocol(
+                    "邮件已不在文件夹区，请同步后重试".into(),
+                ));
+            };
+            (folder, update.state.imap.clone())
+        };
+        match &mut self.provider {
+            Provider::Gmail(config) => crate::gmail::restore_to_inbox(config, &imap, folder, &key)?,
+            Provider::Outlook(client) => client.move_to_inbox(id)?,
+        }
+        self.sync(dir, false)?;
+        Ok(folder)
+    }
+
+    /// 服务商确认成功后，在同一邮箱的检查点中移除未读标记。
+    pub fn mark_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+        let mut store = self.open_store(dir)?;
         let mut update = store.begin_folder()?;
         let key = format!("{id}.eml");
         let Some(unread) = &mut update.state.inbox_unread else {

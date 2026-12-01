@@ -1,0 +1,254 @@
+//! 左栏底部的文件夹区：归档、垃圾邮件和已删除（PLAN 第 2 节“文件夹”）。
+//! 这里的邮件不参与按人归组；可以查看原文，并移回收件箱。
+use crate::collection::{FiledBatch, MessageKey};
+use crate::html;
+use dioxus::prelude::*;
+use mail_core::{Email, Mailbox};
+use mail_store::SpecialFolder;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub folder: SpecialFolder,
+    pub key: MessageKey,
+    pub email: Email,
+}
+
+/// 合并各邮箱的文件夹区邮件，按时间从新到旧。
+pub fn collect(batches: &[FiledBatch]) -> Vec<Item> {
+    let mut items: Vec<Item> = batches
+        .iter()
+        .enumerate()
+        .flat_map(|(source, batch)| {
+            batch.iter().map(move |(folder, email, id)| Item {
+                folder: *folder,
+                key: MessageKey {
+                    source,
+                    id: id.clone(),
+                },
+                email: email.clone(),
+            })
+        })
+        .collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.email.timestamp.unwrap_or(i64::MIN)));
+    items
+}
+
+/// 恢复按钮的文字。
+pub fn restore_label(folder: SpecialFolder) -> &'static str {
+    match folder {
+        SpecialFolder::Archive => "移回收件箱",
+        SpecialFolder::Junk => "不是垃圾邮件，移回收件箱",
+        SpecialFolder::Trash => "恢复到收件箱",
+    }
+}
+
+fn day(email: &Email) -> String {
+    email
+        .date
+        .as_deref()
+        .map(|d| d.chars().take(10).collect())
+        .unwrap_or_default()
+}
+
+fn list(v: &[Mailbox]) -> String {
+    v.iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 三个文件夹入口，再点一次当前入口回到按人列表。
+#[component]
+pub fn FolderNav(
+    items: Vec<Item>,
+    active: Option<SpecialFolder>,
+    disabled: bool,
+    on_open: EventHandler<Option<SpecialFolder>>,
+) -> Element {
+    rsx! {
+        nav { class: "folder-area", aria_label: "文件夹",
+            for folder in SpecialFolder::ALL {
+                {
+                    let count = items.iter().filter(|i| i.folder == folder).count();
+                    let current = active == Some(folder);
+                    rsx! {
+                        button {
+                            key: "{folder.label()}",
+                            class: if current { "folder-entry active" } else { "folder-entry" },
+                            aria_pressed: "{current}",
+                            aria_label: "{folder.label()}，{count} 封",
+                            disabled,
+                            onclick: move |_| on_open.call(if current { None } else { Some(folder) }),
+                            span { "{folder.label()}" }
+                            if count > 0 { span { class: "folder-count", "{count}" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 一个文件夹中的邮件列表。`origins` 按来源邮箱给出地址，只有一个邮箱时为空。
+#[component]
+pub fn FolderList(
+    folder: SpecialFolder,
+    items: Vec<Item>,
+    picked: Option<MessageKey>,
+    origins: Vec<String>,
+    on_pick: EventHandler<MessageKey>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let rows: Vec<Item> = items.into_iter().filter(|i| i.folder == folder).collect();
+    let title = format!("{} · {} 封", folder.label(), rows.len());
+    rsx! {
+        section { class: "conv-list", id: "ld-folder-list", aria_label: "{title}",
+            div { class: "conv-list-title folder-title",
+                span { "{title}" }
+                button { class: "ghost small", onclick: move |_| on_close.call(()), "返回按人列表" }
+            }
+            if rows.is_empty() {
+                p { class: "search-empty", "“{folder.label()}”中没有已同步的邮件。" }
+            }
+            for item in rows {
+                {
+                    let selected = picked.as_ref() == Some(&item.key);
+                    let key = item.key.clone();
+                    let open = key.clone();
+                    let email = &item.email;
+                    rsx! {
+                        div {
+                            key: "{key.source}:{key.id}",
+                            class: if selected { "search-row selected" } else { "search-row" },
+                            role: "button", tabindex: "0",
+                            aria_label: "打开 {email.from.display_name()} 的邮件：{email.subject}",
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
+                                    event.prevent_default();
+                                    on_pick.call(key.clone());
+                                }
+                            },
+                            onclick: move |_| on_pick.call(open.clone()),
+                            div { class: "search-head",
+                                span { class: "conv-names", "{email.from.display_name()}" }
+                                span { class: "conv-date", "{day(email)}" }
+                            }
+                            div { class: "search-subject", "{email.subject}" }
+                            if let Some(origin) = origins.get(item.key.source) { div { class: "ai-note", "来源邮箱 {origin}" } }
+                        }
+                    }
+                }
+            }
+            p { class: "ai-note search-scope", "只显示同步时间范围内的邮件。" }
+        }
+    }
+}
+
+/// 阅读文件夹区中的一封邮件，并可移回收件箱。
+#[component]
+pub fn FolderReader(
+    item: Option<Item>,
+    origin: Option<String>,
+    can_restore: bool,
+    busy: bool,
+    status: Option<String>,
+    remote_images: Signal<bool>,
+    on_restore: EventHandler<MessageKey>,
+) -> Element {
+    let mut remote_images = remote_images;
+    let Some(item) = item else {
+        return rsx! {
+            header { class: "mail-header",
+                h1 { "文件夹" }
+                div { class: "meta", "在左栏选择一封邮件查看原文。" }
+            }
+            if let Some(status) = status { p { class: "ai-note folder-status", role: "status", "{status}" } }
+        };
+    };
+    let e = &item.email;
+    let srcdoc = html::email_srcdoc(&e.html, remote_images());
+    let key = item.key.clone();
+    rsx! {
+        header { class: "mail-header", id: "ld-folder-reader",
+            h1 { "{e.subject}" }
+            div { class: "meta", "位于“{item.folder.label()}”" }
+            label { class: "remote-toggle",
+                input {
+                    r#type: "checkbox",
+                    checked: remote_images(),
+                    onchange: move |ev| remote_images.set(ev.checked()),
+                }
+                " 自动加载外部图片（加载可能向发件人透露阅读时间）"
+            }
+        }
+        div { class: "timeline",
+            div { class: "msg active",
+                div { class: "msg-head",
+                    div {
+                        div { class: "meta", b { "From: " } "{e.from}" }
+                        if !e.to.is_empty() { div { class: "meta", b { "To: " } "{list(&e.to)}" } }
+                        if !e.cc.is_empty() { div { class: "meta", b { "Cc: " } "{list(&e.cc)}" } }
+                    }
+                    div { class: "conv-date", "{day(e)}" }
+                }
+                if let Some(address) = origin { div { class: "meta", "来源邮箱 {address}" } }
+                div { class: "folder-actions",
+                    if can_restore {
+                        button { class: "primary", disabled: busy,
+                            onclick: move |_| on_restore.call(key.clone()),
+                            if busy { "正在处理……" } else { "{restore_label(item.folder)}" }
+                        }
+                    } else {
+                        span { class: "ai-note", "连接邮箱账号后才能移回收件箱。" }
+                    }
+                    if let Some(status) = status { span { class: "ai-note folder-status", role: "status", "{status}" } }
+                }
+                iframe {
+                    class: "msg-frame",
+                    // 与时间线相同：不给任何许可。
+                    "sandbox": "",
+                    srcdoc: "{srcdoc}",
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn email(subject: &str, date: &str) -> Email {
+        Email::parse(
+            format!("From: maya@example.com\r\nTo: lin@example.com\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx").as_bytes(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn collects_all_mailboxes_newest_first() {
+        let items = collect(&[
+            vec![(
+                SpecialFolder::Archive,
+                email("old", "Mon, 2 Mar 2026 09:00:00 +0000"),
+                "a".into(),
+            )],
+            vec![(
+                SpecialFolder::Trash,
+                email("new", "Tue, 3 Mar 2026 09:00:00 +0000"),
+                "b".into(),
+            )],
+        ]);
+        let order: Vec<_> = items
+            .iter()
+            .map(|i| (i.key.source, i.email.subject.as_str(), i.folder))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (1, "new", SpecialFolder::Trash),
+                (0, "old", SpecialFolder::Archive)
+            ]
+        );
+    }
+}

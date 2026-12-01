@@ -6,9 +6,10 @@
 //! - `GET  /{tenant}/oauth2/v2.0/authorize`：自动同意，302 跳回 `redirect_uri?code=…&state=…`
 //! - `POST /{tenant}/oauth2/v2.0/token`：`authorization_code`（校验 PKCE）与 `refresh_token`
 //! - `GET  /v1.0/me`
-//! - `GET  /v1.0/me/mailFolders/{inbox|sentitems|drafts}/messages/delta`：分页
+//! - `GET  /v1.0/me/mailFolders/{inbox|sentitems|drafts|archive|junkemail|deleteditems}/messages/delta`：分页
 //!   （`Prefer: odata.maxpagesize=N`、`@odata.nextLink`），最后一页给 `@odata.deltaLink`；
 //!   带 `$deltatoken` 时只返回变化，删除的邮件以 `@removed` 表示
+//! - `GET  /v1.0/me/mailFolders/{folder}`：文件夹是否存在
 //! - `GET  /v1.0/me/messages/{id}`、`GET /v1.0/me/messages/{id}/$value`（MIME 原文）
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
@@ -19,10 +20,13 @@
 //! - `POST /v1.0/me/messages/{id}/createReplyAll`：生成带线程信息的回复草稿
 //! - `PATCH /v1.0/me/messages/{id}`：草稿可改 `toRecipients`、`ccRecipients`、`subject`、`body`
 //! - `POST /v1.0/me/messages/{id}/send`：发送草稿（移入“已发送”）
+//! - `POST /v1.0/me/messages/{id}/move`：`{"destinationId": "inbox"}`，移动后的邮件使用新 id
 //! - `GET  /v1.0/me/mailFolders/{folder}/messages?$filter=internetMessageId eq '<…>'`
 //!
 //! 测试用的管理接口：`POST /mock/deliver`（请求体为一封 `.eml`，投递到收件箱）、
 //! `POST /mock/delete/{id}`、`POST /mock/expire-tokens`（让所有访问令牌失效）、
+//! `POST /mock/hide-folder/{name}`（此后该 well-known 文件夹返回 404）、
+//! `POST /mock/file/{id}/{archive|junkemail|deleteditems|inbox}`（原地移动，id 不变，模拟 Gmail 的标签）、
 //! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）。
 
 use crate::store::{Folder, Mailbox, StoredMessage, iso8601};
@@ -53,6 +57,8 @@ struct AuthState {
     refresh: HashMap<String, String>,
     /// 下一次发送时服务器照常发出，但返回 503（模拟“已发出但客户端没收到确认”）。
     drop_next_send: bool,
+    /// 模拟没有这些 well-known 文件夹的邮箱（例如未启用“存档”）。
+    hidden_folders: HashSet<String>,
 }
 
 /// 运行中的模拟服务。丢弃时停止。
@@ -231,6 +237,19 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                 Some(n) if mailbox.delete(n) => json_response(200, &json!({})),
                 _ => graph_error(404, "ErrorItemNotFound", "not found"),
             },
+            (Method::Post, ["file", id, folder]) => {
+                match (parse_id(id), Folder::from_graph_name(folder)) {
+                    (Some(n), Some(f)) if mailbox.relocate(n, f) => json_response(200, &json!({})),
+                    _ => graph_error(404, "ErrorItemNotFound", "not found"),
+                }
+            }
+            (Method::Post, ["hide-folder", name]) => {
+                auth.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .hidden_folders
+                    .insert(name.to_ascii_lowercase());
+                json_response(200, &json!({}))
+            }
             (Method::Post, ["drop-next-send"]) => {
                 auth.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -281,6 +300,18 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         ));
         return;
     }
+    let hidden = |folder: &str| {
+        auth.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hidden_folders
+            .contains(&folder.to_ascii_lowercase())
+    };
+    if let ["v1.0", "me", "mailFolders", folder, ..] = segments.as_slice()
+        && hidden(folder)
+    {
+        let _ = request.respond(graph_error(404, "ErrorFolderNotFound", "folder not found"));
+        return;
+    }
     let response = match (method, segments.as_slice()) {
         (Method::Get, ["v1.0", "me"]) => {
             let (owner, name) = mailbox.owner();
@@ -293,6 +324,12 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                     "userPrincipalName": owner,
                 }),
             )
+        }
+        (Method::Get, ["v1.0", "me", "mailFolders", folder]) => {
+            match Folder::from_graph_name(folder) {
+                Some(f) => json_response(200, &json!({ "id": f.graph_name() })),
+                None => graph_error(404, "ErrorFolderNotFound", "folder not found"),
+            }
         }
         (Method::Get, ["v1.0", "me", "mailFolders", folder, "messages", "delta"]) => {
             match Folder::from_graph_name(folder) {
@@ -344,6 +381,23 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
             let fields: Value =
                 serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
             create_draft(mailbox, &fields)
+        }
+        (Method::Post, ["v1.0", "me", "messages", id, "move"]) => {
+            // 与真实 Graph 相同：移动后的邮件使用新的 id，原 id 在原文件夹的增量同步中报告为删除。
+            let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            let target = body["destinationId"]
+                .as_str()
+                .and_then(Folder::from_graph_name);
+            match (parse_id(id), target) {
+                (_, None) => graph_error(400, "ErrorInvalidIdMalformed", "unknown destination"),
+                (Some(n), Some(folder)) => match mailbox.move_as_new(n, folder) {
+                    Some(moved) => with_message(mailbox, &format!("AAMkAG{moved:08}"), |m| {
+                        json_response(201, &message_json(m))
+                    }),
+                    None => graph_error(404, "ErrorItemNotFound", "not found"),
+                },
+                (None, _) => graph_error(404, "ErrorItemNotFound", "not found"),
+            }
         }
         (Method::Post, ["v1.0", "me", "messages", id, "createForward"]) => {
             create_forward(mailbox, id)

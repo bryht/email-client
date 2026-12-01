@@ -47,6 +47,36 @@ pub enum DraftLocation {
     },
 }
 
+/// 左栏底部文件夹区的三个文件夹。其中的邮件不出现在按人列表里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialFolder {
+    Archive,
+    Junk,
+    Trash,
+}
+
+impl SpecialFolder {
+    pub const ALL: [SpecialFolder; 3] = [Self::Archive, Self::Junk, Self::Trash];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Archive => "归档",
+            Self::Junk => "垃圾邮件",
+            Self::Trash => "已删除",
+        }
+    }
+}
+
+/// 一封邮件在本地邮箱中的位置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place<'a> {
+    /// 收件箱、已发送，或在服务器上搜索时下载、不属于任何已同步文件夹的邮件。
+    Conversation,
+    Draft(&'a DraftLocation),
+    Filed(SpecialFolder),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SyncState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +97,22 @@ pub struct SyncState {
     /// None 表示旧检查点还没有记录草稿所属的文件夹。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_keys: Option<BTreeMap<String, DraftLocation>>,
+    /// 归档、垃圾邮件和已删除中的邮件键，随各文件夹的同步一起提交。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filed: BTreeMap<SpecialFolder, BTreeSet<String>>,
+}
+
+impl SyncState {
+    /// 草稿优先；不在三个文件夹中的邮件归入对话。
+    pub fn place(&self, key: &str) -> Place<'_> {
+        if let Some(location) = self.draft_keys.as_ref().and_then(|d| d.get(key)) {
+            return Place::Draft(location);
+        }
+        self.filed
+            .iter()
+            .find(|(_, keys)| keys.contains(key))
+            .map_or(Place::Conversation, |(folder, _)| Place::Filed(*folder))
+    }
 }
 
 pub struct Store(Connection);
@@ -177,27 +223,36 @@ pub fn visit_messages(dir: &Path, mut visit: impl FnMut(String, Vec<u8>)) -> Res
     visit_mailbox(dir, |key, raw, _| visit(key, raw))
 }
 
-/// 在同一读事务中读取邮件及其草稿标记。
+/// 在同一读事务中读取邮件及其草稿标记；三个文件夹中的邮件也作为普通邮件返回。
 pub fn visit_mailbox(
     dir: &Path,
     mut visit: impl FnMut(String, Vec<u8>, Option<&DraftLocation>),
+) -> Result<bool, Error> {
+    visit_placed(dir, |key, raw, place| {
+        let draft = match place {
+            Place::Draft(location) => Some(location),
+            _ => None,
+        };
+        visit(key, raw, draft)
+    })
+}
+
+/// 在同一读事务中读取邮件及其位置（对话、草稿或三个文件夹之一）。
+pub fn visit_placed(
+    dir: &Path,
+    mut visit: impl FnMut(String, Vec<u8>, Place<'_>),
 ) -> Result<bool, Error> {
     let Some((conn, _)) = read_connection(dir)? else {
         return Ok(false);
     };
     let tx = conn.unchecked_transaction()?;
-    let state: String = tx.query_row("SELECT json FROM checkpoint WHERE id=1", [], |row| {
-        row.get(0)
-    })?;
-    let drafts = serde_json::from_str::<SyncState>(&state)?
-        .draft_keys
-        .unwrap_or_default();
+    let state = read_state(&tx)?;
     let mut query = tx.prepare("SELECT key, mime FROM messages ORDER BY key")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
-        let is_draft = drafts.get(&key);
-        visit(key, row.get(1)?, is_draft);
+        let place = state.place(&key);
+        visit(key, row.get(1)?, place);
     }
     Ok(true)
 }
@@ -252,7 +307,7 @@ pub fn has_search_index(dir: &Path) -> Result<bool, Error> {
     Ok(read_connection(dir)?.is_some_and(|(_, version)| version >= SCHEMA_VERSION))
 }
 
-/// 在邮箱的全文索引中查找，不含服务商草稿箱中的邮件。
+/// 在邮箱的全文索引中查找，不含服务商草稿箱、垃圾邮件和已删除中的邮件（归档照常可搜）。
 /// 返回 None 表示目录没有已建立索引的数据库，调用方可改用 [`search::MemoryIndex`]。
 pub fn search(dir: &Path, query: &str, limit: usize) -> Result<Option<Vec<search::Hit>>, Error> {
     let Some((conn, version)) = read_connection(dir)? else {
@@ -262,9 +317,12 @@ pub fn search(dir: &Path, query: &str, limit: usize) -> Result<Option<Vec<search
         return Ok(None);
     }
     let tx = conn.unchecked_transaction()?;
-    let drafts = read_state(&tx)?.draft_keys.unwrap_or_default();
+    let state = read_state(&tx)?;
     Ok(Some(search::run(&tx, query, limit, &|key| {
-        drafts.contains_key(key)
+        matches!(
+            state.place(key),
+            Place::Draft(_) | Place::Filed(SpecialFolder::Junk | SpecialFolder::Trash)
+        )
     })?))
 }
 

@@ -11,7 +11,10 @@ use std::path::Path;
 
 #[derive(Default)]
 struct Snapshot {
+    /// 草稿以外的全部邮件，包括文件夹区中的（回信草稿的原信可能已被归档）。
     messages: Vec<(Email, String)>,
+    /// 归档、垃圾邮件和已删除中的邮件，按标识。
+    filed: BTreeMap<String, mail_store::SpecialFolder>,
     remote: BTreeMap<String, RemoteDraft>,
     blocked: BTreeSet<String>,
     skipped: BTreeSet<String>,
@@ -25,15 +28,18 @@ impl Snapshot {
     fn read(dir: &Path, account: &AccountConfig) -> Result<Self, String> {
         let mut snapshot = Self::default();
         let mut candidates = Vec::new();
-        mail_store::visit_mailbox(dir, |key, raw, location| {
+        mail_store::visit_placed(dir, |key, raw, place| {
             let id = key.strip_suffix(".eml").unwrap_or(&key).to_owned();
-            match location {
-                None => {
+            match place {
+                mail_store::Place::Draft(location) => candidates.push((id, raw, location.clone())),
+                place => {
                     if let Ok(email) = Email::parse(&raw) {
+                        if let mail_store::Place::Filed(folder) = place {
+                            snapshot.filed.insert(id.clone(), folder);
+                        }
                         snapshot.messages.push((email, id));
                     }
                 }
-                Some(location) => candidates.push((id, raw, location.clone())),
             }
         })
         .map_err(|e| e.to_string())?;
@@ -245,7 +251,10 @@ pub fn send_new(
 }
 
 pub struct SyncResult {
+    /// 组成按人列表的邮件。
     pub messages: Vec<(Email, String)>,
+    /// 文件夹区中的邮件。
+    pub filed: crate::collection::FiledBatch,
     pub status: String,
 }
 
@@ -443,8 +452,16 @@ pub fn sync(
     if let Some(error) = errors.first() {
         status.push_str(&format!("；{} 份草稿未同步：{error}", errors.len()));
     }
+    let (mut messages, mut filed) = (Vec::new(), Vec::new());
+    for (email, id) in snapshot.messages {
+        match snapshot.filed.get(&id) {
+            Some(folder) => filed.push((*folder, email, id)),
+            None => messages.push((email, id)),
+        }
+    }
     Ok(SyncResult {
-        messages: snapshot.messages,
+        messages,
+        filed,
         status,
     })
 }
@@ -764,6 +781,58 @@ mod tests {
         save_gmail_password(&store, ADDRESS, APP_PASSWORD).unwrap();
         exchange(&account, &store, &mb);
         new_exchange(&account, &store, &mb);
+    }
+
+    #[test]
+    fn filed_mail_stays_out_of_the_people_list_but_keeps_its_reply_draft() {
+        let mb = Mailbox::new(ADDRESS, "Lin");
+        let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
+        let account = AccountConfig::Gmail {
+            aliases: Vec::new(),
+            address: ADDRESS.into(),
+            mock: Some(format!("127.0.0.1:{}:1", imap.port)),
+            days: Some(0),
+        };
+        let store = MemoryStore::default();
+        save_gmail_password(&store, ADDRESS, APP_PASSWORD).unwrap();
+        let raw = |subject: &str| {
+            format!("From: maya@example.com\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\nMessage-ID: <{subject}@test>\r\n\r\nhello").into_bytes()
+        };
+        mb.deliver(raw("Kept")).unwrap();
+        let archived = mb.deliver(raw("Archived")).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let first = synced(&account, &store, dir);
+        assert_eq!(first.messages.len(), 2);
+        let parent = first
+            .messages
+            .iter()
+            .find(|(e, _)| e.subject == "Archived")
+            .unwrap()
+            .1
+            .clone();
+        let draft = LocalDraft {
+            sender: None,
+            to: "maya@example.com".into(),
+            cc: String::new(),
+            html: "<p>Reply after archiving</p>".into(),
+        };
+        drafts::save(dir, &parent, None, Some(&draft)).unwrap();
+        mb.relocate(archived, Folder::Archive);
+        let result = synced(&account, &store, dir);
+        let subjects: Vec<_> = result.messages.iter().map(|(e, _)| &e.subject).collect();
+        assert_eq!(subjects, ["Kept"]);
+        assert_eq!(result.filed.len(), 1);
+        let (folder, email, id) = &result.filed[0];
+        assert_eq!(
+            (*folder, email.subject.as_str(), id),
+            (mail_store::SpecialFolder::Archive, "Archived", &parent)
+        );
+        // 原信归档后，回信草稿仍按原信写入邮箱草稿箱。
+        assert!(mb.snapshot().0.iter().any(|m| !m.deleted
+            && m.folder == Folder::Drafts
+            && m.email.in_reply_to == vec!["Archived@test".to_owned()]));
+        assert_eq!(crate::load_mailbox(dir).unwrap().1.len(), 1);
     }
 
     #[test]

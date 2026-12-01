@@ -16,7 +16,7 @@ use async_imap::types::NameAttribute;
 use async_imap::{Client, Session};
 use futures_util::{StreamExt, TryStreamExt};
 use mail_store::drafts::{self, ImapReplacement};
-use mail_store::{ImapFolderState, Store};
+use mail_store::{ImapFolderState, SpecialFolder, Store};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -163,30 +163,55 @@ async fn tls_connect(
         .map_err(|e| SyncError::Network(format!("TLS 握手失败：{e}")))
 }
 
-async fn folders(
-    session: &mut GmailSession,
-) -> Result<(String, Option<String>, Option<String>), SyncError> {
-    // 按 SPECIAL-USE 找文件夹。
-    let mut inbox = "INBOX".to_string();
-    let mut sent = None;
-    let mut drafts = None;
-    {
-        let mut names = session.list(None, Some("*")).await.map_err(imap_err)?;
-        while let Some(name) = names.next().await {
-            let name = name.map_err(imap_err)?;
-            for attr in name.attributes() {
-                match attr {
-                    NameAttribute::Sent => sent = Some(name.name().to_string()),
-                    NameAttribute::Drafts => drafts = Some(name.name().to_string()),
-                    _ => {}
-                }
-            }
-            if name.name().eq_ignore_ascii_case("INBOX") {
-                inbox = name.name().to_string();
-            }
+/// 按 SPECIAL-USE 找到的文件夹。
+#[derive(Debug, Default)]
+struct Folders {
+    inbox: String,
+    sent: Option<String>,
+    drafts: Option<String>,
+    /// “所有邮件”：归档的邮件在这里按 `X-GM-RAW` 筛出。
+    all: Option<String>,
+    junk: Option<String>,
+    trash: Option<String>,
+}
+
+impl Folders {
+    fn special(&self, folder: SpecialFolder) -> Option<&str> {
+        match folder {
+            SpecialFolder::Archive => self.all.as_deref(),
+            SpecialFolder::Junk => self.junk.as_deref(),
+            SpecialFolder::Trash => self.trash.as_deref(),
         }
     }
-    Ok((inbox, sent, drafts))
+}
+
+/// “所有邮件”中不在收件箱、已发送和草稿中的邮件，即 Gmail 网页版里“归档”的邮件。
+const ARCHIVE_QUERY: &str = "X-GM-RAW \"-in:inbox -in:sent -in:drafts -in:chats\"";
+
+async fn folders(session: &mut GmailSession) -> Result<Folders, SyncError> {
+    let mut found = Folders {
+        inbox: "INBOX".to_string(),
+        ..Default::default()
+    };
+    let mut names = session.list(None, Some("*")).await.map_err(imap_err)?;
+    while let Some(name) = names.next().await {
+        let name = name.map_err(imap_err)?;
+        for attr in name.attributes() {
+            let slot = match attr {
+                NameAttribute::Sent => &mut found.sent,
+                NameAttribute::Drafts => &mut found.drafts,
+                NameAttribute::All => &mut found.all,
+                NameAttribute::Junk => &mut found.junk,
+                NameAttribute::Trash => &mut found.trash,
+                _ => continue,
+            };
+            *slot = Some(name.name().to_string());
+        }
+        if name.name().eq_ignore_ascii_case("INBOX") {
+            found.inbox = name.name().to_string();
+        }
+    }
+    Ok(found)
 }
 
 async fn sync_session(
@@ -196,10 +221,18 @@ async fn sync_session(
     progress: &mut dyn FnMut(usize),
 ) -> Result<SyncStats, SyncError> {
     let mut session = login(config).await?;
-    let (inbox, sent, drafts) = folders(&mut session).await?;
-    let folders: Vec<String> = std::iter::once(inbox)
-        .chain(sent)
-        .chain(drafts.clone())
+    let found = folders(&mut session).await?;
+    let drafts = found.drafts.clone();
+    // 先同步组成按人列表的三个文件夹，再同步文件夹区。
+    let folders: Vec<(String, Option<SpecialFolder>)> = std::iter::once(found.inbox.clone())
+        .chain(found.sent.clone())
+        .chain(found.drafts.clone())
+        .map(|name| (name, None))
+        .chain(
+            SpecialFolder::ALL
+                .into_iter()
+                .filter_map(|s| found.special(s).map(|name| (name.to_owned(), Some(s)))),
+        )
         .collect();
 
     let mut store = Store::open(dir)?;
@@ -214,7 +247,7 @@ async fn sync_session(
     };
 
     progress(0);
-    for folder in &folders {
+    for (folder, special) in &folders {
         let mailbox = session.select(folder).await.map_err(imap_err)?;
         let validity = mailbox.uid_validity.unwrap_or(0);
         let mut update = store.begin_folder()?;
@@ -229,14 +262,14 @@ async fn sync_session(
             };
         }
 
-        let current: HashSet<u32> = session
-            .uid_search(if drafts.as_ref() == Some(folder) {
-                "ALL"
-            } else {
-                &query
-            })
-            .await
-            .map_err(imap_err)?;
+        let search = if drafts.as_ref() == Some(folder) {
+            "ALL".to_owned()
+        } else if *special == Some(SpecialFolder::Archive) {
+            format!("{ARCHIVE_QUERY} {query}")
+        } else {
+            query.clone()
+        };
+        let current: HashSet<u32> = session.uid_search(&search).await.map_err(imap_err)?;
         let mut new: Vec<u32> = current
             .iter()
             .copied()
@@ -303,6 +336,12 @@ async fn sync_session(
             }
             // 正在清理旧 UID 时保留原来的整文件夹事务。
             if chunks.peek().is_some() && obsolete.is_empty() && gone.is_empty() {
+                if let Some(special) = special {
+                    update
+                        .state
+                        .filed
+                        .insert(*special, fstate.files.values().cloned().collect());
+                }
                 update.state.imap.insert(folder.clone(), fstate.clone());
                 update.commit()?;
                 update = store.begin_folder()?;
@@ -347,6 +386,12 @@ async fn sync_session(
                     })
                     .collect(),
             );
+        }
+        if let Some(special) = special {
+            update
+                .state
+                .filed
+                .insert(*special, fstate.files.values().cloned().collect());
         }
         update.state.imap.insert(folder.clone(), fstate);
         for other in update.state.imap.values() {
@@ -517,6 +562,58 @@ pub(crate) fn mark_inbox_read(
     })
 }
 
+/// 把文件夹区中的一封邮件移回收件箱。归档的邮件复制到收件箱（Gmail 只是加上收件箱标签，
+/// 不能从“所有邮件”移出，否则会删除）；垃圾邮件和已删除中的邮件移动到收件箱。
+/// UID 只在已同步且 UIDVALIDITY 一致的文件夹内使用。
+pub(crate) fn restore_to_inbox(
+    config: &GmailConfig,
+    imap: &BTreeMap<String, ImapFolderState>,
+    folder: SpecialFolder,
+    key: &str,
+) -> Result<(), SyncError> {
+    let stale = || SyncError::Protocol(format!("邮件已不在“{}”中，请同步后重试", folder.label()));
+    runtime()?.block_on(async {
+        let mut session = login(config).await?;
+        let found = folders(&mut session).await?;
+        let name = found
+            .special(folder)
+            .ok_or_else(|| SyncError::Protocol(format!("找不到“{}”文件夹", folder.label())))?
+            .to_owned();
+        let state = imap.get(&name).ok_or_else(stale)?;
+        let uid = state
+            .files
+            .iter()
+            .find_map(|(uid, file)| (file == key).then_some(*uid))
+            .ok_or_else(stale)?;
+        let mailbox = session.select(&name).await.map_err(imap_err)?;
+        if state.uid_validity == 0 || mailbox.uid_validity != Some(state.uid_validity) {
+            return Err(stale());
+        }
+        let set = uid.to_string();
+        if folder == SpecialFolder::Archive {
+            session
+                .uid_copy(&set, &found.inbox)
+                .await
+                .map_err(imap_err)?;
+        } else if session
+            .capabilities()
+            .await
+            .map_err(imap_err)?
+            .has_str("MOVE")
+        {
+            session.uid_mv(&set, &found.inbox).await.map_err(imap_err)?;
+        } else {
+            session
+                .uid_copy(&set, &found.inbox)
+                .await
+                .map_err(imap_err)?;
+            delete_uid(&mut session, uid).await?;
+        }
+        let _ = session.logout().await;
+        Ok(())
+    })
+}
+
 /// 通过 Gmail SMTP 发出一封已生成的 MIME 邮件。`recipients` 为信封收件人（含 Bcc）。
 /// Gmail 会自动把它存入“已发送”，这里不再另存。
 pub fn send_gmail(
@@ -564,7 +661,7 @@ pub fn send_gmail(
 
 async fn find_in_sent(config: &GmailConfig, message_id: &str) -> Result<bool, SyncError> {
     let mut session = login(config).await?;
-    let (_, sent, _) = folders(&mut session).await?;
+    let sent = folders(&mut session).await?.sent;
     let Some(sent) = sent else {
         return Err(SyncError::Protocol("找不到“已发送”文件夹".into()));
     };
@@ -678,7 +775,7 @@ pub fn write_reply_draft(
     }
     runtime()?.block_on(async {
         let mut session = login(config).await?;
-        let (_, _, drafts) = folders(&mut session).await?;
+        let drafts = folders(&mut session).await?.drafts;
         let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
         let selected = session.select(&folder).await.map_err(imap_err)?;
         let hits = session
@@ -754,7 +851,7 @@ pub fn write_new_draft(
     }
     runtime()?.block_on(async {
         let mut session = login(config).await?;
-        let (_, _, drafts) = folders(&mut session).await?;
+        let drafts = folders(&mut session).await?.drafts;
         let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
         let selected = session.select(&folder).await.map_err(imap_err)?;
         if let Some((name, validity, uid, old)) = existing {
