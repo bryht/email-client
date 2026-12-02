@@ -32,7 +32,7 @@ cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
 在桌面应用左栏点“设置”，选“AI 设置”（或点回复建议旁的连接名称）选择用哪个 AI。可以保存多个连接，随时切换，选择会保存下来；没有设置时默认使用 Claude Code。
 
 - **Claude Code**（默认）：安装后运行一次 `claude` 完成登录。
-- **Ollama**：安装后下载模型（如 `ollama pull qwen3`）。设置窗口会列出本机已有的模型；名称以 `-cloud` 结尾的是 Ollama Cloud 云端模型。
+- **Ollama**：安装后下载模型（如 `ollama pull qwen3`）。设置窗口的模型下拉框分两组：本机已下载的模型（`ollama list`），以及从 ollama.com 实时获取的 Ollama Cloud 云端模型（名称以 `-cloud` 或 `:cloud` 结尾，使用前需运行 `ollama signin`）；也可选“其他”手动填写。
 - **OpenAI 兼容接口**：用自己的 API 密钥直连 OpenAI、DeepSeek、Google Gemini、通义千问、Kimi、智谱 GLM、OpenRouter，或本机的 Ollama、LM Studio 等任何提供 `/chat/completions` 的服务。API 密钥只存入系统凭据管理器；远程接口必须使用 `https://`。
 - **Codex**：尚未确认能完全关闭其命令执行工具，默认不允许使用，设置窗口中也不提供；仅供开发验证时可加 `--backend codex --allow-unverified`。
 

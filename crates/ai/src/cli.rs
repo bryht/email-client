@@ -502,6 +502,83 @@ fn parse_ollama_list(stdout: &str) -> Vec<String> {
         .collect()
 }
 
+/// Ollama Cloud 公开的模型目录。
+pub const OLLAMA_CLOUD_CATALOG: &str = "https://ollama.com/api/tags";
+
+/// 从 ollama.com 实时读取 Ollama Cloud 目前提供的云端模型，
+/// 返回可交给本机 `ollama` 命令使用的名称（例如 `gpt-oss:120b-cloud`）。
+///
+/// 只发出一次不带任何凭据的 GET 请求，不传入邮件内容。
+/// 云端模型要在终端运行过 `ollama signin` 才能使用。
+pub fn ollama_cloud_models() -> Result<Vec<String>, AiError> {
+    let tool = "Ollama Cloud";
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let mut resp = agent
+        .get(OLLAMA_CLOUD_CATALOG)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|e| AiError::Network {
+            tool: tool.into(),
+            detail: e.to_string(),
+        })?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| AiError::Network {
+            tool: tool.into(),
+            detail: e.to_string(),
+        })?;
+    if !(200..300).contains(&status) {
+        return Err(AiError::Http {
+            tool: tool.into(),
+            status,
+            detail: text.trim().chars().take(300).collect(),
+        });
+    }
+    let value: Value = serde_json::from_str(&text).map_err(|e| AiError::Network {
+        tool: tool.into(),
+        detail: format!("模型目录格式不对：{e}"),
+    })?;
+    Ok(parse_cloud_catalog(&value))
+}
+
+/// 解析 `https://ollama.com/api/tags`：`{"models":[{"name":"gpt-oss:120b"}, …]}`。
+fn parse_cloud_catalog(value: &Value) -> Vec<String> {
+    let mut names: Vec<String> = value
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("name").or_else(|| m.get("model"))?.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(cloud_model_name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 云端目录里的名称在本机 `ollama` 命令中要带上 `cloud` 标记：
+/// `gpt-oss:120b` → `gpt-oss:120b-cloud`，`glm-4.6` → `glm-4.6:cloud`。
+pub fn cloud_model_name(name: &str) -> String {
+    let name = name.trim();
+    if name.ends_with("-cloud") || name.ends_with(":cloud") {
+        name.to_string()
+    } else if let Some(base) = name.strip_suffix(":latest") {
+        format!("{base}:cloud")
+    } else if name.contains(':') {
+        format!("{name}-cloud")
+    } else {
+        format!("{name}:cloud")
+    }
+}
+
 fn tail(s: &str) -> String {
     let lines: Vec<&str> = s.trim().lines().collect();
     let start = lines.len().saturating_sub(5);
@@ -705,6 +782,30 @@ mod tests {
             vec!["qwen3:latest", "gpt-oss:120b-cloud"]
         );
         assert!(parse_ollama_list("NAME ID SIZE MODIFIED\n").is_empty());
+    }
+
+    #[test]
+    fn parses_cloud_catalog() {
+        let v = serde_json::json!({ "models": [
+            { "name": "gpt-oss:120b", "model": "gpt-oss:120b", "size": 65369818941u64 },
+            { "name": "glm-4.6", "model": "glm-4.6" },
+            { "model": "kimi-k2:1t" },
+            { "name": "minimax-m2:latest" },
+            { "name": "deepseek-v3.1:671b-cloud" },
+            { "name": "gpt-oss:120b" },
+            { "size": 1 }
+        ]});
+        assert_eq!(
+            parse_cloud_catalog(&v),
+            vec![
+                "deepseek-v3.1:671b-cloud",
+                "glm-4.6:cloud",
+                "gpt-oss:120b-cloud",
+                "kimi-k2:1t-cloud",
+                "minimax-m2:cloud",
+            ]
+        );
+        assert!(parse_cloud_catalog(&serde_json::json!({})).is_empty());
     }
 
     #[test]
