@@ -204,6 +204,24 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 **尚未验证或已知限制**：发布和 winget 工作流还没在 GitHub 上运行过；SignPath 签名步骤要等审批后才能实际验证；Windows 10 上补装 WebView2；交互安装向导的界面。安装程序界面目前只有英文（Inno Setup 不自带简体中文），只有卸载时的提问为中英文。从通知中心点通知仍不会打开对应邮件：这需要注册 COM 激活器，现在点击只会关闭通知。命令行 `letterdesk.exe` 没有加入 PATH。
 
+### 从邮件加日程（2026-12-02）
+
+**AI 分析时找出日程。** 来信提到会议、通话、预约、行程等有具体日期的安排时，“回复建议”面板在摘要下方列出日程卡片：标题、换算成本机时区的时间、地点和来信原句。
+
+- **Outlook 账号**：点“加入日历”用 Graph `POST /me/events` 直接写入回信账号的默认日历，并更新本地日历缓存，日历页立即可见。按钮随后变为“已加入”。同一日程的 `transactionId` 由邮件和日程内容算出，重复提交不会重复创建。旁边的“导出 .ics”可改用日历文件。
+- **Gmail 账号、单独打开的邮件**：生成 iCalendar 文件（`.ics`），交给系统默认的日历应用（Outlook、Windows 日历、macOS 日历等）打开，由用户在导入窗口中确认保存。
+- **权限**：登录时申请 `Calendars.ReadWrite`（含读取），取代原来的 `Calendars.Read`。刷新令牌时只请求这份令牌已同意的那一级：读写、只读或不请求。所以只同意过只读的账号照常同步邮件、查看日历。这类账号加日程时改用 `.ics`，并提示在“设置 › 邮箱账号”中重新连接，重新连接后即可直接写入。
+
+- 日程和问题在同一次分析中得出（`Analysis.events`，最多 3 项），不多花一次调用。模型按来信原样给出时间（`YYYY-MM-DDTHH:MM` 或全天 `YYYY-MM-DD`），按信头日期推算“周四”“明天”；来信写明时区时给出 UTC 偏移，否则按本机时区理解。只提议了一个具体时间的会议也算；列出多个备选时间让收信人挑的不算。
+- 校验：日期必须真实存在，结束早于开始时当作没写，时区写法无法识别的一项丢掉（宁可不建，也不建在错误的时间），原句须在来信中核对到才显示。格式不对的日程只丢掉那一项，不影响整次分析；较早的模型输出没有 `events` 也照常解析。
+- 来信时区与本机不同时，卡片注明来信中的原始时间。没写结束时间的定时日程默认一小时，并在卡片上说明。日程备注写明来自哪封邮件和原句。
+- `.ics` 由 `mail_sync::calendar::to_ics` 生成（RFC 5545：UTC 时间、全天日程用 `VALUE=DATE`、TEXT 转义、按 75 字节折行），写到临时目录的 `letterdesk` 子目录。Windows 用 `explorer` 按默认程序打开，macOS 用 `open`，Linux 用 `xdg-open`；设置 `LETTERDESK_OPEN_WITH` 可改用指定程序（验收时用来记录打开的文件）。
+- 命令行 `analyze` 也列出日程。`samples/expectations.json` 可为样例写日程数量的允许范围（Maya 的来信 1 项，收据 0 项）。
+- 模拟 Graph 服务新增 `POST /v1.0/me/events`（只收 UTC 时间，没有 `Calendars.ReadWrite` 时返回 403，同一 `transactionId` 返回已建的事件）；`calendarView` 接受只读或读写权限。`crates/mail-sync/tests/calendar.rs` 覆盖直接写入（定时和全天）、重复提交不重复创建、缓存更新，以及“只读登录照常读取、加日程时提示重新连接”。
+- 在 Linux 桌面上实际确认过：
+  - 用假的 `ollama`：卡片显示正常，Gmail 或单独打开邮件时生成的 `.ics` 时间正确（北京时间 15:00 → `070000Z`）。
+  - 连接模拟 Outlook 账号：点“加入日历”后经本机 PKCE 登录写入日历，卡片显示“已加入 Outlook 日历”，切到日历页可在当天看到这项日程。
+
 ### Outlook 日历、新邮件通知、托盘与开机自启（2026-12-01）
 
 **Outlook 日历（只读）。** 点左侧的 Calendar 按月查看日程（每行一周，周一开始），可切换上个月、本月、下个月并手动刷新。每格列出当天前三项安排，其余显示为“还有 N 项”；点某一天在表格下方查看当天全部安排的时间、地点和组织者，点灰色的前后月日期会翻到那个月。时间换算为本地时区；全天事件按日期显示，可跨多天；已取消的事件划掉，暂定、外出、空闲、在别处办公带标记。多个邮箱时注明来源，Gmail 账号注明日历暂不显示。显示日历时邮件各栏隐藏，编辑器和草稿保留。
@@ -339,7 +357,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 
 ### 收信同步（`crates/mail-sync`）
 
-- **Outlook**：`oauth.rs` 授权码 + PKCE，在回环地址随机端口监听回调（非阻塞轮询，见“最近进展”），校验 `state`，刷新令牌；申请委托权限 `User.Read`、`Mail.ReadWrite`、`Mail.Send`、`Calendars.Read`、`offline_access`；令牌记下服务端授予的权限，刷新时只请求已授予的日历权限（见“最近进展”）。桌面与命令行内置 Letterdesk 的公共客户端 ID（构建时可用 `LETTERDESK_OUTLOOK_CLIENT_ID` 覆盖）。`outlook.rs` 按文件夹（收件箱、已发送、草稿，以及存档、垃圾邮件、已删除邮件）走 Graph delta 增量同步，首次默认最近 7 天，跟随 nextLink、保存 deltaLink，下载 MIME 原文；令牌过期或 401 时刷新重试一次。
+- **Outlook**：`oauth.rs` 授权码 + PKCE，在回环地址随机端口监听回调（非阻塞轮询，见“最近进展”），校验 `state`，刷新令牌；申请委托权限 `User.Read`、`Mail.ReadWrite`、`Mail.Send`、`Calendars.ReadWrite`（较早的登录可能只有 `Calendars.Read`）、`offline_access`；令牌记下服务端授予的权限，刷新时只请求已授予的日历权限（见“最近进展”）。桌面与命令行内置 Letterdesk 的公共客户端 ID（构建时可用 `LETTERDESK_OUTLOOK_CLIENT_ID` 覆盖）。`outlook.rs` 按文件夹（收件箱、已发送、草稿，以及存档、垃圾邮件、已删除邮件）走 Graph delta 增量同步，首次默认最近 7 天，跟随 nextLink、保存 deltaLink，下载 MIME 原文；令牌过期或 401 时刷新重试一次。
 - **Gmail**（`gmail.rs`）：async-imap，按 SPECIAL-USE 找收件箱、已发送、草稿、垃圾邮件和已删除；“所有邮件”只用 `X-GM-RAW` 筛出归档的邮件，以免重复下载；以 `X-GM-MSGID` 去重；按 UID 增量同步，`UIDVALIDITY` 变化时重同步该文件夹；默认最近 90 天。真实 Gmail 走 993/465 TLS（rustls + ring），明文只用于本机模拟服务。
 - **本地存储**（`crates/mail-store`）：每个邮箱目录一份 `letterdesk.sqlite3`，原始 MIME 和该文件夹的同步检查点在同一事务中提交，出错一起回滚。首次打开旧目录时导入 `.eml` 和 `sync-state.json`；旧 Outlook 文件名可能丢失原始 ID 时重新列出文件夹恢复。
 - **凭据**（`credentials.rs`）：`keyring` 3（Windows 凭据管理器、macOS 钥匙串、Linux Secret Service），服务名 `Letterdesk`，条目 `outlook:<地址>` / `gmail:<地址>`，长值分段保存（见“最近进展”）。每次同步后保存轮换后的刷新令牌。Gmail 应用专用密码按“环境变量 `LETTERDESK_GMAIL_APP_PASSWORD` → 凭据管理器 → 提示输入”取得，不放在命令行参数里。已在真实 gnome-keyring 下验证第二次起不再登录或输入密码。
@@ -364,7 +382,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 ### 文件夹区、日历、通知与托盘
 
 - **文件夹区**（`desktop/src/folders.rs`）：检查点 `filed` 记录归档、垃圾邮件、已删除中的邮件键；桌面按 `mail_store::visit_placed` 的位置把这些邮件从按人列表中分出。“移回收件箱”经 `SyncConnection::restore_to_inbox` 完成后同步该邮箱。
-- **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 jiff 按系统时区（含夏令时）划分周和天，全天事件按日期判断。chrono 已被标为停止维护，cargo-deny 不允许直接依赖它。
+- **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 jiff 按系统时区（含夏令时）划分周和天，全天事件按日期判断。从邮件加日程：`OutlookClient::create_event`（`POST /me/events`）与 `SyncConnection::add_event`（并更新缓存），`calendar::to_ics` 生成 `.ics`；桌面的换算和打开在 `desktop/src/event.rs`。chrono 已被标为停止维护，cargo-deny 不允许直接依赖它。
 - **通知**（`desktop/src/notify.rs`）：`fresh_mail` 比较同步前后的邮件和收件箱未读标记，选出要通知的邮件；Windows 用 `tauri-winrt-notification` 显示 Toast。
 - **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。菜单中显示当前版本，下载好更新后变成“重启并更新到 x.y.z”。
 - **自动更新**（`desktop/src/update.rs`）：ureq 查询 `releases/latest`，semver 比较版本，sha2 边下载边核对；安装包参数与 `packaging/windows/letterdesk.iss` 的 `/LDUPDATE`、`/LDRELAUNCH`、`/LDHIDDEN` 对应。

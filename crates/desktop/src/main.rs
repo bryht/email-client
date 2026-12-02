@@ -23,6 +23,7 @@ mod calendar;
 mod collection;
 mod composer;
 mod dates;
+mod event;
 mod folders;
 mod html;
 mod icon;
@@ -1861,6 +1862,9 @@ fn MailboxView(
                             settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
                             on_settings: move |_| open_settings(Some(SettingsTab::Ai)),
                             content,
+                            account: session.peek().account.clone(),
+                            mailbox_dir: session.peek().directory.clone(),
+                            managed,
                         }
                     }
                     div { inert: sending().then_some(""), style: "display:contents", Composer { content } }

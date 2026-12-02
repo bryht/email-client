@@ -536,6 +536,7 @@ mod tests {
                     label: "可以".into(),
                 }],
             }],
+            events: Vec::new(),
         }
     }
 

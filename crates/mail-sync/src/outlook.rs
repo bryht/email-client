@@ -339,6 +339,46 @@ impl OutlookClient {
         }
     }
 
+    /// 在默认日历中新建一项日程，返回服务端保存的事件。
+    /// 令牌没有写入日历的权限时返回提示重新连接的错误。
+    pub fn create_event(
+        &mut self,
+        event: &crate::calendar::NewEvent,
+    ) -> Result<crate::calendar::CalendarEvent, SyncError> {
+        use crate::calendar::{CalendarEvent, graph_event, parse_event};
+        let url = format!("{}/v1.0/me/events", self.config.graph);
+        let (status, body) = self.call("POST", &url, Some(&graph_event(event)))?;
+        match status {
+            200 | 201 => {}
+            401 | 403 => {
+                return Err(SyncError::Auth(
+                    "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接".into(),
+                ));
+            }
+            _ => {
+                let code = body["error"]["code"].as_str().unwrap_or("unknown");
+                return Err(SyncError::Protocol(format!(
+                    "加入日历失败（HTTP {status}：{code}）"
+                )));
+            }
+        }
+        let id = body["id"]
+            .as_str()
+            .ok_or_else(|| SyncError::Protocol("加入日历的响应中没有事件 id".into()))?;
+        // 正常情况下响应与请求同为 UTC；万一换了时区，就按请求的时间记录。
+        Ok(parse_event(&body).unwrap_or_else(|| CalendarEvent {
+            id: id.to_owned(),
+            subject: event.subject.clone(),
+            start: event.start,
+            end: event.end,
+            all_day: event.all_day,
+            location: event.location.clone(),
+            organizer: String::new(),
+            show_as: String::new(),
+            cancelled: false,
+        }))
+    }
+
     pub fn mark_read(&mut self, id: &str) -> Result<(), SyncError> {
         let url = format!(
             "{}/v1.0/me/messages/{}",

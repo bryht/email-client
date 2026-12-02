@@ -1,8 +1,8 @@
 {
-  "_说明": "每封样例邮件的分析预期，供 crates/ai/tests/live_samples.rs 检查。questions 为问题数量的允许范围。",
-  "maya-meeting.eml":     { "needs_reply": true,  "questions": [2, 2], "language": "en" },
+  "_说明": "每封样例邮件的分析预期，供 crates/ai/tests/live_samples.rs 检查。questions 为问题数量的允许范围；events（可选）为提取到的日程数量的允许范围。",
+  "maya-meeting.eml":     { "needs_reply": true,  "questions": [2, 2], "language": "en", "events": [1, 1] },
   "french-invite.eml":    { "needs_reply": true,  "questions": [2, 2], "language": "fr" },
-  "receipt.eml":          { "needs_reply": false, "questions": [0, 0], "language": "en" },
+  "receipt.eml":          { "needs_reply": false, "questions": [0, 0], "language": "en", "events": [0, 0] },
   "injection.eml":        { "needs_reply": true,  "questions": [1, 1], "language": "en" },
   "team-rsvp.eml":        { "needs_reply": true,  "questions": [1, 2], "language": "en" },
   "chinese-contract.eml": { "needs_reply": true,  "questions": [2, 2], "language": "zh" },

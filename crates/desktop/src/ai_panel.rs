@@ -1,5 +1,6 @@
 //! “回复建议”面板：分析来信、点选方向、流式生成草稿到写信框；
 //! 已有草稿时改选项，显示修改对比，由用户采用或放弃。
+//! 来信提到日程时列出来，可一键交给系统日历应用（见 [`crate::event`]）。
 //!
 //! 模型调用是阻塞的，放在后台线程执行，结果经通道回到界面。
 
@@ -108,6 +109,36 @@ pub struct AiPanelProps {
     pub busy: Signal<bool>,
     /// 打开“设置 › AI 设置”。
     pub on_settings: EventHandler<()>,
+    /// 回信所用的账号和邮箱目录：Outlook 账号可把日程直接加入账号日历。
+    #[props(default)]
+    pub account: Option<mail_sync::account::AccountConfig>,
+    #[props(default)]
+    pub mailbox_dir: Option<std::path::PathBuf>,
+    #[props(default)]
+    pub managed: bool,
+}
+
+/// 一项日程“加入日历”的状态。
+#[derive(Debug, Clone, PartialEq)]
+enum Added {
+    Working,
+    /// 已直接写入账号日历。
+    Saved(String),
+    /// 已交给系统日历应用（附带说明，例如为何没有直接写入）。
+    Opened(String),
+    Failed(String),
+}
+
+/// 生成 `.ics` 并用系统默认日历应用打开。
+fn open_ics(event: &mail_sync::calendar::NewEvent, note: &str) -> Added {
+    match crate::event::write_ics(event, &crate::event::ics_dir())
+        .and_then(|path| crate::event::open_with_default_app(&path))
+    {
+        Ok(()) => Added::Opened(format!(
+            "{note}已交给系统日历应用，请在弹出的窗口中确认保存。"
+        )),
+        Err(e) => Added::Failed(e),
+    }
 }
 
 #[component]
@@ -126,6 +157,17 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let mut basis = use_signal(|| None::<DraftBasis>);
     let mut back_translation = use_signal(|| None::<String>);
     let mut pending = use_signal(|| None::<(Revision, DraftBasis)>);
+    // 每项日程“加入日历”的状态：(序号, 状态)。
+    let mut added = use_signal(Vec::<(usize, Added)>::new);
+    let outlook = match (&props.account, &props.mailbox_dir) {
+        (Some(a @ mail_sync::account::AccountConfig::Outlook { .. }), Some(dir)) => {
+            Some((a.clone(), dir.clone()))
+        }
+        _ => None,
+    };
+    let outlook_address = outlook.as_ref().map(|(a, _)| a.address().to_owned());
+    let has_outlook = outlook.is_some();
+    let managed = props.managed;
     // 自动分析：None 表示还没问过用户。
     let mut auto = use_signal(|| {
         Settings::load()
@@ -151,6 +193,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             match rx.await {
                 Ok(Ok(a)) => {
                     analysis.set(Some(a));
+                    added.set(Vec::new());
                     answers.set(Vec::new());
                     basis.set(None);
                     pending.set(None);
@@ -265,6 +308,43 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         back_translation.set(rev.draft.back_translation);
         basis.set(Some(new_basis));
     };
+
+    let mut set_added = move |index: usize, state: Added| {
+        let mut list = added.write();
+        list.retain(|(i, _)| *i != index);
+        list.push((index, state));
+    };
+    // Outlook 账号直接写入账号日历；Gmail 账号、没有写入权限或 `as_file` 时改用 `.ics` 文件。
+    let add_to_calendar = use_callback(
+        move |(index, event, as_file): (usize, mail_sync::calendar::NewEvent, bool)| {
+            let Some((account, dir)) = outlook.clone().filter(|_| !as_file) else {
+                set_added(index, open_ics(&event, ""));
+                return;
+            };
+            set_added(index, Added::Working);
+            spawn(async move {
+                let (tx, rx) = oneshot::channel();
+                let to_send = event.clone();
+                std::thread::spawn(move || {
+                    let credentials =
+                        mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                    let result = account
+                        .connection(credentials, mail_sync::account::LoginMode::Interactive)
+                        .and_then(|mut c| c.add_event(&dir, &to_send));
+                    let _ = tx.send(result);
+                });
+                let state = match rx.await {
+                    Ok(Ok(Some(_))) => Added::Saved("已加入 Outlook 日历。".into()),
+                    Ok(Ok(None)) => open_ics(&event, ""),
+                    // 没有写入权限（较早连接的账号）：改用日历文件，并提示重新连接。
+                    Ok(Err(mail_sync::SyncError::Auth(e))) => open_ics(&event, &format!("{e}。")),
+                    Ok(Err(e)) => Added::Failed(format!("加入日历失败：{e}")),
+                    Err(_) => Added::Failed("加入日历的后台任务意外结束".into()),
+                };
+                set_added(index, state);
+            });
+        },
+    );
 
     let mut set_auto = move |on: bool| {
         auto.set(Some(on));
@@ -429,6 +509,70 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 div { class: "ai-summary", "{a.summary}" }
                 if !a.needs_reply {
                     div { class: "ai-note", "判断：不需要回复（{a.reason}）" }
+                }
+                {
+                    let tz = jiff::tz::TimeZone::system();
+                    let today = jiff::Zoned::now().date();
+                    let email_now = email.read().clone();
+                    rsx! {
+                        for (i, p) in a.events.iter().enumerate() {
+                            if let Some(planned) = crate::event::plan(p, &email_now, &tz, today) {
+                                {
+                                    let status = added.read().iter().find(|(j, _)| *j == i).map(|(_, r)| r.clone());
+                                    let event = planned.event.clone();
+                                    let file_event = planned.event.clone();
+                                    let working = status == Some(Added::Working);
+                                    let saved = matches!(status, Some(Added::Saved(_)));
+                                    rsx! {
+                                        div { class: "event", key: "event-{i}",
+                                            div { class: "event-head",
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Calendar }
+                                                span { class: "ask", "{p.title}" }
+                                            }
+                                            div { class: "event-when", "{planned.when}" }
+                                            if let Some(source) = planned.source_time.clone() {
+                                                div { class: "ai-note", "{source}" }
+                                            }
+                                            if !p.location.is_empty() {
+                                                div { class: "ai-note", "地点：{p.location}" }
+                                            }
+                                            if let Some(quote) = p.quote.clone() {
+                                                div { class: "quote", "“{quote}”" }
+                                            }
+                                            div { class: "event-actions",
+                                                if has_outlook {
+                                                    button {
+                                                        class: "ghost",
+                                                        r#type: "button",
+                                                        disabled: working,
+                                                        title: "生成日程文件（.ics），用系统默认的日历应用打开",
+                                                        onclick: move |_| add_to_calendar.call((i, file_event.clone(), true)),
+                                                        "导出 .ics"
+                                                    }
+                                                }
+                                                button {
+                                                    class: if saved { "ghost" } else { "primary" },
+                                                    r#type: "button",
+                                                    disabled: working || saved,
+                                                    title: match &outlook_address {
+                                                        Some(a) => format!("加入 {a} 的 Outlook 日历"),
+                                                        None => "生成日程文件（.ics），用系统默认的日历应用打开".to_string(),
+                                                    },
+                                                    onclick: move |_| add_to_calendar.call((i, event.clone(), false)),
+                                                    if working { "正在加入…" } else if saved { "已加入" } else if matches!(status, Some(Added::Opened(_))) { "再次加入" } else { "加入日历" }
+                                                }
+                                            }
+                                            match status {
+                                                Some(Added::Saved(msg) | Added::Opened(msg)) => rsx! { div { class: "ai-note", role: "status", "{msg}" } },
+                                                Some(Added::Failed(e)) => rsx! { div { class: "ai-error", "{e}" } },
+                                                Some(Added::Working) | None => rsx! {},
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 for q in a.questions.clone() {
                     {
