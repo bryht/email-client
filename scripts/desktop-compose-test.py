@@ -271,6 +271,25 @@ def run(root):
             assert "Q2,120" in attachments[0].get_content()
             wait_for("转发后删除本地草稿", lambda: not new_drafts(mail))
 
+            # 不只能回复最新一封：在 Maya 的对话里选中较早的那封回复。
+            # 发出转发后会同步，同步期间点击对话不生效，所以点到对话真正打开为止。
+            def open_maya():
+                if not any(r == "heading" and n == "回复 Maya Patel" for _, r, n in nodes()):
+                    press("打开与 Maya Patel 的对话")
+                    return False
+                return True
+            wait_for("打开 Maya 的对话", open_maya)
+            press("回复 Re: Pilot meeting")
+            control("button|push button", "回复 Pilot rollout plan (HTML)")
+            type_into("entry|text", "回复正文", "Replying to the earlier note.")
+            press("发送")
+            wait_for("回复较早的邮件", lambda: sent("Re: Pilot meeting") is not None)
+            message = sent("Re: Pilot meeting")
+            assert message["In-Reply-To"] == "<maya-2@example.com>", message["In-Reply-To"]
+            assert [a.addr_spec for a in message["To"].addresses] == ["maya@example.com"], message["To"]
+            assert [a.addr_spec for a in message["Cc"].addresses] == ["alex@example.com"], message["Cc"]
+            assert "Replying to the earlier note." in message.get_body(preferencelist=("plain",)).get_content()
+
             # 新邮件草稿写入邮箱草稿箱，另一台设备同步后可以继续编辑并发出。
             press("写信")
             type_into("entry", "收件人", "gina@example.com")
