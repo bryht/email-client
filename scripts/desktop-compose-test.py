@@ -176,9 +176,12 @@ def run(root):
         command("xdotool", "type", "--delay", "30", text)
 
     @contextlib.contextmanager
-    def desktop(mailbox=None):
-        args = [BIN / "letterdesk-desktop", "--mailbox", mailbox or mail, "--account", account,
-                "--my-name", "Lin Chen"]
+    def desktop(mailbox=None, sample=False):
+        args = [BIN / "letterdesk-desktop", "--my-name", "Lin Chen"]
+        if sample:
+            args.extend(["--email", SAMPLES / "maya-meeting.eml"])
+        else:
+            args.extend(["--mailbox", mailbox or mail, "--account", account])
         with process(args, root / "desktop.log") as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
             def painted():
@@ -305,6 +308,12 @@ def run(root):
             type_into("entry", "收件人", "pat@example.com")
             type_into("entry", "主题", "First letter")
             type_into("entry|text", "回复正文", "Hello from an empty mailbox.")
+            press("删除草稿")
+            control("dialog", "删除这份草稿？")
+            command("xdotool", "key", "Escape")
+            field_value("主题", "First letter")
+            press("删除草稿")
+            press("继续编辑")
             press("日历")
             press("继续写信")
             field_value("主题", "First letter")
@@ -319,6 +328,27 @@ def run(root):
             assert "Hello from an empty mailbox." in sent("First letter").get_body(preferencelist=("plain",)).get_content()
             wait_for("空邮箱发信后清理草稿", lambda: not new_drafts(empty))
             control("button|push button", "打开与 pat@example.com 的对话")
+
+            press("写信")
+            press("关闭")
+            press("写信")
+            type_into("entry", "主题", "Discard this draft")
+            press("删除草稿")
+            press("确认删除")
+            wait_for("明确删除后移除本地草稿", lambda: not new_drafts(empty))
+            assert sent("Discard this draft") is None
+
+        # 样例模式没有邮箱缓存目录，关闭有内容的草稿前也需要确认。
+        with desktop(sample=True):
+            press("写信")
+            type_into("entry", "主题", "Sample draft")
+            press("关闭")
+            control("dialog", "删除这份草稿？")
+            command("xdotool", "key", "Return")
+            field_value("主题", "Sample draft")
+            press("关闭")
+            press("确认删除")
+            control("button|push button", "写信")
 
 
 def main():

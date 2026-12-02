@@ -512,6 +512,12 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let Some(current) = current else {
         return rsx! {};
     };
+    let source = &props.sources[current.source];
+    let has_directory = source.directory.is_some();
+    let has_content = !Compose::is_blank(&current.draft, &source.signature);
+    let ask_to_delete = || {
+        document::eval("document.getElementById('delete-new-draft')?.showModal()");
+    };
     let account = props.sources[current.source].account.as_ref();
     let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
     let managed = props.managed;
@@ -678,21 +684,46 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 spawn(async move {
                     let sources = sources.peek().clone();
                     match save_open(compose, &sources, false).await {
-                        Ok(true) => compose.set(None),
+                        Ok(true) => {
+                            let unsaved = compose.peek().as_ref().is_some_and(|c| {
+                                !has_directory && !Compose::is_blank(&c.draft, &sources[c.source].signature)
+                            });
+                            if unsaved { ask_to_delete(); } else { compose.set(None); }
+                        }
                         Err(e) => error.set(Some(e)),
                         _ => {}
                     }
                 });
-            }, if current.saved.is_some() { "保存并关闭" } else { "关闭" } }
-            button { class: "ghost small", disabled: busy(), onclick: move |_| {
-                let mut state = compose.write();
-                if let Some(c) = state.as_mut() {
-                    match c.discard(&sources.peek()) {
-                        Ok(()) => *state = None,
-                        Err(e) => error.set(Some(format!("删除本地草稿失败：{e}"))),
-                    }
+            }, if has_directory && has_content { "保存并关闭" } else { "关闭" } }
+            if has_content && has_directory {
+                button { class:"ghost small delete-trigger", disabled:busy(), onclick:move |_|ask_to_delete(), "删除草稿" }
+            }
+        }
+        dialog { id:"delete-new-draft", class:"delete-draft-dialog", aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
+            h2 { id:"delete-draft-title", "删除这份草稿？" }
+            div { id:"delete-draft-summary",
+                p { "{summary(&current.draft)}" }
+                if has_directory && account.is_some() {
+                    p { "如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。" }
+                } else if !has_directory {
+                    p { "这份草稿只保存在当前窗口，关闭后无法恢复。" }
                 }
-            }, "放弃" }
+            }
+            form { method:"dialog", class:"dialog-actions",
+                button { class:"ghost", autofocus:true, "继续编辑" }
+                button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing, onclick:move |_| {
+                    let mut state = compose.write();
+                    if let Some(c) = state.as_mut() {
+                        match c.discard(&sources.peek()) {
+                            Ok(()) => *state = None,
+                            Err(e) => {
+                                document::eval("document.getElementById('delete-new-draft')?.close()");
+                                error.set(Some(format!("删除草稿失败：{e}")));
+                            }
+                        }
+                    }
+                }, "确认删除" }
+            }
         }
         if let Err(e) = &*others.read() { div { class: "send-status error", "读取未发送的新邮件失败：{e}" } }
         SavedMessages { list, sources: props.sources.clone(), busy:busy(), on_open:open_other }
