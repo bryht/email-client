@@ -5,9 +5,10 @@ on:
     branches: [main]
   pull_request:
 
-# 同一个 PR 推了新提交时取消旧的运行；main 上的每次推送都跑完（发布依赖它的结果）。
+# 同一个 PR 推了新提交时取消旧的运行。main 上每次推送各用一个组（按提交区分），互不排队也不会被取消：
+# 发布依赖每次提交的 CI 结果；同一组内排队的运行会被 GitHub 取消。
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
