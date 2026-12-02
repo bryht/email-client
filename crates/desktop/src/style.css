@@ -14,6 +14,7 @@
   --accent-hover: #184b33;
   --accent-text: #1f5b3f;
   --accent-soft: #e6efe9;
+  --mine: #f1f6f2;
   --accent-ring: rgb(31 91 63 / 22%);
   --on-accent: #ffffff;
   --danger: #a3362e;
@@ -46,6 +47,7 @@
     --accent-hover: #358a61;
     --accent-text: #7fcca3;
     --accent-soft: #1f3529;
+    --mine: #1d2723;
     --accent-ring: rgb(127 204 163 / 28%);
     --danger: #e0786f;
     --danger-soft: #3a2220;
@@ -151,6 +153,12 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .unread-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent);
   font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
 .draft-flag { font-size: 11px; color: var(--danger); font-weight: 600; }
+.dir { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: 11.5px; font-weight: 500; vertical-align: -3px; }
+.dir-icon { display: inline-flex; }
+.dir-icon svg { width: 14px; height: 14px; }
+.dir.sent { color: var(--accent-text); }
+.dir.received { color: var(--faint); }
+.conv-second .dir, .conv-names .dir { margin-right: 4px; }
 .tag { margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--accent-text); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; vertical-align: 1px; }
 .empty-list { flex: 1; padding: 24px 18px; color: var(--muted); font-size: 13px; }
 
@@ -198,7 +206,9 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .topic { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 600; margin: 8px 0 2px; }
 .topic::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .msg { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm); }
-.msg.mine { background: var(--panel-2); }
+.msg.received { margin-right: 40px; }
+.msg.mine { margin-left: 40px; background: var(--mine); border-left: 3px solid var(--accent); }
+.msg-when { display: flex; align-items: center; gap: 8px; }
 .msg.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm); }
 .msg.found { border-color: var(--mark-strong); box-shadow: 0 0 0 3px var(--mark); }
 .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }

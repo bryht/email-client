@@ -135,6 +135,9 @@ pub struct ResultsProps {
     pub emails: Vec<Email>,
     pub keys: Vec<MessageKey>,
     pub origins: Vec<String>,
+    /// 自己的地址和别名：自己发出的邮件显示“我 → 收件人”。
+    #[props(default)]
+    pub me: Vec<String>,
     /// 当前在时间线中打开的结果。
     pub focus: Option<MessageKey>,
     pub on_open: EventHandler<usize>,
@@ -198,18 +201,19 @@ pub fn Results(props: ResultsProps) -> Element {
                         }
                     };
                     let open_key = open.clone();
+                    let (sent, who) = crate::inbox::counterpart(email, &props.me);
                     rsx! {
                         div {
                             key: "{found.key.source}:{found.key.id}",
                             class: if selected { "search-row selected" } else { "search-row" },
                             role: "button", tabindex: "0",
-                            aria_label: "打开 {email.from.display_name()} 的邮件：{email.subject}",
+                            aria_label: if sent { format!("打开我发给 {who} 的邮件：{}", email.subject) } else { format!("打开 {who} 的邮件：{}", email.subject) },
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
                             },
                             onclick: move |_| open(),
                             div { class:"search-head",
-                                span { class:"conv-names", "{email.from.display_name()}" }
+                                span { class:"conv-names", crate::inbox::DirectionMark { sent } if sent { "我 → {who}" } else { "{who}" } }
                                 span { class:"conv-date", "{day(email)}" }
                             }
                             div { class:"search-subject", "{email.subject}" }

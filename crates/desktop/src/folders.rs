@@ -102,6 +102,8 @@ pub fn FolderList(
     items: Vec<Item>,
     picked: Option<MessageKey>,
     origins: Vec<String>,
+    /// 自己的地址和别名：自己发出的邮件显示“我 → 收件人”。
+    me: Vec<String>,
     on_pick: EventHandler<MessageKey>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -122,12 +124,13 @@ pub fn FolderList(
                     let key = item.key.clone();
                     let open = key.clone();
                     let email = &item.email;
+                    let (sent, who) = crate::inbox::counterpart(email, &me);
                     rsx! {
                         div {
                             key: "{key.source}:{key.id}",
                             class: if selected { "search-row selected" } else { "search-row" },
                             role: "button", tabindex: "0",
-                            aria_label: "打开 {email.from.display_name()} 的邮件：{email.subject}",
+                            aria_label: if sent { format!("打开我发给 {who} 的邮件：{}", email.subject) } else { format!("打开 {who} 的邮件：{}", email.subject) },
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
                                     event.prevent_default();
@@ -136,7 +139,7 @@ pub fn FolderList(
                             },
                             onclick: move |_| on_pick.call(open.clone()),
                             div { class: "search-head",
-                                span { class: "conv-names", "{email.from.display_name()}" }
+                                span { class: "conv-names", crate::inbox::DirectionMark { sent } if sent { "我 → {who}" } else { "{who}" } }
                                 span { class: "conv-date", "{day(email)}" }
                             }
                             div { class: "search-subject", "{email.subject}" }

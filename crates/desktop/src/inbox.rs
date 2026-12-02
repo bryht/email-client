@@ -6,8 +6,50 @@ use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use std::collections::HashSet;
 
-fn is_me(m: &Mailbox, me: &[String]) -> bool {
+pub fn is_me(m: &Mailbox, me: &[String]) -> bool {
     me.iter().any(|a| a.eq_ignore_ascii_case(m.address.trim()))
+}
+
+/// 邮件列表中一封邮件的“对方”：自己发出的是收件人，收到的是发件人。
+/// 第一项表示是不是自己发出的；列表中自己发出的显示为“我 → 收件人”。
+pub fn counterpart(email: &Email, me: &[String]) -> (bool, String) {
+    if !is_me(&email.from, me) {
+        return (false, email.from.display_name().to_string());
+    }
+    let to: Vec<Mailbox> = email.to.iter().filter(|m| !is_me(m, me)).cloned().collect();
+    let to = if to.is_empty() {
+        "我自己".to_string()
+    } else {
+        joined_names(&to)
+    };
+    (true, to)
+}
+
+/// 收发方向标记：自己发出的用向外的箭头，收到的用向内的箭头。
+/// `label` 为真时在箭头旁写出“发出”或“收到”。
+#[component]
+pub fn DirectionMark(sent: bool, #[props(default)] label: bool) -> Element {
+    let (icon, class, name, short) = if sent {
+        (
+            crate::icons::Icon::Outgoing,
+            "dir sent",
+            "我发出的邮件",
+            "发出",
+        )
+    } else {
+        (
+            crate::icons::Icon::Incoming,
+            "dir received",
+            "收到的邮件",
+            "收到",
+        )
+    };
+    rsx! {
+        span { class, title: name, role: "img", aria_label: name,
+            span { class: "dir-icon", aria_hidden: "true", dangerous_inner_html: icon.svg() }
+            if label { span { aria_hidden: "true", "{short}" } }
+        }
+    }
 }
 
 /// 对话中要回复的那封：最近一封别人发来的邮件；都是自己发的则取最近一封。
@@ -79,6 +121,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
             for (i, c) in props.conversations.iter().enumerate() {
                 {
                     let latest = &props.emails[*c.messages.last().unwrap_or(&0)];
+                    let latest_mine = is_me(&latest.from, &props.me);
                     let names = if c.participants.is_empty() {
                         "我自己".to_string()
                     } else {
@@ -134,6 +177,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                     }
                                 }
                                 div { class: "conv-second",
+                                    DirectionMark { sent: latest_mine }
                                     if has_draft { span { class: "draft-flag", "草稿 · " } }
                                     "{second}"
                                 }
@@ -264,7 +308,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let unread = props.unread.get(i).copied().unwrap_or(false);
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
-                    if mine { class.push_str(" mine"); }
+                    class.push_str(if mine { " mine" } else { " received" });
                     rsx! {
                         div { key: "{i}", style: "display:contents",
                             if new_topic {
@@ -292,7 +336,10 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         }
                                     }
                                     div { class: "msg-side",
-                                        span { class: "msg-time", title: "{crate::dates::exact(e.date.as_deref())}", "{crate::dates::long(e.date.as_deref())}" }
+                                        div { class: "msg-when",
+                                            DirectionMark { sent: mine, label: true }
+                                            span { class: "msg-time", title: "{crate::dates::exact(e.date.as_deref())}", "{crate::dates::long(e.date.as_deref())}" }
+                                        }
                                         div { class: "msg-actions",
                                             if unread {
                                                 span { class: "unread-pill", "未读" }
@@ -382,6 +429,29 @@ mod tests {
         );
         // 不知道自己的地址时取最近一封。
         assert_eq!(active_message(&convs[0], &emails, &[]), 1);
+    }
+
+    #[test]
+    fn counterpart_names_the_other_side() {
+        let me = ["lin@example.com".to_string()];
+        let received = mail(
+            "Maya <maya@example.com>",
+            "lin@example.com",
+            "01 Mar 2026 09:00:00 +0000",
+        );
+        assert_eq!(counterpart(&received, &me), (false, "Maya".into()));
+        let sent = mail(
+            "LIN@example.com",
+            "Maya <maya@example.com>, lin@example.com",
+            "02 Mar 2026 09:00:00 +0000",
+        );
+        assert_eq!(counterpart(&sent, &me), (true, "Maya".into()));
+        let note = mail(
+            "lin@example.com",
+            "lin@example.com",
+            "03 Mar 2026 09:00:00 +0000",
+        );
+        assert_eq!(counterpart(&note, &me), (true, "我自己".into()));
     }
 
     #[test]
