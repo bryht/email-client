@@ -192,7 +192,7 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 **程序。** 图标为深绿圆角方块上的白色信封，由 `crates/desktop/src/icon.rs` 绘制（4×4 超采样抗锯齿），托盘、窗口和 `assets/letterdesk.ico` 共用同一个图形；测试会核对 ico 文件与图形一致。`build.rs` 用 winresource 把图标和版本信息嵌入 exe。从安装目录运行时（目录中有 `unins000.exe`），程序声明 AppUserModelID 并创建上述互斥量，新邮件通知显示为“Letterdesk”而不是借用的“Windows PowerShell”。卸载程序调用 `letterdesk-desktop --uninstall-cleanup [--remove-data]` 做清理。
 
-**发布**（`.github/workflows/release.yml`）。每次合并或推送到 main 且 CI 通过后自动发布一个版本：版本号为工作区版本的“主.次”加上 main 的提交数（如 `0.1.123`），写入构建机上的 `Cargo.toml` 和 `Cargo.lock`（不提交）；构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项，以自动更新模式覆盖安装一次（确认不会重新登记已关闭的开机启动），静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建标签 `v<版本>` 并直接发布 GitHub Release（设为最新版本）。同一版本已发布时（例如重新运行）跳过。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件、不发布。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。`.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单：自动发布的 Release 由 `GITHUB_TOKEN` 创建，不会触发它（以免每次合并都向 winget 提交），需要时手动运行并指定版本。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
+**发布**（`.github/workflows/release.yml`）。每次合并或推送到 main 时自动发布一个版本：Windows 构建与 CI 同时进行，等这次提交的 CI 通过后才发布，CI 失败则不发布。版本号为工作区版本的“主.次”加上 main 的提交数（如 `0.1.123`），写入构建机上的 `Cargo.toml` 和 `Cargo.lock`（不提交）；构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项，以自动更新模式覆盖安装一次（确认不会重新登记已关闭的开机启动），静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建标签 `v<版本>` 并直接发布 GitHub Release（设为最新版本）。同一版本已发布时（例如重新运行）跳过。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件、不发布。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。`.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单：自动发布的 Release 由 `GITHUB_TOKEN` 创建，不会触发它（以免每次合并都向 winget 提交），需要时手动运行并指定版本。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
 
 **自动更新**（`crates/desktop/src/update.rs`）。只在安装版中启用。启动 1 分钟后及之后每 6 小时查询 GitHub 上最新的正式 Release（草稿和预发布不算）；版本比当前高时下载安装包，用同一 Release 的 `SHA256SUMS.txt` 核对（下载地址必须是本仓库的 Release），存到 `%LOCALAPPDATA%\Letterdesk\updates`。下载好后窗口左下角和托盘菜单出现“重启并更新”。安装时机：点“重启并更新”（显示安装进度，装完重新打开窗口）；从托盘退出（静默安装）；下次启动或开机自启（先安装，再按原方式启动）。安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出，不重新选择安装任务，结束后（失败时也一样）按 `/LDRELAUNCH` 重新打开程序。每个下载好的安装包只自动尝试一次，失败后等下一次检查重新下载。托盘菜单的“自动更新”可以关闭，设置保存在 `settings.json` 的 `no_auto_update`。
 
@@ -370,7 +370,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 ### 发布
 
 - **版本**：发布时自动生成，为工作区 `Cargo.toml` 中 `version` 的“主.次”加上 main 的提交数（如 `0.1.123`）。升主版本或次版本时改 `Cargo.toml` 的 `version`，修订号部分不用管。标签 `v<版本>` 由工作流创建。
-- **流程**：合并或推送到 main → CI 通过 → `release.yml` 构建、签名（已配置时）、冒烟测试并发布 Release → 已安装的客户端在 6 小时内下载并在重启时自动更新。winget 提交需手动运行 `winget.yml`（正式版本且签名有效）。
+- **流程**：合并或推送到 main → `release.yml` 构建、签名（已配置时）、冒烟测试，同时等待 CI → CI 通过后发布 Release → 已安装的客户端在 6 小时内下载并在重启时自动更新。winget 提交需手动运行 `winget.yml`（正式版本且签名有效）。
 - **winget 清单**：模板在 `packaging/winget/`，包标识 `Letterdesk.Letterdesk`，类型 `inno`、按用户安装，依赖 `Microsoft.EdgeWebView2Runtime`；`render.ps1` 填入版本、安装包地址和 SHA256。
 - **安装包 AppId**：`{6279795B-95D0-421E-A8DF-DBCD5819449A}`，升级和 winget 的 ProductCode 依赖它，不能修改。
 

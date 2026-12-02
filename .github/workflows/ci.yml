@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# 同一个 PR 推了新提交时取消旧的运行；main 上的每次推送都跑完（发布依赖它的结果）。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -26,51 +31,56 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev xvfb xdotool imagemagick gnome-keyring dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - name: Desktop selftest (HTML isolation and composer)
-        if: runner.os == 'Linux'
-        env:
-          EGL_LOG_LEVEL: fatal
-        run: xvfb-run -a cargo run -p letterdesk-desktop -- --selftest
-      - name: Desktop link test (links open in the system browser)
-        if: runner.os == 'Linux'
-        env:
-          EGL_LOG_LEVEL: fatal
-          ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
-        run: xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-link-test.sh
-      - name: Desktop send test (reply through the Gmail mock)
-        if: runner.os == 'Linux'
-        env:
-          EGL_LOG_LEVEL: fatal
+
+  # 桌面端到端测试（Linux + Xvfb）：分成三组在独立的运行器上并行，每组用时相近（约 3 分钟）。
+  # 组数不多，几次合并接连运行时也不容易排队等运行器。
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: compose
+            run: |
+              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
+          - name: search, selftest, links
+            run: |
+              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
+              xvfb-run -a cargo run -p letterdesk-desktop -- --selftest
+              xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-link-test.sh
+          - name: send, accounts
+            run: |
+              xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
+              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      # 各组构建同样的调试版程序，共用一份缓存，只由其中一组保存。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-e2e
+          save-if: ${{ matrix.name == 'compose' }}
+      - name: Install desktop dependencies
         run: |
-          cargo build -p mock-servers -p letterdesk-cli -p letterdesk-desktop
-          xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
-      - name: Desktop accounts and scheduled sync (isolated keyring)
-        if: runner.os == 'Linux'
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev xvfb xdotool imagemagick gnome-keyring dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi
+      - name: Build
+        run: cargo build -p mock-servers -p letterdesk-cli -p letterdesk-desktop
+      - name: Run
         env:
           EGL_LOG_LEVEL: fatal
           ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
-        run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
-      - name: Desktop search (open a result in the timeline)
-        if: runner.os == 'Linux'
-        env:
-          EGL_LOG_LEVEL: fatal
-          ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
-        run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
-      - name: Desktop compose (new message and mailto links)
-        if: runner.os == 'Linux'
-        env:
-          EGL_LOG_LEVEL: fatal
-          ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
-        run: xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
+        run: ${{ matrix.run }}
       - name: Upload desktop test artifacts
-        if: failure() && runner.os == 'Linux'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-test-artifacts
+          name: desktop-test-artifacts-${{ strategy.job-index }}
           path: ${{ runner.temp }}/desktop-artifacts
           if-no-files-found: ignore
 
