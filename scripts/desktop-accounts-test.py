@@ -76,6 +76,16 @@ def draft_contains(directory, text):
         return bool(db.execute("select count(*) from drafts where instr(html, ?) > 0", (text,)).fetchone()[0])
 
 
+def draft_sender(directory, text):
+    """含有 text 的本地回信草稿所选的发件地址；没有这份草稿或用主地址时为 None。"""
+    path = directory / "reply-drafts.sqlite3"
+    if not path.exists():
+        return None
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        row = db.execute("select sender from drafts where instr(html, ?) > 0", (text,)).fetchone()
+        return row[0] if row else None
+
+
 def run(root):
     os.environ.update(XDG_RUNTIME_DIR=str(root / "runtime"), XDG_DATA_HOME=str(root / "data"),
                       LETTERDESK_CONFIG_DIR=str(root / "config"))
@@ -250,10 +260,18 @@ def run(root):
             deliver(29410, "first-account-only", addresses[0])
             wait_for("第一邮箱后台收信", lambda: contains(directories[0], "first-account-only"))
             assert not contains(directories[1], "first-account-only")
-            click_node(control("combo box", "发件地址"))
-            command("xdotool", "key", "End", "Return")
             write_reply("Reply from first.")
             wait_for("第一邮箱本地草稿", lambda: draft_contains(directories[0], "Reply from first."))
+
+            # 按键选择下拉项可能在界面重绘时落空：确认草稿已记下别名再发送，没有记下就重选。
+            def choose_alias():
+                if draft_sender(directories[0], "Reply from first.") == alias:
+                    return True
+                click_node(control("combo box", "发件地址"))
+                command("xdotool", "key", "End", "Return")
+                time.sleep(1)
+                return draft_sender(directories[0], "Reply from first.") == alias
+            wait_for("草稿选用别名发件", choose_alias)
             press("发送")
             wait_for("从当前账号发出回信", lambda: sent(21410, addresses[0]) is not None)
             message = sent(21410, addresses[0])
