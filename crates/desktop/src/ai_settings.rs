@@ -260,6 +260,9 @@ fn store(connections: &[AiConnection], current: &AiConnection) -> Result<(), Str
     settings.save().map_err(|e| format!("无法保存设置：{e}"))
 }
 
+/// Ollama 模型下拉框中“其他（手动填写）”一项的值。
+const CUSTOM_MODEL: &str = "__custom__";
+
 /// 设置窗口中的“AI 设置”一项。
 #[component]
 pub fn AiSettingsPanel(
@@ -280,24 +283,47 @@ pub fn AiSettingsPanel(
     let mut base_url = use_signal(|| PRESETS[0].1.to_string());
     let mut api_key = use_signal(String::new);
     let mut ollama = use_signal(|| None::<Result<Vec<String>, String>>);
+    let mut ollama_cloud = use_signal(|| None::<Result<Vec<String>, String>>);
+    // 下拉框选了“其他（手动填写）”。
+    let mut custom_model = use_signal(|| false);
 
+    // 本机模型（`ollama list`）和 Ollama Cloud 云端模型目录同时读取，互不等待。
     let mut load_ollama = move || {
         let path = Some(program.peek().trim().to_string())
             .filter(|p| !p.is_empty())
             .map(PathBuf::from);
         ollama.set(None);
-        spawn(async move {
-            let result = background(move || ai::cli::ollama_models(path.as_deref()))
-                .await
-                .unwrap_or_else(|| Err(AiError::Config("后台任务意外结束".into())))
-                .map_err(|e| e.to_string());
-            if let Ok(models) = &result
+        ollama_cloud.set(None);
+        let mut pick_first = move |models: &[String]| {
+            if !*custom_model.peek()
                 && model.peek().trim().is_empty()
                 && let Some(first) = models.first()
             {
                 model.set(first.clone());
             }
+        };
+        spawn(async move {
+            let result = background(move || ai::cli::ollama_models(path.as_deref()))
+                .await
+                .unwrap_or_else(|| Err(AiError::Config("后台任务意外结束".into())))
+                .map_err(|e| e.to_string());
+            if let Ok(models) = &result {
+                pick_first(models);
+            }
             ollama.set(Some(result));
+        });
+        spawn(async move {
+            let result = background(ai::cli::ollama_cloud_models)
+                .await
+                .unwrap_or_else(|| Err(AiError::Config("后台任务意外结束".into())))
+                .map_err(|e| e.to_string());
+            // 本机列表先到时优先用本机模型；本机没有模型时才默认选第一个云端模型。
+            if let Ok(models) = &result
+                && matches!(ollama.peek().as_ref(), Some(Ok(local)) if local.is_empty())
+            {
+                pick_first(models);
+            }
+            ollama_cloud.set(Some(result));
         });
     };
     use_hook(load_ollama);
@@ -403,10 +429,22 @@ pub fn AiSettingsPanel(
         entries.insert(0, current.clone());
     }
     let unsaved_id = (!saved.read().iter().any(|c| c.id == current.id)).then(|| current.id.clone());
-    let models = match ollama() {
+    let local_models = match ollama() {
         Some(Ok(m)) => m,
         _ => Vec::new(),
     };
+    // 已经拉取到本机的云端模型只列在“本机”一组。
+    let cloud_models: Vec<String> = match ollama_cloud() {
+        Some(Ok(m)) => m
+            .into_iter()
+            .filter(|c| !local_models.contains(c))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let model_now = model().trim().to_string();
+    let listed = local_models.contains(&model_now) || cloud_models.contains(&model_now);
+    let no_list = local_models.is_empty() && cloud_models.is_empty();
+    let manual_model = custom_model() || no_list || (!listed && !model_now.is_empty());
 
     rsx! {
                 p { class: "ai-note", "选择用哪个 AI 分析来信和起草回信。切换后对下一次分析生效。" }
@@ -461,10 +499,14 @@ pub fn AiSettingsPanel(
                                     error.set(None);
                                     model.set(match k {
                                         ConnKind::Api => PRESETS[preset()].2.to_string(),
-                                        ConnKind::Ollama => match ollama.peek().as_ref() {
-                                            Some(Ok(m)) => m.first().cloned().unwrap_or_default(),
-                                            _ => String::new(),
-                                        },
+                                        ConnKind::Ollama => {
+                                            custom_model.set(false);
+                                            [ollama.peek().clone(), ollama_cloud.peek().clone()]
+                                                .into_iter()
+                                                .filter_map(|r| r.and_then(Result::ok))
+                                                .find_map(|m| m.first().cloned())
+                                                .unwrap_or_default()
+                                        }
                                         _ => String::new(),
                                     });
                                 },
@@ -475,19 +517,56 @@ pub fn AiSettingsPanel(
                         }
                         match kind() {
                             ConnKind::Ollama => rsx! {
-                                label { "模型"
-                                    input { list: "ollama-models", required: true, placeholder: "例如 qwen3",
-                                        value: "{model}", oninput: move |e| model.set(e.value()) }
-                                    datalist { id: "ollama-models",
-                                        for m in models.clone() { option { key: "{m}", value: "{m}" } }
+                                if !no_list {
+                                    label { "模型"
+                                        select {
+                                            onchange: move |e| {
+                                                let v = e.value();
+                                                if v == CUSTOM_MODEL {
+                                                    custom_model.set(true);
+                                                } else {
+                                                    custom_model.set(false);
+                                                    model.set(v);
+                                                }
+                                            },
+                                            if !local_models.is_empty() {
+                                                optgroup { label: "本机已下载",
+                                                    for m in local_models.clone() {
+                                                        option { key: "local-{m}", value: "{m}",
+                                                            selected: !manual_model && m == model_now, "{m}" }
+                                                    }
+                                                }
+                                            }
+                                            if !cloud_models.is_empty() {
+                                                optgroup { label: "Ollama Cloud 云端模型",
+                                                    for m in cloud_models.clone() {
+                                                        option { key: "cloud-{m}", value: "{m}",
+                                                            selected: !manual_model && m == model_now, "{m}" }
+                                                    }
+                                                }
+                                            }
+                                            option { value: CUSTOM_MODEL, selected: manual_model, "其他（手动填写）" }
+                                        }
+                                    }
+                                }
+                                if manual_model {
+                                    label { if no_list { "模型" } else { "模型名称" }
+                                        input { required: true, placeholder: "例如 qwen3 或 gpt-oss:120b-cloud",
+                                            value: "{model}", oninput: move |e| model.set(e.value()) }
                                     }
                                 }
                                 div { class: "ai-note",
                                     match ollama() {
                                         None => rsx! { "正在读取本机已下载的模型…" },
-                                        Some(Ok(m)) if m.is_empty() => rsx! { "还没有下载模型。可在终端运行 ollama pull qwen3，然后点“刷新”。" },
-                                        Some(Ok(m)) => rsx! { "已找到 {m.len()} 个模型。名称以 -cloud 结尾的是 Ollama Cloud 云端模型，来信内容会发到云端。" },
-                                        Some(Err(e)) => rsx! { "无法读取模型列表：{e}" },
+                                        Some(Ok(m)) if m.is_empty() => rsx! { "本机还没有下载模型（可在终端运行 ollama pull qwen3）。" },
+                                        Some(Ok(m)) => rsx! { "本机已下载 {m.len()} 个模型。" },
+                                        Some(Err(e)) => rsx! { "无法读取本机模型：{e}" },
+                                    }
+                                    " "
+                                    match ollama_cloud() {
+                                        None => rsx! { "正在从 ollama.com 获取云端模型列表…" },
+                                        Some(Ok(m)) => rsx! { "Ollama Cloud 目前提供 {m.len()} 个云端模型；使用前需在终端运行 ollama signin 登录，来信内容会发到云端。" },
+                                        Some(Err(e)) => rsx! { "无法获取 Ollama Cloud 模型列表：{e}" },
                                     }
                                     " "
                                     button { r#type: "button", class: "ghost small", onclick: move |_| load_ollama(), "刷新" }
