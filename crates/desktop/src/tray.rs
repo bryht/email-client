@@ -168,11 +168,14 @@ pub fn use_tray(
     mut on_sync: impl FnMut() + 'static,
     update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
 ) {
+    use dioxus::desktop::trayicon::menu::MenuEvent;
     use dioxus::desktop::trayicon::{MouseButton, MouseButtonState, TrayIconEvent};
     use dioxus::desktop::{
-        WindowCloseBehaviour, use_tray_icon_event_handler, use_tray_menu_event_handler,
+        WindowCloseBehaviour, use_muda_event_handler, use_tray_icon_event_handler,
+        use_tray_menu_event_handler,
     };
     use dioxus::prelude::*;
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     let tray = use_hook(move || {
@@ -207,7 +210,7 @@ pub fn use_tray(
         | TrayIconEvent::DoubleClick { .. } => show_window(),
         _ => {}
     });
-    use_tray_menu_event_handler(move |event| {
+    let on_menu = Rc::new(RefCell::new(move |event: &MenuEvent| {
         let Some(tray) = &tray else { return };
         match event.id().0.as_str() {
             menu::OPEN => show_window(),
@@ -249,7 +252,14 @@ pub fn use_tray(
             }
             _ => {}
         }
-    });
+    }));
+    // 托盘菜单和窗口菜单栏共用 muda 的全局事件处理函数，而它只能设置一次（先设置的生效）。
+    // dioxus 启动时先为菜单栏设置、再为托盘设置，所以托盘菜单的点击实际以菜单栏事件送达，
+    // 只监听托盘菜单事件会什么也收不到（菜单全部点了没反应）。两种都监听：每次点击只会以
+    // 其中一种送达，不会重复处理；以后 dioxus 改正顺序也照样能用。
+    let menubar = on_menu.clone();
+    use_muda_event_handler(move |event| (menubar.borrow_mut())(event));
+    use_tray_menu_event_handler(move |event| (on_menu.borrow_mut())(event));
 }
 
 #[cfg(not(windows))]
