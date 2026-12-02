@@ -1217,7 +1217,7 @@ fn MailboxSession(
                         }
                     }
                     if let Some(folder) = folder_view() {
-                        folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(),
+                        folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: collection.peek().me.clone(),
                             on_pick: move |k| folder_pick.set(Some(k)),
                             on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
                     } else {
@@ -1671,7 +1671,7 @@ fn MailboxView(
                 }
                 if let Some(folder) = folder_view() {
                     folders::FolderList {
-                        folder, items: filed_items.clone(), picked: folder_pick(), origins: source_labels.clone(),
+                        folder, items: filed_items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: me.peek().clone(),
                         on_pick: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
                         on_close: move |_| { folder_view.set(None); folder_pick.set(None); },
                     }
@@ -1689,7 +1689,7 @@ fn MailboxView(
                 } else {
                     search::Results {
                         outcome: search_outcome, emails: emails.clone(), keys: keys.clone(),
-                        origins: origins.clone(), focus: focus.clone(),
+                        origins: origins.clone(), me: me.peek().clone(), focus: focus.clone(),
                         filed: filed_items.clone(), picked: folder_pick(), source_labels: source_labels.clone(),
                         on_open_filed: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
                         on_open: move |i| navigate.call((i, Navigate::Found)),

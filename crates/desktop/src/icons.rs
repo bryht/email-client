@@ -23,6 +23,10 @@ pub enum Icon {
     NumberedList,
     ClearFormat,
     Send,
+    /// 自己发出的邮件。
+    Outgoing,
+    /// 收到的邮件。
+    Incoming,
 }
 
 impl Icon {
@@ -72,6 +76,8 @@ impl Icon {
             Icon::Send => {
                 r#"<path d="M20.5 3.5L10 14"/><path d="M20.5 3.5l-6.5 17-4-6.5-6.5-4z"/>"#
             }
+            Icon::Outgoing => r#"<path d="M7 17L17 7"/><path d="M9 7h8v8"/>"#,
+            Icon::Incoming => r#"<path d="M17 7L7 17"/><path d="M15 17H7V9"/>"#,
         }
     }
 
