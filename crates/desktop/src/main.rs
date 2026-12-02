@@ -561,6 +561,8 @@ fn MailboxSession(
     let mut folder_status = use_signal(|| None::<(Option<MessageKey>, String)>);
     let mut pinned = use_signal(|| None::<MessageKey>);
     let mut selected = use_signal(|| 0usize);
+    // 切换原信会重建 MailboxView，联系人列表的位置属于当前邮箱。
+    let contact_scroll_top = use_signal(|| 0.0);
     // 搜索词、结果和从结果打开的原信放在这一层，切换原信重建界面时保留。
     let search_query = use_signal(String::new);
     let mut search_outcome = use_signal(|| None::<search::Outcome>);
@@ -1220,7 +1222,7 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
+            selected: selected(), contact_scroll_top, on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
@@ -1309,6 +1311,7 @@ fn MailboxView(
     read_error: String,
     on_read: EventHandler<usize>,
     selected: usize,
+    contact_scroll_top: Signal<f64>,
     on_select: EventHandler<usize>,
     syncing: bool,
     sync_status: Option<String>,
@@ -1618,6 +1621,7 @@ fn MailboxView(
                     }
                 } else if search_query().trim().is_empty() {
                     ConversationList {
+                        scroll_top: contact_scroll_top,
                         unread:unread.clone(),
                         drafts: drafts.clone(),
                         conversations: conversations.clone(),
