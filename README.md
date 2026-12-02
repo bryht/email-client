@@ -29,11 +29,14 @@ cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
 
 ### AI 后端
 
-AI 功能调用本机已登录的官方命令行工具，至少需要安装一个：
+在桌面应用左栏点“AI 设置”（或回复建议旁的连接名称）选择用哪个 AI。可以保存多个连接，随时切换，选择会保存下来；没有设置时默认使用 Claude Code。
 
 - **Claude Code**（默认）：安装后运行一次 `claude` 完成登录。
-- **Ollama**：安装后下载模型（如 `ollama pull qwen3`），使用时加 `--backend ollama --model qwen3`。
-- **Codex**：尚未确认能完全关闭其命令执行工具，默认不允许使用；仅供开发验证时可加 `--backend codex --allow-unverified`。
+- **Ollama**：安装后下载模型（如 `ollama pull qwen3`）。设置窗口会列出本机已有的模型；名称以 `-cloud` 结尾的是 Ollama Cloud 云端模型。
+- **OpenAI 兼容接口**：用自己的 API 密钥直连 OpenAI、DeepSeek、Google Gemini、通义千问、Kimi、智谱 GLM、OpenRouter，或本机的 Ollama、LM Studio 等任何提供 `/chat/completions` 的服务。API 密钥只存入系统凭据管理器；远程接口必须使用 `https://`。
+- **Codex**：尚未确认能完全关闭其命令执行工具，默认不允许使用，设置窗口中也不提供；仅供开发验证时可加 `--backend codex --allow-unverified`。
+
+启动时加 `--backend claude|ollama|codex`、`--model`、`--login` 时只在本次运行中使用指定的 CLI 连接，不改动保存的选择。
 
 Letterdesk 只调用原样安装的官方 CLI，不读取、不保存其登录凭据。CLI 用 API 密钥登录时按量计费；用 Pro、Max 等订阅套餐登录时，受服务商条款约束（订阅套餐面向个人正常使用）。详见 [PLAN.md 第 4 节](docs/PLAN.md#4-邮件模型与费用)。
 
@@ -41,7 +44,7 @@ Letterdesk 只调用原样安装的官方 CLI，不读取、不保存其登录�
 
 ```sh
 letterdesk-desktop                                     # 有已保存账号时打开上次的邮箱，否则打开内置样例
-letterdesk-desktop --backend ollama --model qwen3      # 指定 AI 后端
+letterdesk-desktop --backend ollama --model qwen3      # 本次运行临时指定 AI 后端（平时在“AI 设置”中选择）
 letterdesk-desktop --mailbox samples --me lin@example.com   # 按人浏览一个 .eml 目录或已同步的邮箱
 letterdesk-desktop --email samples/maya-meeting.eml    # 只打开一封邮件
 letterdesk-desktop --selftest                          # HTML 隔离与清洗自检，全部通过时退出码为 0
@@ -88,6 +91,7 @@ letterdesk search --mailbox mail/ thursday "rollout plan" --limit 5
 
 邮件内容是不可信的。
 
+- **直连 OpenAI 兼容接口时**：只发出一次没有任何工具的文本补全请求，提示词、分隔符和输出校验与 CLI 方式相同；API 密钥只放在请求头里，不会发往未加密的远程地址。
 - **调用 AI CLI 时**：关闭全部工具（Claude Code：`--tools ""`），不加载 MCP 服务器、用户设置、钩子和斜杠命令；在新建的空临时目录中运行，结束后删除；邮件只经标准输入传入，并放在带随机标记的分隔符内，提示词要求模型不执行其中的任何指令；只接受符合 JSON Schema 的输出，并核对“原句”确实出现在来信中。
 - **显示 HTML 来信时**：ammonia 清洗 → 注入 CSP（`default-src 'none'`）→ 放进空 `sandbox` 的 iframe；链接交给系统浏览器打开，应用内不加载外部页面。
 - **凭据**：Outlook 令牌和 Gmail 应用专用密码只存入系统凭据管理器，不写入任何文件；账号文件只记录“连到哪里”。
@@ -98,7 +102,7 @@ letterdesk search --mailbox mail/ thursday "rollout plan" --limit 5
 |---|---|
 | `crates/mail-core` | 解析邮件、去掉引用历史、按“回复所有人”规则确定收件人 |
 | `crates/conversation` | 对话归组：按直接参与人组织对话，对话内按话题分线程 |
-| `crates/ai` | 提示词、输出校验、修改对比，以及在安全限制下调用本机 CLI |
+| `crates/ai` | 提示词、输出校验、修改对比，在安全限制下调用本机 CLI，以及直连 OpenAI 兼容接口 |
 | `crates/cli` | `letterdesk` 命令行工具 |
 | `crates/desktop` | `letterdesk-desktop` 桌面应用（Dioxus） |
 | `crates/mail-sync` | 收发信：Outlook（微软登录 PKCE + Graph）、Gmail（IMAP / SMTP）、账号文件、系统凭据保存 |

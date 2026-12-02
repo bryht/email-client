@@ -3,25 +3,23 @@
 //!
 //! 模型调用是阻塞的，放在后台线程执行，结果经通道回到界面。
 
+use crate::ai_settings::AiConnection;
 use crate::composer::{EDITOR_ID, js_string, read_dom, write_editor_html};
 use crate::html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
 use crate::settings::Settings;
-use ai::cli::{CliBackend, CliConfig, CliKind, Login};
 use ai::{
-    AiError, Analysis, Answer, Assistant, Decision, DiffSpan, Draft, DraftBasis, DraftRequest,
-    Revision, Tone,
+    AiError, Analysis, Answer, Assistant, Backend, Decision, DiffSpan, Draft, DraftBasis,
+    DraftRequest, Revision, Tone,
 };
 use dioxus::prelude::*;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
 use mail_core::Email;
 
-/// AI 连接设置（来自命令行参数）。
+/// AI 设置：所用连接，以及来自命令行参数的界面选项。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiSettings {
-    pub kind: CliKind,
-    pub model: Option<String>,
-    pub login: Login,
+    pub conn: AiConnection,
     pub allow_unverified: bool,
     pub ui_lang: String,
     pub my_name: Option<String>,
@@ -32,34 +30,21 @@ pub struct AiSettings {
 impl AiSettings {
     /// 设置文件中区分连接的标识，例如 `claude`、`ollama:qwen3`。
     pub fn connection_key(&self) -> String {
-        match &self.model {
-            Some(m) => format!("{}:{m}", self.kind.default_program()),
-            None => self.kind.default_program().to_string(),
-        }
+        self.conn.connection_key()
     }
 
-    /// 来信内容是否会离开这台电脑。Ollama 的云端模型名以 `-cloud` 或 `:cloud` 结尾。
+    /// 来信内容是否会离开这台电脑。
     pub fn is_cloud(&self) -> bool {
-        match self.kind {
-            CliKind::Ollama => self
-                .model
-                .as_deref()
-                .is_some_and(|m| m.ends_with("-cloud") || m.ends_with(":cloud")),
-            CliKind::ClaudeCode | CliKind::Codex => true,
-        }
+        self.conn.is_cloud()
     }
 
     fn uses_subscription(&self) -> bool {
-        self.login == Login::Subscription && self.kind != CliKind::Ollama
+        self.conn.uses_subscription()
     }
 
-    fn assistant(&self) -> Result<Assistant<CliBackend>, AiError> {
-        let mut config = CliConfig::new(self.kind);
-        config.model = self.model.clone();
-        config.login = self.login;
-        config.allow_unverified = self.allow_unverified;
+    fn assistant(&self) -> Result<Assistant<Box<dyn Backend>>, AiError> {
         Ok(Assistant::new(
-            CliBackend::new(config)?,
+            self.conn.backend(self.allow_unverified)?,
             self.ui_lang.clone(),
         ))
     }
@@ -376,9 +361,10 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             div { class: "ai-head",
                 crate::icons::Glyph { icon: crate::icons::Icon::Sparkle }
                 span { class: "ai-title", "回复建议" }
-                span { class: "ai-conn",
-                    title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。" } else { "" },
-                    "{conn_label(&props.settings)}" }
+                button { class: "ai-conn", r#type: "button",
+                    title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。点击更换 AI。" } else { "点击更换 AI" },
+                    onclick: move |_| *crate::ai_settings::DIALOG.write() = true,
+                    "{props.settings.conn.label()}" }
                 span { class: "spacer" }
                 button {
                     class: if auto().is_some() && analysis.read().is_none() && phase() != Phase::Analyzing { "primary" } else { "ghost" },
@@ -392,7 +378,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     div { class: "ai-title", "要自动分析新来信吗？" }
                     div { class: "ai-note",
                         if cloud {
-                            "开启后，打开邮件时会自动把来信内容发给 {conn_label(&props.settings)}（云端服务）分析，准备回复选项。"
+                            "开启后，打开邮件时会自动把来信内容发给 {props.settings.conn.label()}（云端服务）分析，准备回复选项。"
                         } else {
                             "开启后，打开邮件时会自动用本机模型分析来信，内容不离开这台电脑。"
                         }
@@ -552,14 +538,6 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 }
             }
         }
-    }
-}
-
-fn conn_label(s: &AiSettings) -> String {
-    let name = s.kind.display_name();
-    match &s.model {
-        Some(m) => format!("{name} · {m}"),
-        None => name.to_string(),
     }
 }
 

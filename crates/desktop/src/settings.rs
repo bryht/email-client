@@ -1,7 +1,7 @@
 //! 本地设置：保存在系统的配置目录中（可用环境变量 `LETTERDESK_CONFIG_DIR` 覆盖）。
 //!
-//! 保存“自动分析”的选择（按 AI 连接分别记录，没有记录时界面会先询问用户），
-//! 以及是否显示新邮件通知。
+//! 保存“自动分析”的选择（按 AI 连接分别记录，没有记录时界面会先询问用户）、
+//! AI 连接与当前选择（API 密钥不在这里，存入系统凭据管理器），以及是否显示新邮件通知。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +15,12 @@ pub struct Settings {
     /// 关闭新邮件的系统通知（默认显示）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mute_notifications: bool,
+    /// 保存的 AI 连接。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_connections: Vec<crate::ai_settings::AiConnection>,
+    /// 当前使用的 AI 连接标识；为空时使用 Claude Code。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_current: Option<String>,
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
