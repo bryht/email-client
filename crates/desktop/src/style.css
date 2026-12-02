@@ -100,8 +100,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* 左侧主导航 */
 .rail { background: var(--panel-2); border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 4px; }
-.rail-compose { flex-direction: column; height: auto; gap: 3px; padding: 9px 4px 7px; margin-bottom: 10px; font-size: 12px; border-radius: var(--radius); }
-.rail-compose .icon { width: 18px; height: 18px; }
 .rail-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px 6px; border-radius: var(--radius);
   text-align: center; color: var(--muted); font-size: 12px; }
 .rail-item .icon { width: 20px; height: 20px; }
@@ -121,6 +119,8 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .sync-details { display: grid; gap: 1px; min-width: 0; font-size: 12px; }
 .account-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
 .sync-bar .ai-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-bar .compose-button { margin-left: auto; flex-shrink: 0; height: 30px; padding: 0 12px; font-size: 13px; }
+.compose-button .icon { width: 15px; height: 15px; }
 .search-bar { position: relative; display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .search-bar .icon { position: absolute; left: 22px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .search-bar input { flex: 1; min-width: 0; height: 32px; border: 1px solid transparent; border-radius: var(--radius); padding: 0 10px 0 32px; background: var(--hover); }

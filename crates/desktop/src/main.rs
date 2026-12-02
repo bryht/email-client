@@ -95,7 +95,7 @@ if (!window.__ldShortcuts) {
       rows[next].focus();
       rows[next].click();
     } else if (e.key === 'c') {
-      const compose = document.querySelector('.rail-compose');
+      const compose = document.querySelector('.compose-button');
       if (visible(compose)) { e.preventDefault(); compose.click(); }
     }
   });
@@ -1188,11 +1188,7 @@ fn MailboxSession(
         return rsx! {
             style { {STYLE} }
             div { class: "app empty-mailbox",
-                MailRail { calendar_open, busy, composing: panel.is_some(), selftest: false,
-                    on_compose: move |_| {
-                        if compose.peek().is_some() { calendar_open.set(false); }
-                        else { empty_compose(Default::default()); }
-                    },
+                MailRail { calendar_open, busy, selftest: false,
                     on_settings: move |_| {
                         if busy { settings_window::open(dialog, None, false); return; }
                         spawn(async move {
@@ -1215,6 +1211,8 @@ fn MailboxSession(
                             if let Some(label) = &account_label { span { class:"ai-note account-address", title:"{label}", "{label}" } }
                             if let Some(status) = sync_status() { span { class:"ai-note", role:"status", "{status}" } }
                         }
+                        ComposeButton { disabled: busy || panel.is_some(),
+                            on_compose: move |_| if compose.peek().is_none() { empty_compose(Default::default()); } }
                     }
                     if let Some(folder) = folder_view() {
                         folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(),
@@ -1300,20 +1298,11 @@ fn MailboxSession(
 fn MailRail(
     mut calendar_open: Signal<bool>,
     busy: bool,
-    composing: bool,
     selftest: bool,
-    on_compose: EventHandler<()>,
     on_settings: EventHandler<()>,
 ) -> Element {
     rsx! {
         nav { class: "rail", aria_label: "主导航",
-            if !selftest {
-                button { class: "primary rail-compose", disabled: busy || (composing && !calendar_open()),
-                    title: "写新邮件（C）",
-                    onclick: move |_| on_compose.call(()),
-                    Glyph { icon: Icon::Compose }
-                    span { if composing && calendar_open() { "继续写信" } else { "写信" } } }
-            }
             button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
                 aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
                 Glyph { icon: Icon::Mail } span { "邮件" } }
@@ -1325,6 +1314,16 @@ fn MailRail(
                     Glyph { icon: Icon::Settings } span { "设置" } }
             }
         }
+    }
+}
+
+/// 邮件栏顶部的写信按钮；写信框已打开时停用。
+#[component]
+fn ComposeButton(disabled: bool, on_compose: EventHandler<()>) -> Element {
+    rsx! {
+        button { class: "primary small compose-button", disabled, title: "写新邮件（C）",
+            onclick: move |_| on_compose.call(()),
+            Glyph { icon: Icon::Compose } span { "写信" } }
     }
 }
 
@@ -1611,26 +1610,16 @@ fn MailboxView(
         style { {STYLE} }
         div { class: "app",
             MailRail { calendar_open, busy: syncing || sending() || ai_busy() || new_busy(),
-                composing: compose.read().is_some(), selftest: args.selftest,
-                on_compose: move |_| {
-                    if compose.peek().is_some() {
-                        calendar_open.set(false);
-                        return;
-                    }
-                    spawn(async move {
-                        if save_editors(false).await { open_new(Default::default(), None); }
-                        else { save_error.set(Some("保存当前回信失败，请重试".into())); }
-                    });
-                },
+                selftest: args.selftest,
                 on_settings: move |_| open_settings(None),
             }
             if calendar_open() {
                 calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), revision: calendar_revision, managed }
             }
             div { class: "conv-col", hidden: calendar_open(),
-                if can_sync {
+                if can_sync || !args.selftest {
                     div { class: "sync-bar",
-                        button {
+                        if can_sync { button {
                             class: "ghost small",
                             disabled: syncing || sending() || ai_busy() || new_busy(),
                             onclick: move |_| {
@@ -1644,13 +1633,25 @@ fn MailboxView(
                             },
                             Glyph { icon: Icon::Sync }
                             if syncing { "同步中…" } else { "同步" }
-                        }
+                        } }
                         div {class:"sync-details",
                             if !origins.is_empty() { span { class:"ai-note account-address", "全部邮箱" } } else if let Some(account)=&session.peek().account {
                                 span { class:"ai-note account-address", title:account.address(), "{account.address()}" }
                             }
                             if let Some(s) = sync_status.as_ref() {
                                 span { class: "ai-note", "{s}" }
+                            }
+                        }
+                        if !args.selftest {
+                            ComposeButton {
+                                disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
+                                on_compose: move |_| {
+                                    if compose.peek().is_some() { return; }
+                                    spawn(async move {
+                                        if save_editors(false).await { open_new(Default::default(), None); }
+                                        else { save_error.set(Some("保存当前回信失败，请重试".into())); }
+                                    });
+                                },
                             }
                         }
                     }
