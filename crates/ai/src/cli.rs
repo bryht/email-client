@@ -467,6 +467,33 @@ fn run_isolated(
     Ok(stdout)
 }
 
+/// 列出 Ollama 已下载（或已登录可用）的模型，供界面选择。
+///
+/// 只运行 `ollama list`，不传入任何邮件内容。
+pub fn ollama_models(program: Option<&std::path::Path>) -> Result<Vec<String>, AiError> {
+    let inv = Invocation {
+        program: program
+            .map(|p| p.as_os_str().to_owned())
+            .unwrap_or_else(|| CliKind::Ollama.default_program().into()),
+        args: vec!["list".into()],
+        stdin: String::new(),
+    };
+    let stdout = run_isolated(&inv, Duration::from_secs(20), "Ollama", &mut |_| {})?;
+    Ok(parse_ollama_list(&stdout))
+}
+
+/// 解析 `ollama list` 的输出：跳过表头，取每行第一列。
+fn parse_ollama_list(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .skip_while(|l| !l.trim_start().starts_with("NAME"))
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
 fn tail(s: &str) -> String {
     let lines: Vec<&str> = s.trim().lines().collect();
     let start = lines.len().saturating_sub(5);
@@ -658,6 +685,18 @@ mod tests {
         assert_eq!(flat[1], OsString::from("line one line two - three"));
         let same = batch_safe_args(std::path::Path::new("/usr/bin/claude"), &args);
         assert_eq!(same, args);
+    }
+
+    #[test]
+    fn parses_ollama_list() {
+        let out = "NAME                ID              SIZE      MODIFIED\n\
+                   qwen3:latest        500a1f067a9f    5.2 GB    2 days ago\n\
+                   gpt-oss:120b-cloud  569662207105    -         3 weeks ago\n";
+        assert_eq!(
+            parse_ollama_list(out),
+            vec!["qwen3:latest", "gpt-oss:120b-cloud"]
+        );
+        assert!(parse_ollama_list("NAME ID SIZE MODIFIED\n").is_empty());
     }
 
     #[test]

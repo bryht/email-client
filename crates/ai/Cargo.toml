@@ -1,6 +1,6 @@
 [package]
 name = "ai"
-description = "Letterdesk 的 AI 层：通过本机 CLI 分析来信、生成和改写回信草稿"
+description = "Letterdesk 的 AI 层：通过本机 CLI 或 OpenAI 兼容接口分析来信、生成和改写回信草稿"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,7 @@ similar = { workspace = true, features = ["unicode"] }
 tempfile.workspace = true
 wait-timeout.workspace = true
 uuid.workspace = true
+ureq = { version = "3", features = ["json"] }
 
 [dev-dependencies]
 tempfile.workspace = true

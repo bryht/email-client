@@ -8,11 +8,13 @@
 //! 用法：
 //!   letterdesk-desktop [--mailbox 目录] [--email 来信.eml ...] [--me 我的地址 ...] [--draft 草稿.txt]
 //!                      [--backend claude|ollama|codex] [--model 模型] [--login api-key|subscription]
+//!   不带 --backend 时使用“AI 设置”中保存的连接（默认 Claude Code）。
 //!   letterdesk-desktop --selftest     # 加载恶意样例并自动检查，输出 JSON 结果后退出
 
 mod account_panel;
 mod accounts;
 mod ai_panel;
+mod ai_settings;
 mod calendar;
 mod collection;
 mod composer;
@@ -35,8 +37,8 @@ mod tray;
 mod uninstall;
 
 use accounts::{ALL_MAILBOXES, Accounts, Profile};
-use ai::cli::{CliKind, Login};
 use ai_panel::{AiPanel, AiSettings};
+use ai_settings::{AiConnection, ConnKind};
 use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
 use composer::{Composer, write_editor_html};
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -181,14 +183,16 @@ fn parse_args() -> Result<Args, String> {
     let mut selftest = false;
     let mut hidden = false;
     let mut ai = AiSettings {
-        kind: CliKind::ClaudeCode,
-        model: None,
-        login: Login::Subscription,
+        conn: AiConnection::default(),
         allow_unverified: false,
         ui_lang: "zh-CN".into(),
         my_name: None,
         autopilot: false,
     };
+    // 命令行指定的连接只用于本次运行。
+    let mut backend: Option<ConnKind> = None;
+    let mut model: Option<String> = None;
+    let mut api_key_login: Option<bool> = None;
     let mut it = std::env::args().skip(1);
     let value = |it: &mut std::iter::Skip<std::env::Args>, flag: &str| {
         it.next().ok_or_else(|| format!("{flag} 需要一个值"))
@@ -213,20 +217,20 @@ fn parse_args() -> Result<Args, String> {
             "--me" => me.push(value(&mut it, "--me")?),
             "--draft" => draft_path = Some(value(&mut it, "--draft")?),
             "--backend" => {
-                ai.kind = match value(&mut it, "--backend")?.as_str() {
-                    "claude" => CliKind::ClaudeCode,
-                    "ollama" => CliKind::Ollama,
-                    "codex" => CliKind::Codex,
+                backend = Some(match value(&mut it, "--backend")?.as_str() {
+                    "claude" => ConnKind::Claude,
+                    "ollama" => ConnKind::Ollama,
+                    "codex" => ConnKind::Codex,
                     other => return Err(format!("不支持的 --backend：{other}")),
-                }
+                })
             }
-            "--model" => ai.model = Some(value(&mut it, "--model")?),
+            "--model" => model = Some(value(&mut it, "--model")?),
             "--login" => {
-                ai.login = match value(&mut it, "--login")?.as_str() {
-                    "api-key" => Login::ApiKey,
-                    "subscription" => Login::Subscription,
+                api_key_login = Some(match value(&mut it, "--login")?.as_str() {
+                    "api-key" => true,
+                    "subscription" => false,
                     other => return Err(format!("不支持的 --login：{other}")),
-                }
+                })
             }
             "--allow-unverified" => ai.allow_unverified = true,
             "--ui-lang" => ai.ui_lang = value(&mut it, "--ui-lang")?,
@@ -240,6 +244,14 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("未知参数：{other}\n{USAGE}")),
         }
+    }
+    if backend.is_some() || model.is_some() || api_key_login.is_some() {
+        let mut conn = AiConnection::cli(backend.unwrap_or(ConnKind::Claude));
+        conn.model = model;
+        conn.api_key_login = api_key_login.unwrap_or(false);
+        ai.conn = conn;
+    } else if let Some(saved) = settings::Settings::load().current_ai() {
+        ai.conn = saved;
     }
     let restore_account = !selftest
         && emails.is_empty()
@@ -402,7 +414,8 @@ fn App() -> Element {
     // 托盘菜单的“立即同步”。
     let mut sync_request = use_signal(|| 0u64);
     tray::use_tray(tray::SUPPORTED && !boot.selftest, move || sync_request += 1);
-    let panel = dialog();
+    let ai_dialog = ai_settings::DIALOG();
+    let panel = dialog() || ai_dialog;
     let current = selected();
     let suggested = current
         .is_empty()
@@ -417,7 +430,10 @@ fn App() -> Element {
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
         div { inert:panel.then_some(""), style:"display:contents", {view} }
-        if panel {
+        if ai_dialog && !dialog() {
+            ai_settings::AiDialog {}
+        }
+        if dialog() {
             if let Err(e)=initial {
                 div { class:"account-backdrop",section {class:"account-dialog",role:"dialog",
                     p { "{e}" } button {onclick:move |_|dialog.set(false),"关闭"}
@@ -1189,7 +1205,9 @@ fn MailRail(
                 aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
                 Glyph { icon: Icon::Calendar } span { "日历" } }
             if !selftest {
-                button { class:"rail-item account-trigger", disabled:busy, onclick:move |_|on_accounts.call(()),
+                button { class:"rail-item ai-trigger", title:"选择用哪个 AI 分析来信和起草回信", onclick:move |_| *ai_settings::DIALOG.write() = true,
+                    Glyph { icon: Icon::Sparkle } span { "AI 设置" } }
+                button { class:"rail-item", disabled:busy, onclick:move |_|on_accounts.call(()),
                     Glyph { icon: Icon::Account } span { "邮箱账号" } }
             }
         }
@@ -1706,8 +1724,9 @@ fn MailboxView(
                     // 回复建议放在收件人和写信框之间：先选答案，草稿随即写进下方的写信框。
                     if !args.selftest {
                         AiPanel {
+                            key: "{ai_settings::CURRENT.read().id}",
                             email: ai_email.clone(),
-                            settings: args.ai.clone(), busy:ai_busy,
+                            settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
                             content,
                         }
                     }

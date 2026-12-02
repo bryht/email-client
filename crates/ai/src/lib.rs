@@ -6,8 +6,10 @@
 //! 并返回修改对比，由用户决定是否采用。
 //!
 //! 模型通过 [`Backend`] 调用。主要实现是 [`cli::CliBackend`]，
-//! 它在隔离条件下调用用户本机安装的 Claude Code、Codex 或 Ollama。
+//! 它在隔离条件下调用用户本机安装的 Claude Code、Codex 或 Ollama；
+//! [`api::ApiBackend`] 用用户自带的 API 密钥直连 OpenAI 兼容接口。
 
+pub mod api;
 pub mod cli;
 mod diff;
 mod error;

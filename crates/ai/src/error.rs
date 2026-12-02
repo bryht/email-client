@@ -18,6 +18,16 @@ pub enum AiError {
         detail: String,
     },
 
+    #[error("{tool} 请求失败（HTTP {status}）：{detail}")]
+    Http {
+        tool: String,
+        status: u16,
+        detail: String,
+    },
+
+    #[error("无法连接 {tool}：{detail}")]
+    Network { tool: String, detail: String },
+
     #[error("模型输出不符合约定格式，已丢弃：{0}")]
     InvalidOutput(String),
 

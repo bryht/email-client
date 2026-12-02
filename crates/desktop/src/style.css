@@ -104,7 +104,7 @@ button.rail-item { border: 0; background: transparent; cursor: pointer; }
 button.rail-item:hover:not(.active):not(:disabled) { background: var(--hover); color: var(--text); }
 button.rail-item:disabled { cursor: default; opacity: .5; }
 button.rail-item.active, .rail-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.account-trigger { margin-top: auto; }
+.ai-trigger { margin-top: auto; }
 
 /* ───────────── 对话栏 ───────────── */
 .conv-col { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
@@ -232,7 +232,8 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .ai-head .spacer { min-width: 0; }
 .ai-foot { display: flex; align-items: center; gap: 10px; }
 .ai-foot label.ai-note { flex: none; }
-.ai-conn[title] { cursor: help; }
+button.ai-conn { border: 0; font: inherit; font-size: 12px; cursor: pointer; }
+button.ai-conn:hover { color: var(--text); background: var(--line); }
 .ai-note { color: var(--muted); font-size: 12px; }
 label.ai-note { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 label.ai-note input { margin: 0; accent-color: var(--accent); }
@@ -345,6 +346,7 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .account-dialog input, .account-dialog select, .account-dialog textarea { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
 .account-dialog input:focus, .account-dialog select:focus, .account-dialog textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .account-provider { display: block; color: var(--muted); }
+.account-dialog fieldset > button[type="submit"] { margin-top: 14px; }
 
 /* ───────────── 日历 ───────────── */
 .calendar { grid-column: 2 / -1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
