@@ -77,7 +77,7 @@ else:
 PYSQL
 }
 
-# 写信框在右栏中部；“发送”在收件人、抄送下方。
+# 写信框在右栏中部；“发送”在写信框下方，右栏底部。
 xdotool mousemove --window "$WID" 1075 500 click 1
 sleep 0.5
 xdotool type --delay 20 "Thursday at 3 pm works for me"
@@ -129,7 +129,7 @@ kill "$APP"
 wait "$APP" || true
 start_app
 # 重启后第一封原信的草稿应已恢复。直接点击发送即可验证正文和抄送。
-xdotool mousemove --window "$WID" 914 131 click 1
+xdotool mousemove --window "$WID" 935 790 click 1
 
 for _ in $(seq 1 20); do
   after="$(curl -s --noproxy '*' "$IMAP" -u "$AUTH" -X 'UID SEARCH ALL' | tr -d '\r')"

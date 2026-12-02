@@ -2,6 +2,7 @@
 //! 格式命令、内容清洗、纯文本转换和草稿填入由 Rust 负责，不使用 JS 编辑器库。
 
 use crate::html::{clean_composer_html, html_to_text};
+use crate::icons::{Glyph, Icon};
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -120,6 +121,11 @@ fn apply_format(format: Format, value: Option<&str>) {
         "const el = document.getElementById({id});
          if (el) {{
              el.focus();
+             const saved = window.__ldLinkRange;
+             window.__ldLinkRange = null;
+             if (saved && el.contains(saved.commonAncestorContainer)) {{
+                 const s = window.getSelection(); s.removeAllRanges(); s.addRange(saved);
+             }}
              document.execCommand({cmd}, false, {val});
              el.dispatchEvent(new Event('input', {{ bubbles: true }}));
          }}",
@@ -140,6 +146,8 @@ pub struct ComposerProps {
 pub fn Composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
+    // 链接地址栏只在需要时出现。打开时记下编辑区的选区，应用时恢复，链接加在选中的文字上。
+    let mut link_open = use_signal(|| false);
     // Dioxus 只在表单控件的 input 事件中传递 value。通过相邻的隐藏控件
     // 传回事件发生时的 HTML，避免异步读回漏掉最后的输入或丢失格式。
     use_effect(move || {
@@ -163,53 +171,96 @@ pub fn Composer(props: ComposerProps) -> Element {
         }
     });
 
-    let format_button = move |label: &'static str, title: &'static str, format: Format| {
+    let format_button = move |label: Element, title: &'static str, format: Format| {
         rsx! {
             button {
                 class: "tool",
                 title: "{title}",
+                aria_label: "{title}",
                 // 按下时阻止默认行为，避免编辑区失去选区。
                 onmousedown: move |e| e.prevent_default(),
                 onclick: move |_| {
                     apply_format(format, None);
                 },
-                "{label}"
+                {label}
             }
         }
     };
+    let mut apply_link = move || {
+        let url = link_url.read().trim().to_owned();
+        if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+            apply_format(Format::Link, Some(&url));
+            link_open.set(false);
+            link_url.set("https://".into());
+        }
+    };
+    let mut close_link = move || {
+        link_open.set(false);
+        document::eval(&format!(
+            "const el = document.getElementById({id}); const saved = window.__ldLinkRange; window.__ldLinkRange = null;
+             if (el) {{ el.focus(); if (saved) {{ const s = window.getSelection(); s.removeAllRanges(); s.addRange(saved); }} }}",
+            id = js_string(EDITOR_ID)
+        ));
+    };
+    let glyph = |icon: Icon| rsx! { Glyph { icon } };
 
     let plain = html_to_text(&content.read());
 
     rsx! {
         div { class: "composer-pane",
-            div { class: "toolbar",
-                {format_button("B", "粗体", Format::Bold)}
-                {format_button("I", "斜体", Format::Italic)}
-                {format_button("U", "下划线", Format::Underline)}
-                {format_button("•", "项目符号列表", Format::BulletList)}
-                {format_button("1.", "编号列表", Format::NumberedList)}
-                {format_button("⌫", "清除格式", Format::Clear)}
-                input {
-                    class: "link-input",
-                    value: "{link_url}",
-                    oninput: move |e| link_url.set(e.value()),
-                }
+            div { class: "toolbar", role: "toolbar", aria_label: "格式",
+                {format_button(rsx! { "B" }, "粗体", Format::Bold)}
+                {format_button(rsx! { span { class: "tool-i", "I" } }, "斜体", Format::Italic)}
+                {format_button(rsx! { span { class: "tool-u", "U" } }, "下划线", Format::Underline)}
+                span { class: "tool-sep" }
+                {format_button(glyph(Icon::BulletList), "项目符号列表", Format::BulletList)}
+                {format_button(glyph(Icon::NumberedList), "编号列表", Format::NumberedList)}
+                span { class: "tool-sep" }
                 button {
-                    class: "tool",
+                    class: if link_open() { "tool pressed" } else { "tool" },
                     title: "把选中文字设为链接",
+                    aria_label: "链接",
+                    aria_expanded: "{link_open()}",
                     onmousedown: move |e| e.prevent_default(),
                     onclick: move |_| {
-                        let url = link_url.read().clone();
-                        if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
-                            apply_format(Format::Link, Some(&url));
+                        if link_open() {
+                            close_link();
+                            return;
                         }
+                        document::eval(&format!(
+                            "const el = document.getElementById({id}); const s = window.getSelection();
+                             window.__ldLinkRange = el && s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0).cloneRange() : null;
+                             setTimeout(() => {{ const i = document.getElementById('ld-link-url'); i?.focus(); i?.select(); }}, 0);",
+                            id = js_string(EDITOR_ID)
+                        ));
+                        link_open.set(true);
                     },
-                    "链接"
+                    {glyph(Icon::Link)}
+                }
+                {format_button(glyph(Icon::ClearFormat), "清除格式", Format::Clear)}
+            }
+            if link_open() {
+                div { class: "link-pop",
+                    input {
+                        id: "ld-link-url",
+                        class: "link-input",
+                        aria_label: "链接地址",
+                        placeholder: "https://",
+                        value: "{link_url}",
+                        oninput: move |e| link_url.set(e.value()),
+                        onkeydown: move |e| {
+                            if e.key() == Key::Enter { e.prevent_default(); apply_link(); }
+                            else if e.key() == Key::Escape { e.prevent_default(); close_link(); }
+                        },
+                    }
+                    button { class: "primary", onmousedown: move |e| e.prevent_default(), onclick: move |_| apply_link(), "添加链接" }
+                    button { class: "ghost", onclick: move |_| close_link(), "取消" }
                 }
             }
             div {
                 id: EDITOR_ID,
                 role:"textbox", "aria-label":"回复正文", "aria-multiline":"true",
+                "data-placeholder": "在这里写信…",
                 class: "editor",
                 spellcheck: "true",
                 onpaste: move |_| {
@@ -238,7 +289,7 @@ pub fn Composer(props: ComposerProps) -> Element {
                 },
             }
             details { class: "plain",
-                summary { "纯文本部分（发信时作为 text/plain，共 {plain.chars().count()} 字）" }
+                summary { title: "发信时同时附上的纯文本版本", "纯文本预览 · {plain.chars().count()} 字" }
                 pre { "{plain}" }
             }
         }

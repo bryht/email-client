@@ -2,6 +2,7 @@
 //! 这里的邮件不参与按人归组；可以查看原文，并移回收件箱。
 use crate::collection::{FiledBatch, MessageKey};
 use crate::html;
+use crate::icons::{Glyph, Icon};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use mail_store::SpecialFolder;
@@ -43,11 +44,15 @@ pub fn restore_label(folder: SpecialFolder) -> &'static str {
 }
 
 fn day(email: &Email) -> String {
-    email
-        .date
-        .as_deref()
-        .map(|d| d.chars().take(10).collect())
-        .unwrap_or_default()
+    crate::dates::short(email.date.as_deref())
+}
+
+fn folder_icon(folder: SpecialFolder) -> Icon {
+    match folder {
+        SpecialFolder::Archive => Icon::Archive,
+        SpecialFolder::Junk => Icon::Spam,
+        SpecialFolder::Trash => Icon::Trash,
+    }
 }
 
 fn list(v: &[Mailbox]) -> String {
@@ -79,6 +84,7 @@ pub fn FolderNav(
                             aria_label: "{folder.label()}，{count} 封",
                             disabled,
                             onclick: move |_| on_open.call(if current { None } else { Some(folder) }),
+                            Glyph { icon: folder_icon(folder) }
                             span { "{folder.label()}" }
                             if count > 0 { span { class: "folder-count", "{count}" } }
                         }
@@ -155,7 +161,6 @@ pub fn FolderReader(
     remote_images: Signal<bool>,
     on_restore: EventHandler<MessageKey>,
 ) -> Element {
-    let mut remote_images = remote_images;
     let Some(item) = item else {
         return rsx! {
             header { class: "mail-header",
@@ -170,16 +175,11 @@ pub fn FolderReader(
     let key = item.key.clone();
     rsx! {
         header { class: "mail-header", id: "ld-folder-reader",
-            h1 { "{e.subject}" }
-            div { class: "meta", "位于“{item.folder.label()}”" }
-            label { class: "remote-toggle",
-                input {
-                    r#type: "checkbox",
-                    checked: remote_images(),
-                    onchange: move |ev| remote_images.set(ev.checked()),
-                }
-                " 自动加载外部图片（加载可能向发件人透露阅读时间）"
+            div {
+                h1 { title: "{e.subject}", "{e.subject}" }
+                div { class: "meta", "位于“{item.folder.label()}”" }
             }
+            crate::inbox::RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
             div { class: "msg active",
@@ -203,11 +203,14 @@ pub fn FolderReader(
                     }
                     if let Some(status) = status { span { class: "ai-note folder-status", role: "status", "{status}" } }
                 }
-                iframe {
-                    class: "msg-frame",
-                    // 与时间线相同：不给任何许可。
-                    "sandbox": "",
-                    srcdoc: "{srcdoc}",
+                div { class: "frame-wrap",
+                    iframe {
+                        class: "msg-frame",
+                        title: "邮件正文：{e.subject}",
+                        // 与时间线相同：不给任何许可。
+                        "sandbox": "",
+                        srcdoc: "{srcdoc}",
+                    }
                 }
             }
         }

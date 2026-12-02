@@ -16,9 +16,11 @@ mod ai_panel;
 mod calendar;
 mod collection;
 mod composer;
+mod dates;
 mod folders;
 mod html;
 mod icon;
+mod icons;
 mod identity;
 mod inbox;
 mod instance;
@@ -39,6 +41,7 @@ use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
 use composer::{Composer, write_editor_html};
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
+use icons::{Glyph, Icon};
 use inbox::{ConversationList, Timeline};
 use mail_core::Email;
 use mail_store::drafts::{self, LocalDraft};
@@ -50,6 +53,45 @@ use std::sync::OnceLock;
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
+/// 键盘快捷键。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
+/// - Ctrl/⌘+Enter：发送正在写的邮件；
+/// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信。
+///
+/// 光标在输入框、写信框中或有对话框打开时，单键快捷键不生效。
+const SHORTCUTS_JS: &str = r#"
+if (!window.__ldShortcuts) {
+  window.__ldShortcuts = true;
+  const visible = el => el && !el.disabled && el.offsetParent !== null && !el.closest('[inert]');
+  document.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      const send = [...document.querySelectorAll('[data-send]')].find(visible);
+      if (send) { e.preventDefault(); send.click(); }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (t.closest?.('input, textarea, select, [contenteditable="true"], dialog, [role="dialog"]')) return;
+    if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (e.key === '/') {
+      const search = document.getElementById('ld-search');
+      if (visible(search)) { e.preventDefault(); search.focus(); search.select(); }
+    } else if (e.key === 'j' || e.key === 'k') {
+      const rows = [...document.querySelectorAll('.conv-list .conv-row, .conv-list .search-row')].filter(visible);
+      if (!rows.length) return;
+      const at = rows.findIndex(r => r.classList.contains('selected'));
+      const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === 'j' ? 1 : -1)));
+      if (next === at) return;
+      e.preventDefault();
+      rows[next].focus();
+      rows[next].click();
+    } else if (e.key === 'c') {
+      const compose = document.querySelector('.rail-compose');
+      if (visible(compose)) { e.preventDefault(); compose.click(); }
+    }
+  });
+}
+"#;
 const USAGE: &str = "用法：letterdesk-desktop [--mailbox 目录] [--account 账号.json] [--email 来信.eml ...] [--me 我的地址 ...] \
 [--draft 草稿.txt] [--backend claude|ollama|codex] [--model 模型] [--login api-key|subscription] \
 [--allow-unverified] [--my-name 名字] [--autopilot] [--hidden] [--selftest]";
@@ -354,6 +396,9 @@ fn App() -> Element {
             tray::show_window();
         }
     });
+    use_effect(|| {
+        document::eval(SHORTCUTS_JS);
+    });
     // 托盘菜单的“立即同步”。
     let mut sync_request = use_signal(|| 0u64);
     tray::use_tray(tray::SUPPORTED && !boot.selftest, move || sync_request += 1);
@@ -484,6 +529,23 @@ fn MailboxSession(
     // 同步账号到 --mailbox 目录，然后重新读取。
     let mut tick = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
+    // 哪些邮件下有未发的回信草稿，在联系人行标记“草稿”。切换对话时写信框已先保存，届时重新读取。
+    let drafted = use_memo(move || {
+        let _ = (revision(), selected(), pinned(), editor_revision());
+        let data = collection.read();
+        let parents: std::collections::HashSet<(usize, String)> = data
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, drafts::load(s.directory.as_deref()?).ok()?)))
+            .flat_map(|(i, map)| map.into_keys().map(move |id| (i, id)))
+            .collect();
+        mail.read()
+            .keys
+            .iter()
+            .map(|k| parents.contains(&(k.source, k.id.clone())))
+            .collect::<Vec<bool>>()
+    });
     let managed = !profiles.is_empty();
     let mark_read = use_callback(move |index: usize| {
         if syncing() || *dialog.peek() {
@@ -1014,6 +1076,7 @@ fn MailboxSession(
                     div { class:"sync-bar",
                         if can_sync {
                             button { class:"ghost small", disabled:busy, onclick: move |_| empty_sync.call(LoginMode::Interactive),
+                                Glyph { icon: Icon::Sync }
                                 if syncing() { "同步中…" } else { "同步" } }
                         }
                         div { class:"sync-details",
@@ -1026,7 +1089,7 @@ fn MailboxSession(
                             on_pick: move |k| folder_pick.set(Some(k)),
                             on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
                     } else {
-                        div { class:"empty-list", "按人浏览 · 0" }
+                        div { class:"empty-list", "还没有对话。收到或发出的邮件会按联系人列在这里。" }
                     }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
@@ -1069,7 +1132,7 @@ fn MailboxSession(
     let (flags, read_error) = unread();
     let view = rsx! {
         MailboxView {
-            unread:flags, read_error, on_read:move |index|mark_read.call(index),
+            unread:flags, drafts: drafted(), read_error, on_read:move |index|mark_read.call(index),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
@@ -1114,15 +1177,20 @@ fn MailRail(
         nav { class: "rail", aria_label: "主导航",
             if !selftest {
                 button { class: "primary rail-compose", disabled: busy || (composing && !calendar_open()),
+                    title: "写新邮件（C）",
                     onclick: move |_| on_compose.call(()),
-                    if composing && calendar_open() { "继续写信" } else { "写信" } }
+                    Glyph { icon: Icon::Compose }
+                    span { if composing && calendar_open() { "继续写信" } else { "写信" } } }
             }
             button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
-                aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false), "邮件" }
+                aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
+                Glyph { icon: Icon::Mail } span { "邮件" } }
             button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
-                aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true), "日历" }
+                aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
+                Glyph { icon: Icon::Calendar } span { "日历" } }
             if !selftest {
-                button { class:"ghost small account-trigger", disabled:busy, onclick:move |_|on_accounts.call(()), "邮箱账号" }
+                button { class:"rail-item account-trigger", disabled:busy, onclick:move |_|on_accounts.call(()),
+                    Glyph { icon: Icon::Account } span { "邮箱账号" } }
             }
         }
     }
@@ -1151,6 +1219,7 @@ fn MailboxView(
     origins: Vec<String>,
     on_message: EventHandler<usize>,
     unread: Vec<bool>,
+    drafts: Vec<bool>,
     read_error: String,
     on_read: EventHandler<usize>,
     selected: usize,
@@ -1427,6 +1496,7 @@ fn MailboxView(
                                     }
                                 });
                             },
+                            Glyph { icon: Icon::Sync }
                             if syncing { "同步中…" } else { "同步" }
                         }
                         div {class:"sync-details",
@@ -1441,9 +1511,10 @@ fn MailboxView(
                 }
                 if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
                 div { class: "search-bar",
+                    Glyph { icon: Icon::Search }
                     input {
                         key: "{search_input}", id: "ld-search", r#type: "search",
-                        placeholder: "搜索邮件", aria_label: "搜索本机邮件",
+                        placeholder: "搜索邮件  /", aria_label: "搜索本机邮件",
                         initial_value: "{search_query.peek()}",
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
@@ -1461,6 +1532,7 @@ fn MailboxView(
                 } else if search_query().trim().is_empty() {
                     ConversationList {
                         unread:unread.clone(),
+                        drafts: drafts.clone(),
                         conversations: conversations.clone(),
                         emails: emails.clone(),
                         me: me.peek().clone(),
@@ -1515,6 +1587,7 @@ fn MailboxView(
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
+                    me: me.peek().clone(),
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     on_forward: move |i: usize| {
                         if sending() || syncing || ai_busy() || new_busy() {
@@ -1635,8 +1708,8 @@ fn MailboxView(
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         on_sync.call(LoginMode::Interactive);
                     },
+                    div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
                 }
-                div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
             }
             }
         }
