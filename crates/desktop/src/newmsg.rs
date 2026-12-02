@@ -425,6 +425,7 @@ pub fn EmptyInbox(
     }));
     rsx! {
         section { class:"empty-welcome",
+            span { class: "welcome-mark", crate::icons::Glyph { icon: crate::icons::Icon::Mail } }
             h1 { "还没有邮件对话" }
             p { "收到的来信和已发送的邮件会按联系人显示在这里。" }
             button { class:"primary", disabled:busy, onclick:move |_|on_new.call(()), "写新邮件" }
@@ -522,7 +523,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
     let managed = props.managed;
     let on_sent = props.on_sent;
-    let send = move |_| {
+    let mut send = move |_: ()| {
         if busy() {
             return;
         }
@@ -779,17 +780,15 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
             }
-            div { class: "send-row",
-                button { class: "primary", disabled: busy() || props.syncing || !can_send, onclick: send,
-                    if busy() { "发送中…" } else { "发送" } }
-                if account.is_none() { span { class: "ai-note", "没有配置账号，只能撰写，不能发送。" } }
-                if let Some((kind, text, retry)) = status() {
-                    span { class: "send-status {kind}", role: "status", "{text}" }
-                    if retry && !busy() { button { class: "ghost", onclick: send, "重试" } }
-                }
-            }
         }
         div { inert: busy().then_some(""), style: "display:contents", Composer { content } }
+        crate::reply::SendRow {
+            disabled: busy() || props.syncing || !can_send,
+            busy: busy(),
+            has_account: account.is_some(),
+            status: status(),
+            on_send: move |_| send(()),
+        }
     }
 }
 

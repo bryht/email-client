@@ -135,6 +135,8 @@ pub struct ReplyBarProps {
     pub managed: bool,
     /// 确认已发送后调用（例如触发同步，让回信出现在时间线里）。
     pub on_sent: EventHandler<(LocalDraft, Option<mail_store::drafts::RemoteDraft>)>,
+    /// 写信框：放在收件人和“发送”之间。
+    pub children: Element,
 }
 
 #[component]
@@ -277,22 +279,51 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                 span { "抄送" }
                 input { id: "reply-cc", disabled: busy(), initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
             }
-            div { class: "send-row",
-                button {
-                    class: "primary",
-                    disabled: busy() || props.syncing || !sender_available,
-                    onclick: move |_| send(),
-                    if busy() { "发送中…" } else { "发送" }
+        }
+        {props.children}
+        SendRow {
+            disabled: busy() || props.syncing || !sender_available,
+            busy: busy(),
+            has_account,
+            status: status.read().clone(),
+            on_send: move |_| send(),
+        }
+    }
+}
+
+/// 写信框下方的操作行：发送、发送结果和重试，以及快捷键提示。回信和新邮件共用。
+#[component]
+pub fn SendRow(
+    disabled: bool,
+    busy: bool,
+    has_account: bool,
+    /// (样式, 文字, 是否可重试)
+    status: Option<(&'static str, String, bool)>,
+    on_send: EventHandler<()>,
+) -> Element {
+    use crate::icons::{Glyph, Icon, SEND_SHORTCUT};
+    rsx! {
+        div { class: "send-row",
+            button {
+                class: "primary",
+                "data-send": "",
+                disabled,
+                title: if has_account { format!("发送（{SEND_SHORTCUT}）") } else { "未连接邮箱账号，无法发送".to_owned() },
+                onclick: move |_| on_send.call(()),
+                Glyph { icon: Icon::Send }
+                if busy { "发送中…" } else { "发送" }
+            }
+            if !has_account {
+                span { class: "ai-note", "未连接邮箱账号，可以撰写，但不能发送。" }
+            }
+            if let Some((kind, text, retry)) = status {
+                span { class: "send-status {kind}", role: "status", "{text}" }
+                if retry && !busy {
+                    button { class: "ghost", onclick: move |_| on_send.call(()), "重试" }
                 }
-                if !has_account {
-                    span { class: "ai-note", "没有配置账号（--account），只能撰写，不能发送。" }
-                }
-                if let Some((kind, text, retry)) = status.read().clone() {
-                    span { class: "send-status {kind}", "{text}" }
-                    if retry && !busy() {
-                        button { class: "ghost", onclick: move |_| send(), "重试" }
-                    }
-                }
+            }
+            if has_account && !busy {
+                span { class: "send-hint", kbd { "{SEND_SHORTCUT}" } " 发送" }
             }
         }
     }

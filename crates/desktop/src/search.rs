@@ -125,11 +125,7 @@ enum Hit {
 }
 
 fn day(email: &Email) -> String {
-    email
-        .date
-        .as_deref()
-        .map(|d| d.chars().take(10).collect())
-        .unwrap_or_default()
+    crate::dates::short(email.date.as_deref())
 }
 
 #[derive(Props, Clone, PartialEq)]

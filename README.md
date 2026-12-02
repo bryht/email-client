@@ -59,6 +59,8 @@ letterdesk-desktop --email samples/maya-meeting.eml --autopilot   # 自动走一
 
 账号窗口可以切换邮箱、重新连接、设置每个账号的签名；有两个以上账号时可以“查看全部邮箱”，同一联系人的往来合并到同一条时间线。已保存的账号打开时同步一次，之后默认每 5 分钟同步当前邮箱（环境变量 `LETTERDESK_SYNC_INTERVAL_SECONDS` 调整间隔，`0` 关闭）。
 
+**键盘快捷键**：`/` 搜索，`j` / `k` 下一个、上一个对话，`c` 写信，`Ctrl+Enter`（macOS 上 `⌘+Enter`）发送正在写的邮件。光标在输入框或写信框中时，单键快捷键不生效。界面跟随系统的浅色或深色外观。
+
 ### 命令行
 
 ```sh

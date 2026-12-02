@@ -38,16 +38,20 @@ fn avatar_color(m: &Mailbox) -> &'static str {
     COLORS[sum % COLORS.len()]
 }
 
-fn date_of(e: &Email) -> String {
-    e.date
-        .as_deref()
-        .map(|d| d.chars().take(10).collect())
-        .unwrap_or_default()
+fn joined_names(people: &[Mailbox]) -> String {
+    people
+        .iter()
+        .map(|m| m.display_name().to_string())
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ConversationListProps {
     pub unread: Vec<bool>,
+    /// 每封邮件下是否有未发的回信草稿，与 `emails` 一一对应。
+    #[props(default)]
+    pub drafts: Vec<bool>,
     pub conversations: Vec<Conversation>,
     pub emails: Vec<Email>,
     pub me: Vec<String>,
@@ -59,34 +63,43 @@ pub struct ConversationListProps {
 pub fn ConversationList(props: ConversationListProps) -> Element {
     rsx! {
         section { class: "conv-list",
-            div { class: "conv-list-title", "PEOPLE" }
+            div { class: "conv-list-title",
+                span { "联系人" }
+                span { class: "conv-list-count", "{props.conversations.len()}" }
+            }
             for (i, c) in props.conversations.iter().enumerate() {
                 {
                     let latest = &props.emails[*c.messages.last().unwrap_or(&0)];
                     let names = if c.participants.is_empty() {
                         "我自己".to_string()
                     } else {
-                        c.participants.iter().map(|m| m.display_name().to_string()).collect::<Vec<_>>().join("、")
+                        joined_names(&c.participants)
                     };
-                    let cc: Vec<String> = latest
+                    let cc: Vec<Mailbox> = latest
                         .cc
                         .iter()
                         .filter(|m| !is_me(m, &props.me))
-                        .map(|m| m.display_name().to_string())
+                        .cloned()
                         .collect();
                     let second = if cc.is_empty() {
                         base_subject(&latest.subject)
                     } else {
-                        format!("Cc {}", cc.join("、"))
+                        format!("Cc {}", joined_names(&cc))
                     };
                     let unread_count = c.messages.iter().filter(|&&i| props.unread.get(i).copied().unwrap_or(false)).count();
+                    let has_draft = c.messages.iter().any(|&i| props.drafts.get(i).copied().unwrap_or(false));
                     let on_select = props.on_select;
-                    let class = if i == props.selected { "conv-row selected" } else { "conv-row" };
+                    let mut class = String::from("conv-row");
+                    if i == props.selected { class.push_str(" selected"); }
+                    if unread_count > 0 { class.push_str(" unread"); }
+                    let extra = c.participants.len().saturating_sub(2);
                     rsx! {
                         div {
                             key: "{c.id}",
                             class: "{class}",
                             role: "button", tabindex: "0", aria_label: "打开与 {names} 的对话",
+                            aria_current: (i == props.selected).then_some("true"),
+                            title: "{names}",
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
                             },
@@ -99,20 +112,28 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                         "{initials(m)}"
                                     }
                                 }
+                                if c.participants.is_empty() {
+                                    span { class: "avatar", style: "background:#6b6f76", "我" }
+                                }
                             }
                             div { class: "conv-text",
                                 div { class: "conv-names",
                                     "{names}"
+                                    if extra > 0 { span { class: "conv-list-count", " +{extra}" } }
                                     if c.forwarded_from.is_some() {
                                         span { class: "tag", "转发" }
                                     }
                                 }
-                                div { class: "conv-second", "{second}" }
+                                div { class: "conv-second",
+                                    if has_draft { span { class: "draft-flag", "草稿 · " } }
+                                    "{second}"
+                                }
                             }
-                            div { class: "conv-date",
-                                "{date_of(latest)}"
+                            div { class: "conv-meta",
+                                span { class: "conv-date", title: "{crate::dates::exact(latest.date.as_deref())}",
+                                    "{crate::dates::short(latest.date.as_deref())}" }
                                 if unread_count > 0 {
-                                    div {class:"unread-count", "{unread_count} 封未读"}
+                                    span { class: "unread-badge", aria_label: "{unread_count} 封未读", "{unread_count}" }
                                 }
                             }
                         }
@@ -130,6 +151,9 @@ pub struct TimelineProps {
     pub on_read: EventHandler<usize>,
     pub conversation: Conversation,
     pub emails: Vec<Email>,
+    /// 自己的地址和别名：自己发出的邮件换一种底色。
+    #[props(default)]
+    pub me: Vec<String>,
     /// 当前要回复的那封邮件，默认展开显示原文。
     pub active: usize,
     /// 从搜索结果打开的原信：展开原文并滚动到这里。
@@ -149,19 +173,31 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
+/// 外部图片开关：设置旁说明加载可能向发件人透露阅读时间（PLAN 第 2 节）。
+#[component]
+pub fn RemoteImagesToggle(remote_images: Signal<bool>) -> Element {
+    let mut remote_images = remote_images;
+    rsx! {
+        label { class: "remote-toggle", title: "加载外部图片可能向发件人透露你的阅读时间",
+            input {
+                r#type: "checkbox",
+                checked: remote_images(),
+                onchange: move |e| remote_images.set(e.checked()),
+            }
+            "自动加载外部图片"
+        }
+    }
+}
+
 #[component]
 pub fn Timeline(props: TimelineProps) -> Element {
-    let mut remote_images = props.remote_images;
     let mut expanded = use_signal(HashSet::<usize>::new);
     let conv = &props.conversation;
+    let remote_images = props.remote_images;
     let title = if conv.participants.is_empty() {
         "我自己".to_string()
     } else {
-        conv.participants
-            .iter()
-            .map(|m| m.display_name().to_string())
-            .collect::<Vec<_>>()
-            .join("、")
+        joined_names(&conv.participants)
     };
     let thread_of = |i: usize| conv.threads.iter().position(|t| t.messages.contains(&i));
     let focus = props.focus;
@@ -172,21 +208,23 @@ pub fn Timeline(props: TimelineProps) -> Element {
             );
         }
     }));
+    let summary = if conv.threads.len() > 1 {
+        format!(
+            "{} 封邮件 · {} 个话题",
+            conv.messages.len(),
+            conv.threads.len()
+        )
+    } else {
+        format!("{} 封邮件", conv.messages.len())
+    };
 
     rsx! {
         header { class: "mail-header",
-            h1 { "{title}" }
-            div { class: "meta",
-                "{conv.messages.len()} 封邮件 · {conv.threads.len()} 个话题"
+            div {
+                h1 { title: "{title}", "{title}" }
+                div { class: "meta", "{summary}" }
             }
-            label { class: "remote-toggle",
-                input {
-                    r#type: "checkbox",
-                    checked: remote_images(),
-                    onchange: move |e| remote_images.set(e.checked()),
-                }
-                " 自动加载外部图片（加载可能向发件人透露阅读时间）"
-            }
+            RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
             for (n, &i) in conv.messages.iter().enumerate() {
@@ -197,52 +235,74 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let subject = thread.map(|t| conv.threads[t].subject.clone()).unwrap_or_default();
                     let is_active = i == props.active;
                     let is_found = props.focus == Some(i);
+                    let mine = is_me(&e.from, &props.me);
                     let show_html = is_active || is_found || expanded.read().contains(&i);
                     let preview: String = e.new_content().chars().take(600).collect();
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
+                    let unread = props.unread.get(i).copied().unwrap_or(false);
+                    let mut class = String::from("msg");
+                    if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
+                    if mine { class.push_str(" mine"); }
                     rsx! {
-                        div { key: "{i}",
+                        div { key: "{i}", style: "display:contents",
                             if new_topic {
                                 div { class: "topic", "话题：{subject}" }
                             }
-                            div { class: if is_found { "msg found" } else if is_active { "msg active" } else { "msg" },
+                            div { class: "{class}",
                                 id: if is_found { "ld-found" } else { "" },
                                 role: if is_found { "article" } else { "" },
                                 aria_label: if is_found { format!("搜索结果：{}", e.subject) } else { String::new() },
                                 if is_found { div { class: "found-label", "搜索结果" } }
                                 div { class: "msg-head",
-                                    div {
-                                        div { class: "meta", b { "From: " } "{e.from}" }
-                                        if !e.to.is_empty() { div { class: "meta", b { "To: " } "{list(&e.to)}" } }
-                                        if !e.cc.is_empty() { div { class: "meta", b { "Cc: " } "{list(&e.cc)}" } }
-                                    }
-                                    div { class: "conv-date",
-                                        "{date_of(e)}"
-                                        button { class: "ghost small msg-forward", disabled: props.disabled,
-                                            aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i), "转发" }
-                                        if props.unread.get(i).copied().unwrap_or(false) {
-                                            div { class:"unread-count", "未读" }
-                                            if props.can_mark_read {
-                                                button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }
+                                    div { class: "msg-who",
+                                        span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
+                                        div { class: "msg-people",
+                                            div { class: "msg-from",
+                                                b { if mine { "我" } else { "{e.from.display_name()}" } }
+                                                span { class: "msg-address", "{e.from.address}" }
                                             }
+                                            if !e.to.is_empty() || !e.cc.is_empty() {
+                                                div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
+                                                    if !e.to.is_empty() { span { class: "k", "致" } span { "{joined_names(&e.to)}" } }
+                                                    if !e.cc.is_empty() { span { class: "k", "抄送" } span { "{joined_names(&e.cc)}" } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "msg-side",
+                                        span { class: "msg-time", title: "{crate::dates::exact(e.date.as_deref())}", "{crate::dates::long(e.date.as_deref())}" }
+                                        div { class: "msg-actions",
+                                            if unread {
+                                                span { class: "unread-pill", "未读" }
+                                                if props.can_mark_read {
+                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }
+                                                }
+                                            }
+                                            button { class: "ghost small msg-forward", disabled: props.disabled,
+                                                aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i),
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Forward } "转发" }
                                         }
                                     }
                                 }
                                 if let Some(address) = props.origins.get(i) {
-                                    div { class:"meta",
-                                        "来源邮箱 {address} "
+                                    div { class: "msg-origin",
+                                        span { "来源邮箱 {address}" }
                                         if !is_active {
-                                            button { class:"ghost small", disabled:props.disabled, aria_label:"从 {address} 回复 {e.subject}", onclick:move |_| props.on_message.call(i), "回复此邮件" }
+                                            button { class:"ghost small", disabled:props.disabled, aria_label:"从 {address} 回复 {e.subject}", onclick:move |_| props.on_message.call(i),
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Reply } "回复此邮件" }
                                         }
                                     }
                                 }
                                 if show_html {
-                                    iframe {
-                                        id: if is_active { "ld-email-frame" } else { "" },
-                                        class: "msg-frame",
-                                        // 不给任何许可：不能运行脚本、不能访问父页面、不能弹窗或提交表单。
-                                        "sandbox": "",
-                                        srcdoc: "{srcdoc}",
+                                    div { class: "frame-wrap",
+                                        iframe {
+                                            id: if is_active { "ld-email-frame" } else { "" },
+                                            class: "msg-frame",
+                                            title: "邮件正文：{e.subject}",
+                                            // 不给任何许可：不能运行脚本、不能访问父页面、不能弹窗或提交表单。
+                                            "sandbox": "",
+                                            srcdoc: "{srcdoc}",
+                                        }
                                     }
                                 } else {
                                     pre { class: "msg-preview", "{preview}" }

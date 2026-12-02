@@ -374,8 +374,11 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     rsx! {
         div { class: "ai-panel",
             div { class: "ai-head",
+                crate::icons::Glyph { icon: crate::icons::Icon::Sparkle }
                 span { class: "ai-title", "回复建议" }
-                span { class: "ai-conn", "{conn_label(&props.settings)}" }
+                span { class: "ai-conn",
+                    title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。" } else { "" },
+                    "{conn_label(&props.settings)}" }
                 span { class: "spacer" }
                 if let Some(on) = auto() {
                     label { class: "ai-note",
@@ -384,31 +387,28 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                             checked: on,
                             onchange: move |e| set_auto(e.checked()),
                         }
-                        " 自动分析"
+                        "自动分析"
                     }
                 }
                 button {
-                    class: "ghost",
+                    class: if auto().is_some() && analysis.read().is_none() && phase() != Phase::Analyzing { "primary" } else { "ghost" },
                     disabled: phase() == Phase::Analyzing,
                     onclick: move |_| analyze(),
-                    if analysis.read().is_some() { "重新分析" } else { "分析这封邮件" }
+                    if phase() == Phase::Analyzing { "正在分析…" } else if analysis.read().is_some() { "重新分析" } else { "分析这封邮件" }
                 }
-            }
-            if subscription_notice {
-                div { class: "ai-note", "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。" }
             }
             if auto().is_none() && !props.settings.autopilot {
                 div { class: "consent",
                     div { class: "ai-title", "要自动分析新来信吗？" }
-                    div {
+                    div { class: "ai-note",
                         if cloud {
                             "开启后，打开邮件时会自动把来信内容发给 {conn_label(&props.settings)}（云端服务）分析，准备回复选项。"
                         } else {
                             "开启后，打开邮件时会自动用本机模型分析来信，内容不离开这台电脑。"
                         }
-                    }
-                    if subscription_notice {
-                        div { class: "ai-note", "这个连接按订阅套餐登录：自动分析每封来信可能超出“个人正常使用”的范围，建议先不开启，需要时手动分析。" }
+                        if subscription_notice {
+                            " 这个连接按订阅套餐登录，使用受服务商条款约束：自动分析每封来信可能超出“个人正常使用”的范围，建议先不开启，需要时手动分析。Letterdesk 不读取任何登录凭据。"
+                        }
                     }
                     div { class: "ai-actions",
                         button {
@@ -426,9 +426,9 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 }
             }
             match phase() {
-                Phase::Idle if auto().is_some() => rsx! { div { class: "ai-note", "点“分析这封邮件”，找出需要你决定的问题。" } },
+                Phase::Idle if auto().is_some() && analysis.read().is_none() => rsx! { div { class: "ai-note", "分析来信，找出需要你决定的问题，再按你的选择起草回信。" } },
                 Phase::Idle => rsx! {},
-                Phase::Analyzing => rsx! { div { class: "ai-note", "正在分析…" } },
+                Phase::Analyzing => rsx! { div { class: "ai-note", role: "status", "正在阅读来信，整理需要你决定的问题…" } },
                 Phase::Failed(e) => rsx! { div { class: "ai-error", "分析失败：{e}" } },
                 Phase::Ready => rsx! {},
             }
