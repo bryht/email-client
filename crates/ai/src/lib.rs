@@ -1,6 +1,6 @@
 //! Letterdesk 的 AI 层。
 //!
-//! 流程：[`Assistant::analyze`] 找出来信里需要用户决定的问题和选项；
+//! 流程：[`Assistant::analyze`] 找出来信里需要用户决定的问题和选项，以及可以加入日历的日程；
 //! 用户给出决定后，[`Assistant::draft`] 生成回信草稿；
 //! 用户再改选项时，[`Assistant::revise`] 以当前草稿（含手改内容）为基础整篇改写，
 //! 并返回修改对比，由用户决定是否采用。
@@ -21,7 +21,8 @@ mod prompt;
 pub use diff::{DiffSpan, diff, render_marked};
 pub use error::AiError;
 pub use model::{
-    Analysis, Answer, Choice, Decision, Draft, DraftBasis, DraftRequest, Question, Revision, Tone,
+    Analysis, Answer, Choice, Decision, Draft, DraftBasis, DraftRequest, EventProposal, Question,
+    Revision, Tone,
 };
 pub use partial::partial_string_field;
 pub use prompt::Prompt;
@@ -100,7 +101,7 @@ impl<B: Backend> Assistant<B> {
         &self.backend
     }
 
-    /// 分析来信：是否需要回复、需要用户决定哪些问题、各有哪些选项。
+    /// 分析来信：是否需要回复、需要用户决定哪些问题、各有哪些选项，以及提到的日程。
     pub fn analyze(&self, email: &Email) -> Result<Analysis, AiError> {
         let prompt = prompt::analyze(email, &self.ui_lang);
         let value = self.backend.complete(&prompt)?;

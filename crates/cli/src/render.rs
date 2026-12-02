@@ -84,6 +84,25 @@ pub fn analysis(a: &Analysis) {
             .collect();
         println!("     {}", options.join("   "));
     }
+    for e in &a.events {
+        println!();
+        let when = match &e.end {
+            Some(end) => format!("{} – {end}", e.start),
+            None => e.start.clone(),
+        };
+        let zone = e
+            .utc_offset
+            .as_deref()
+            .map(|o| format!("（UTC{o}）"))
+            .unwrap_or_default();
+        println!("{} {}  {when}{zone}", bold("日程："), e.title);
+        if !e.location.is_empty() {
+            println!("     {}", dim(&format!("地点：{}", e.location)));
+        }
+        if let Some(quote) = &e.quote {
+            println!("     {}", dim(&format!("原句：“{quote}”")));
+        }
+    }
     println!();
 }
 

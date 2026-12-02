@@ -1,5 +1,6 @@
 //! “回复建议”面板：分析来信、点选方向、流式生成草稿到写信框；
 //! 已有草稿时改选项，显示修改对比，由用户采用或放弃。
+//! 来信提到日程时列出来，可一键交给系统日历应用（见 [`crate::event`]）。
 //!
 //! 模型调用是阻塞的，放在后台线程执行，结果经通道回到界面。
 
@@ -126,6 +127,8 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let mut basis = use_signal(|| None::<DraftBasis>);
     let mut back_translation = use_signal(|| None::<String>);
     let mut pending = use_signal(|| None::<(Revision, DraftBasis)>);
+    // 每项日程“加入日历”的结果：(序号, 成功提示或错误)。
+    let mut added = use_signal(Vec::<(usize, Result<String, String>)>::new);
     // 自动分析：None 表示还没问过用户。
     let mut auto = use_signal(|| {
         Settings::load()
@@ -151,6 +154,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             match rx.await {
                 Ok(Ok(a)) => {
                     analysis.set(Some(a));
+                    added.set(Vec::new());
                     answers.set(Vec::new());
                     basis.set(None);
                     pending.set(None);
@@ -264,6 +268,16 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         content.set(html);
         back_translation.set(rev.draft.back_translation);
         basis.set(Some(new_basis));
+    };
+
+    let mut add_to_calendar = move |index: usize, event: mail_sync::calendar::NewEvent| {
+        let result = crate::event::write_ics(&event, &crate::event::ics_dir()).and_then(|path| {
+            crate::event::open_with_default_app(&path)
+                .map(|()| "已交给系统日历应用，请在弹出的窗口中确认保存。".to_string())
+        });
+        let mut list = added.write();
+        list.retain(|(i, _)| *i != index);
+        list.push((index, result));
     };
 
     let mut set_auto = move |on: bool| {
@@ -429,6 +443,52 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 div { class: "ai-summary", "{a.summary}" }
                 if !a.needs_reply {
                     div { class: "ai-note", "判断：不需要回复（{a.reason}）" }
+                }
+                {
+                    let tz = jiff::tz::TimeZone::system();
+                    let today = jiff::Zoned::now().date();
+                    let email_now = email.read().clone();
+                    rsx! {
+                        for (i, p) in a.events.iter().enumerate() {
+                            if let Some(planned) = crate::event::plan(p, &email_now, &tz, today) {
+                                {
+                                    let status = added.read().iter().find(|(j, _)| *j == i).map(|(_, r)| r.clone());
+                                    let event = planned.event.clone();
+                                    rsx! {
+                                        div { class: "event", key: "event-{i}",
+                                            div { class: "event-head",
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Calendar }
+                                                span { class: "ask", "{p.title}" }
+                                                span { class: "spacer" }
+                                                button {
+                                                    class: "ghost",
+                                                    r#type: "button",
+                                                    title: "生成日程文件（.ics），用系统默认的日历应用打开",
+                                                    onclick: move |_| add_to_calendar(i, event.clone()),
+                                                    if matches!(status, Some(Ok(_))) { "再次加入" } else { "加入日历" }
+                                                }
+                                            }
+                                            div { class: "event-when", "{planned.when}" }
+                                            if let Some(source) = planned.source_time.clone() {
+                                                div { class: "ai-note", "{source}" }
+                                            }
+                                            if !p.location.is_empty() {
+                                                div { class: "ai-note", "地点：{p.location}" }
+                                            }
+                                            if let Some(quote) = p.quote.clone() {
+                                                div { class: "quote", "“{quote}”" }
+                                            }
+                                            match status {
+                                                Some(Ok(msg)) => rsx! { div { class: "ai-note", role: "status", "{msg}" } },
+                                                Some(Err(e)) => rsx! { div { class: "ai-error", "{e}" } },
+                                                None => rsx! {},
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 for q in a.questions.clone() {
                     {

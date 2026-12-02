@@ -254,6 +254,11 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .ai-error { color: var(--danger); font-size: 13px; background: var(--danger-soft); border-radius: var(--radius-sm); padding: 6px 10px; }
 .ai-summary { background: var(--accent-soft); border-radius: var(--radius); padding: 9px 12px; line-height: 1.55; }
 .consent { border: 1px solid var(--line); background: var(--panel-2); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.event { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.event-head { display: flex; align-items: center; gap: 8px; }
+.event-head .ask { font-weight: 600; }
+.event-when { font-variant-numeric: tabular-nums; }
+.event .quote { color: var(--muted); font-size: 12px; font-style: italic; border-left: 2px solid var(--line-strong); padding-left: 8px; }
 .question { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .question .ask { font-weight: 600; }
 .question .quote { color: var(--muted); font-size: 12px; font-style: italic; border-left: 2px solid var(--line-strong); padding-left: 8px; }

@@ -1,7 +1,7 @@
 //! 校验模型输出。不符合约定格式的输出直接丢弃。
 
 use crate::error::AiError;
-use crate::model::{Analysis, Choice, Draft, Question};
+use crate::model::{Analysis, Choice, Draft, EventProposal, Question};
 use mail_core::Email;
 use serde::Deserialize;
 use serde_json::Value;
@@ -40,6 +40,27 @@ struct RawAnalysis {
     language: String,
     summary: String,
     questions: Vec<RawQuestion>,
+    /// 较早的提示词和部分模型不输出这一项。
+    #[serde(default)]
+    events: Vec<RawEvent>,
+}
+
+#[derive(Deserialize)]
+struct RawEvent {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
+    #[serde(default)]
+    all_day: bool,
+    #[serde(default)]
+    utc_offset: String,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    quote: String,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +129,13 @@ pub(crate) fn analysis(value: Value, email: &Email) -> Result<Analysis, AiError>
             options,
         });
     }
+    // 日程只是附带的建议：格式不对的一项直接丢掉，不影响整次分析。
+    let events = raw
+        .events
+        .into_iter()
+        .filter_map(|e| event(e, &body))
+        .take(crate::prompt::MAX_EVENTS)
+        .collect();
     // 即使判断为不需要回复，也保留给出的问题，由用户决定是否回复。
     Ok(Analysis {
         needs_reply: raw.needs_reply,
@@ -115,7 +143,133 @@ pub(crate) fn analysis(value: Value, email: &Email) -> Result<Analysis, AiError>
         language: raw.language.trim().to_string(),
         summary: raw.summary.trim().to_string(),
         questions,
+        events,
     })
+}
+
+/// 校验并规范化一项日程；标题为空或时间无法识别时返回 `None`。
+fn event(raw: RawEvent, body: &str) -> Option<EventProposal> {
+    let title = raw.title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let start = raw.start.trim();
+    // 全天与否以开始时间的写法为准：模型偶尔会把两者写得不一致。
+    let all_day = match (date_time(start), date(start)) {
+        (Some(_), _) => false,
+        (None, Some(_)) => true,
+        (None, None) => return None,
+    };
+    if raw.all_day && !all_day {
+        // 标成全天却给了时刻：只保留日期。
+        return event(
+            RawEvent {
+                start: start[..10].to_string(),
+                end: raw.end.trim().get(..10).unwrap_or_default().to_string(),
+                ..raw
+            },
+            body,
+        );
+    }
+    let end = raw.end.trim();
+    // 结束时间格式须与开始一致且不早于开始（同一格式下按字符串比较即按时间比较）；否则当作没写。
+    let end = Some(end)
+        .filter(|e| {
+            if all_day {
+                date(e).is_some()
+            } else {
+                date_time(e).is_some()
+            }
+        })
+        .filter(|e| *e >= start && (all_day || *e > start))
+        .map(String::from);
+    let utc_offset = offset(raw.utc_offset.trim());
+    if !raw.utc_offset.trim().is_empty() && utc_offset.is_none() {
+        // 写了时区但无法识别：宁可不建，也不要建在错误的时间。
+        return None;
+    }
+    let quote = Some(raw.quote.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter(|s| body.contains(&collapse(s)));
+    Some(EventProposal {
+        title: title.to_string(),
+        start: start.to_string(),
+        end,
+        all_day,
+        utc_offset: if all_day { None } else { utc_offset },
+        location: raw.location.trim().to_string(),
+        quote,
+    })
+}
+
+/// `YYYY-MM-DD`，且是真实存在的日期。
+fn date(s: &str) -> Option<(u32, u32, u32)> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let part = s.get(r)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    ((1900..=2200).contains(&y) && (1..=days).contains(&d)).then_some((y, m, d))
+}
+
+/// `YYYY-MM-DDTHH:MM`。
+fn date_time(s: &str) -> Option<(u32, u32, u32, u32, u32)> {
+    let (day, clock) = s.split_once('T')?;
+    let (y, m, d) = date(day)?;
+    let (h, min) = clock.split_once(':')?;
+    if h.len() != 2 || min.len() != 2 || !(h.bytes().chain(min.bytes())).all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let (h, min) = (h.parse().ok()?, min.parse().ok()?);
+    (h < 24 && min < 60).then_some((y, m, d, h, min))
+}
+
+/// 规范化 UTC 偏移为 `±HH:MM`：接受 `Z`、`UTC`、`+8`、`+0800`、`+08:00`、`UTC+8` 等写法。
+/// 空字符串和无法识别的写法返回 `None`。
+fn offset(s: &str) -> Option<String> {
+    let s = s.trim();
+    let upper = s.to_ascii_uppercase();
+    let rest = upper
+        .strip_prefix("UTC")
+        .or_else(|| upper.strip_prefix("GMT"))
+        .unwrap_or(&upper);
+    if rest.is_empty() && !upper.is_empty() || rest == "Z" {
+        return Some("+00:00".into());
+    }
+    let (sign, digits) = match rest.as_bytes().first()? {
+        b'+' => ('+', &rest[1..]),
+        b'-' | 0xE2 => ('-', rest.trim_start_matches(['-', '−'])),
+        _ => return None,
+    };
+    let (h, m) = match digits.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if digits.len() <= 2 => (digits, "0"),
+        None if digits.len() == 4 => digits.split_at(2),
+        None => return None,
+    };
+    if h.is_empty() || !(h.bytes().chain(m.bytes())).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    if h > 14 || m >= 60 || (m != 0 && m != 30 && m != 45) {
+        return None;
+    }
+    Some(format!("{sign}{h:02}:{m:02}"))
 }
 
 #[derive(Deserialize)]
@@ -150,5 +304,30 @@ mod tests {
         assert!(extract_json("Here you go:\n{\"a\": {\"b\": 2}}\nThanks").is_ok());
         assert!(extract_json("no json here").is_err());
         assert!(extract_json("[1,2,3]").is_err());
+    }
+
+    #[test]
+    fn validates_dates_and_offsets() {
+        assert_eq!(date("2028-02-29"), Some((2028, 2, 29)));
+        assert!(date("2026-02-29").is_none());
+        assert!(date("2026-13-01").is_none());
+        assert!(date("2026-1-01").is_none());
+        assert_eq!(date_time("2026-12-03T14:30"), Some((2026, 12, 3, 14, 30)));
+        assert!(date_time("2026-12-03T24:00").is_none());
+        assert!(date_time("2026-12-03 14:30").is_none());
+        for (raw, want) in [
+            ("-05:00", Some("-05:00")),
+            ("+8", Some("+08:00")),
+            ("+0530", Some("+05:30")),
+            ("UTC+8", Some("+08:00")),
+            ("Z", Some("+00:00")),
+            ("UTC", Some("+00:00")),
+            ("−04:00", Some("-04:00")),
+            ("", None),
+            ("EST", None),
+            ("+25:00", None),
+        ] {
+            assert_eq!(offset(raw).as_deref(), want, "{raw}");
+        }
     }
 }

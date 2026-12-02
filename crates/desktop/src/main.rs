@@ -23,6 +23,7 @@ mod calendar;
 mod collection;
 mod composer;
 mod dates;
+mod event;
 mod folders;
 mod html;
 mod icon;

@@ -15,6 +15,29 @@ pub struct Analysis {
     pub summary: String,
     /// 需要用户决定的问题。
     pub questions: Vec<Question>,
+    /// 来信中提到的、可以加入日历的日程。
+    #[serde(default)]
+    pub events: Vec<EventProposal>,
+}
+
+/// 来信中的一项日程（会议、通话、预约、行程等），可由用户加入日历。
+///
+/// 时间是来信中写的“墙上时间”，没有换算：`utc_offset` 为空时按用户本机时区理解。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventProposal {
+    /// 日程标题（界面语言）。
+    pub title: String,
+    /// 开始：全天日程为 `YYYY-MM-DD`，否则为 `YYYY-MM-DDTHH:MM`。
+    pub start: String,
+    /// 结束，格式与 `start` 相同；全天日程为最后一天（含当天）。来信没写时为 `None`。
+    pub end: Option<String>,
+    pub all_day: bool,
+    /// 来信写明的时区对应的 UTC 偏移，如 `-05:00`；没写时为 `None`。
+    pub utc_offset: Option<String>,
+    /// 地点或会议链接，没有时为空。
+    pub location: String,
+    /// 来信中对应的原句。校验后确认在来信正文中出现；找不到时为 `None`。
+    pub quote: Option<String>,
 }
 
 /// 来信中需要用户表态的一个问题。
