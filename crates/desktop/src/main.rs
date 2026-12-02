@@ -8,7 +8,7 @@
 //! 用法：
 //!   letterdesk-desktop [--mailbox 目录] [--email 来信.eml ...] [--me 我的地址 ...] [--draft 草稿.txt]
 //!                      [--backend claude|ollama|codex] [--model 模型] [--login api-key|subscription]
-//!   不带 --backend 时使用“AI 设置”中保存的连接（默认 Claude Code）。
+//!   不带 --backend 时使用“设置 › AI 设置”中保存的连接（默认 Claude Code）。
 //!   letterdesk-desktop --selftest     # 加载恶意样例并自动检查，输出 JSON 结果后退出
 
 // Windows 上作为窗口程序运行，打开时不再附带命令行窗口。
@@ -37,6 +37,7 @@ mod reply;
 mod search;
 mod selftest;
 mod settings;
+mod settings_window;
 mod tray;
 mod uninstall;
 mod update;
@@ -55,6 +56,7 @@ use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
 use mail_sync::account::LoginMode;
 use reply::{ReplyBar, format_list};
+use settings_window::{OpenSettings, SettingsTab};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -405,7 +407,7 @@ fn App() -> Element {
         }
     });
     let mut generation = use_signal(|| 0u64);
-    let mut dialog = use_signal(|| false);
+    let mut dialog = use_signal(|| None::<OpenSettings>);
     // 来信中被点击的 mailto: 链接，由当前邮箱界面打开新邮件。
     let mut mailto = use_signal(|| None::<mail_store::compose::NewDraft>);
     use_future(move || async move {
@@ -467,8 +469,7 @@ fn App() -> Element {
         move || sync_request += 1,
         update_ready.into(),
     );
-    let ai_dialog = ai_settings::DIALOG();
-    let panel = dialog() || ai_dialog;
+    let panel = dialog().is_some();
     let current = selected();
     let suggested = current
         .is_empty()
@@ -498,24 +499,16 @@ fn App() -> Element {
                 }
             }
         }
-        if ai_dialog && !dialog() {
-            ai_settings::AiDialog {}
-        }
-        if dialog() {
-            if let Err(e)=initial {
-                div { class:"account-backdrop",section {class:"account-dialog",role:"dialog",
-                    p { "{e}" } button {onclick:move |_|dialog.set(false),"关闭"}
-                }}
-            } else {
-                account_panel::AccountPanel { accounts:all(), active:if current.len()>1 {Some(ALL_MAILBOXES.into())} else { current.first().map(Profile::key) },
-                    suggested,
-                    on_selected:move |accounts:Accounts| {
-                        selected.set(accounts.selected_profiles());
-                        all.set(accounts);
-                        generation += 1;
-                        dialog.set(false);
-                    },on_close:move |_|dialog.set(false)
-                }
+        if panel {
+            settings_window::SettingsWindow { state: dialog, load_error: initial.as_ref().err().cloned(), accounts: all(),
+                active: if current.len()>1 {Some(ALL_MAILBOXES.into())} else { current.first().map(Profile::key) },
+                suggested,
+                on_selected: move |accounts:Accounts| {
+                    selected.set(accounts.selected_profiles());
+                    all.set(accounts);
+                    generation += 1;
+                    dialog.set(None);
+                },
             }
         }
     }
@@ -524,7 +517,7 @@ fn App() -> Element {
 #[component]
 fn MailboxSession(
     profiles: Vec<Profile>,
-    dialog: Signal<bool>,
+    dialog: Signal<Option<OpenSettings>>,
     mut mailto: Signal<Option<mail_store::compose::NewDraft>>,
     mut activated: Signal<Option<(String, String)>>,
     /// 托盘菜单每点一次“立即同步”加一。
@@ -634,7 +627,7 @@ fn MailboxSession(
     });
     let managed = !profiles.is_empty();
     let mark_read = use_callback(move |index: usize| {
-        if syncing() || *dialog.peek() {
+        if syncing() || dialog.peek().is_some() {
             return;
         }
         let key = mail.peek().keys[index].clone();
@@ -666,7 +659,7 @@ fn MailboxSession(
     });
     // 把文件夹区中的一封邮件移回收件箱：服务商确认后同步该邮箱并重新读取。
     let restore = use_callback(move |(key, anchor): (MessageKey, Option<MessageKey>)| {
-        if syncing() || *dialog.peek() {
+        if syncing() || dialog.peek().is_some() {
             return;
         }
         let source = collection.peek().sources[key.source].clone();
@@ -720,7 +713,7 @@ fn MailboxSession(
     let search_server = use_callback(move |(query, anchor): (String, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
         let query = query.trim().to_owned();
-        if syncing() || *dialog.peek() || query.is_empty() {
+        if syncing() || dialog.peek().is_some() || query.is_empty() {
             return;
         }
         syncing.set(true);
@@ -798,7 +791,7 @@ fn MailboxSession(
     let sync = use_callback(move |(login, anchor): (LoginMode, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
         if syncing()
-            || *dialog.peek()
+            || dialog.peek().is_some()
             || sources
                 .iter()
                 .all(|s| s.account.is_none() || s.directory.is_none())
@@ -933,7 +926,7 @@ fn MailboxSession(
         }
     };
     let empty_sync = use_callback(move |mode: LoginMode| {
-        if *new_busy.peek() || *syncing.peek() || *dialog.peek() {
+        if *new_busy.peek() || *syncing.peek() || dialog.peek().is_some() {
             return;
         }
         spawn(async move {
@@ -961,7 +954,7 @@ fn MailboxSession(
         }
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
-            if *dialog.peek() || *syncing.peek() {
+            if dialog.peek().is_some() || *syncing.peek() {
                 continue;
             }
             if mail.peek().conversations.is_empty() {
@@ -1106,7 +1099,7 @@ fn MailboxSession(
         if !mail.read().conversations.is_empty()
             || syncing()
             || new_busy()
-            || dialog()
+            || dialog().is_some()
             || mailto.read().is_none()
         {
             return;
@@ -1149,9 +1142,11 @@ fn MailboxSession(
                         if compose.peek().is_some() { calendar_open.set(false); }
                         else { empty_compose(Default::default()); }
                     },
-                    on_accounts: move |_| {
+                    on_settings: move |_| {
+                        if busy { settings_window::open(dialog, None, false); return; }
                         spawn(async move {
-                            if save_empty_editor(false).await { dialog.set(true); }
+                            let saved = save_empty_editor(false).await;
+                            settings_window::open(dialog, None, saved);
                         });
                     }
                 }
@@ -1257,7 +1252,7 @@ fn MailRail(
     composing: bool,
     selftest: bool,
     on_compose: EventHandler<()>,
-    on_accounts: EventHandler<()>,
+    on_settings: EventHandler<()>,
 ) -> Element {
     rsx! {
         nav { class: "rail", aria_label: "主导航",
@@ -1275,10 +1270,8 @@ fn MailRail(
                 aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
                 Glyph { icon: Icon::Calendar } span { "日历" } }
             if !selftest {
-                button { class:"rail-item ai-trigger", title:"选择用哪个 AI 分析来信和起草回信", onclick:move |_| *ai_settings::DIALOG.write() = true,
-                    Glyph { icon: Icon::Sparkle } span { "AI 设置" } }
-                button { class:"rail-item", disabled:busy, onclick:move |_|on_accounts.call(()),
-                    Glyph { icon: Icon::Account } span { "邮箱账号" } }
+                button { class:"rail-item settings-trigger", title:"邮箱账号与 AI 设置", onclick:move |_| on_settings.call(()),
+                    Glyph { icon: Icon::Settings } span { "设置" } }
             }
         }
     }
@@ -1318,7 +1311,7 @@ fn MailboxView(
     on_sync: EventHandler<LoginMode>,
     background_tick: u64,
     managed: bool,
-    mut dialog: Signal<bool>,
+    dialog: Signal<Option<OpenSettings>>,
     remote_images: Signal<bool>,
     mut search_query: Signal<String>,
     search_outcome: Option<search::Outcome>,
@@ -1456,6 +1449,17 @@ fn MailboxView(
             draft.is_some_and(|d| flush.call(d))
         }
     };
+    // 打开设置窗口。更改邮箱账号会重新载入邮箱，所以先保存写信框；同步、发送或分析中不保存，也不允许更改账号。
+    let open_settings = move |tab: Option<SettingsTab>| {
+        if syncing || sending() || ai_busy() || new_busy() {
+            settings_window::open(dialog, tab, false);
+            return;
+        }
+        spawn(async move {
+            let saved = save_editors(false).await;
+            settings_window::open(dialog, tab, saved);
+        });
+    };
     // 新邮件默认从当前邮箱发出；当前邮箱没有账号时用第一个有账号的邮箱。转发从收到原信的邮箱发出。
     let mut open_new = move |draft: mail_store::compose::NewDraft, from: Option<usize>| {
         let sources = all_sources.peek();
@@ -1516,14 +1520,19 @@ fn MailboxView(
             return;
         }
         last_tick.set(background_tick);
-        if syncing || *sending.peek() || *ai_busy.peek() || *dialog.peek() || *new_busy.peek() {
+        if syncing
+            || *sending.peek()
+            || *ai_busy.peek()
+            || dialog.peek().is_some()
+            || *new_busy.peek()
+        {
             return;
         }
         spawn(async move {
             if save_editors(true).await
                 && !*sending.peek()
                 && !*ai_busy.peek()
-                && !*dialog.peek()
+                && !dialog.peek().is_some()
                 && !*new_busy.peek()
             {
                 on_sync.call(LoginMode::SavedOnly);
@@ -1562,11 +1571,7 @@ fn MailboxView(
                         else { save_error.set(Some("保存当前回信失败，请重试".into())); }
                     });
                 },
-                on_accounts: move |_| {
-                    spawn(async move {
-                        if save_editors(false).await { dialog.set(true); }
-                    });
-                },
+                on_settings: move |_| open_settings(None),
             }
             if calendar_open() {
                 calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), revision: calendar_revision, managed }
@@ -1799,6 +1804,7 @@ fn MailboxView(
                             key: "{ai_settings::CURRENT.read().id}",
                             email: ai_email.clone(),
                             settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
+                            on_settings: move |_| open_settings(Some(SettingsTab::Ai)),
                             content,
                         }
                     }

@@ -17,6 +17,7 @@ pub enum Icon {
     Forward,
     Reply,
     Sparkle,
+    Settings,
     Link,
     BulletList,
     NumberedList,
@@ -54,6 +55,9 @@ impl Icon {
             Icon::Reply => r#"<path d="M10 5L4 11l6 6"/><path d="M4 11h10a6 6 0 0 1 6 6v1.5"/>"#,
             Icon::Sparkle => {
                 r#"<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 16v4M16.5 18h4"/>"#
+            }
+            Icon::Settings => {
+                r#"<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>"#
             }
             Icon::Link => {
                 r#"<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>"#

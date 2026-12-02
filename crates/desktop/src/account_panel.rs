@@ -8,20 +8,15 @@ pub fn AccountPanel(
     accounts: Accounts,
     active: Option<String>,
     suggested: Option<Profile>,
+    /// 正在连接账号；设置窗口据此禁止关闭和切换设置项。
+    busy: Signal<bool>,
     on_selected: EventHandler<Accounts>,
-    on_close: EventHandler<()>,
 ) -> Element {
     let mut source = use_signal(|| suggested);
     let mut form_version = use_signal(|| 0u64);
-    let busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let form = rsx! { AccountForm {key:"{form_version}",source:source(),busy,error,on_selected} };
     rsx! {
-        div { class:"account-backdrop",
-            section { class:"account-dialog", role:"dialog", onkeydown:move |e| {if e.key()==Key::Escape && !busy(){on_close.call(())}}, "aria-modal":"true", "aria-labelledby":"account-title",
-                header { h2 { id:"account-title", "邮箱账号" }
-                    button { class:"ghost", autofocus:true, disabled:busy(), onclick:move |_|on_close.call(()), "关闭" }
-                }
                 if accounts.profiles.len() >= 2 {
                     div { class:"account-item",
                         span { "全部邮箱" }
@@ -58,8 +53,6 @@ pub fn AccountPanel(
                     }
                 }
                 {form}
-            }
-        }
     }
 }
 

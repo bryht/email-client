@@ -192,6 +192,7 @@ def run(root):
             return b"\\Seen" in inbox.uid("FETCH", uid, "(FLAGS)")[1][0]
 
     def open_panel():
+        press("设置")
         press("邮箱账号")
         control("button|push button", "关闭")
 

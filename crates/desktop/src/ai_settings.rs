@@ -13,16 +13,13 @@ use mail_sync::credentials::{KeyringStore, SecretStore};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// 当前使用的连接。启动时取命令行参数或保存的选择，在“AI 设置”中切换。
+/// 当前使用的连接。启动时取命令行参数或保存的选择，在“设置 › AI 设置”中切换。
 pub static CURRENT: GlobalSignal<AiConnection> = Signal::global(|| {
     crate::ARGS
         .get()
         .map(|a| a.ai.conn.clone())
         .unwrap_or_default()
 });
-
-/// “AI 设置”窗口是否打开。
-pub static DIALOG: GlobalSignal<bool> = Signal::global(|| false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,7 +180,8 @@ impl AiConnection {
                 .map_err(|e| AiError::Config(format!("无法读取 API 密钥：{e}")))?;
             if key.is_none() {
                 return Err(AiError::Config(
-                    "系统凭据管理器中找不到这个连接的 API 密钥，请在“AI 设置”中重新添加".into(),
+                    "系统凭据管理器中找不到这个连接的 API 密钥，请在“设置 › AI 设置”中重新添加"
+                        .into(),
                 ));
             }
             key
@@ -262,11 +260,15 @@ fn store(connections: &[AiConnection], current: &AiConnection) -> Result<(), Str
     settings.save().map_err(|e| format!("无法保存设置：{e}"))
 }
 
+/// 设置窗口中的“AI 设置”一项。
 #[component]
-pub fn AiDialog() -> Element {
+pub fn AiSettingsPanel(
+    /// 正在保存或删除连接；设置窗口据此禁止关闭和切换设置项。
+    busy: Signal<bool>,
+) -> Element {
     let mut saved = use_signal(|| Settings::load().ai_connections);
     let mut error = use_signal(|| None::<String>);
-    let mut busy = use_signal(|| false);
+    let mut busy = busy;
 
     // 表单
     let mut kind = use_signal(|| ConnKind::Ollama);
@@ -278,8 +280,6 @@ pub fn AiDialog() -> Element {
     let mut base_url = use_signal(|| PRESETS[0].1.to_string());
     let mut api_key = use_signal(String::new);
     let mut ollama = use_signal(|| None::<Result<Vec<String>, String>>);
-
-    let close = move || *DIALOG.write() = false;
 
     let mut load_ollama = move || {
         let path = Some(program.peek().trim().to_string())
@@ -409,12 +409,6 @@ pub fn AiDialog() -> Element {
     };
 
     rsx! {
-        div { class: "account-backdrop",
-            section { class: "account-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "ai-title",
-                onkeydown: move |e| if e.key() == Key::Escape && !busy() { close() },
-                header { h2 { id: "ai-title", "AI 设置" }
-                    button { class: "ghost", autofocus: true, disabled: busy(), onclick: move |_| close(), "关闭" }
-                }
                 p { class: "ai-note", "选择用哪个 AI 分析来信和起草回信。切换后对下一次分析生效。" }
                 for conn in entries {
                     div { class: "account-item", key: "{conn.id}",
@@ -557,8 +551,6 @@ pub fn AiDialog() -> Element {
                 if let Some(e) = error() {
                     div { class: "ai-error", role: "alert", "{e}" }
                 }
-            }
-        }
     }
 }
 
