@@ -68,7 +68,7 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {img_src}; \
 style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'\">\
 <base target=\"_self\">\
-<style>body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:16px;color:#1f2328;\
+<style>html,body{{overscroll-behavior:none}}body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:16px;color:#1f2328;\
 line-height:1.5;word-wrap:break-word}}img{{max-width:100%;height:auto}}</style>\
 </head><body>{body_html}</body></html>"
     )
