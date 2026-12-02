@@ -48,6 +48,7 @@ fn joined_names(people: &[Mailbox]) -> String {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ConversationListProps {
+    pub scroll_top: Signal<f64>,
     pub unread: Vec<bool>,
     /// 每封邮件下是否有未发的回信草稿，与 `emails` 一一对应。
     #[props(default)]
@@ -61,8 +62,16 @@ pub struct ConversationListProps {
 
 #[component]
 pub fn ConversationList(props: ConversationListProps) -> Element {
+    let mut scroll_top = props.scroll_top;
     rsx! {
         section { class: "conv-list",
+            onscroll: move |event| scroll_top.set(event.scroll_top()),
+            onmounted: move |event| async move {
+                let top = *scroll_top.peek();
+                if top > 0.0 {
+                    let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
+                }
+            },
             div { class: "conv-list-title",
                 span { "联系人" }
                 span { class: "conv-list-count", "{props.conversations.len()}" }

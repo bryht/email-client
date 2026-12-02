@@ -153,6 +153,29 @@ def run(root):
         command("xdotool", "key", "Escape")
         control("button|push button", "打开与 王磊 的对话")
 
+    # 长联系人列表：滚轮到底后点选末行，时间线切换，联系人仍在原处。
+    contacts = root / "contacts"
+    contacts.mkdir()
+    for i in range(40):
+        (contacts / f"{i}.eml").write_text(
+            f"From: Contact {i} <c{i}@example.com>\nTo: lin@example.com\n"
+            f"Date: Mon, 01 Jun 2026 12:{i:02}:00 +0000\nMessage-ID: <c{i}@example.com>\n"
+            f"Subject: Mail {i}\n\nHello\n")
+    with desktop("--mailbox", contacts, "--me", "lin@example.com"):
+        def row(i):
+            return control("button|push button", f"打开与 Contact {i} 的对话")
+
+        control("heading", "Contact 39")
+        first = row(39).get_extents(Atspi.CoordType.SCREEN)
+        command("xdotool", "mousemove", str(first.x + first.width // 2),
+                str(first.y + first.height // 2), "click", "--repeat", "90", "--delay", "20", "5")
+        last = row(0)
+        before = last.get_extents(Atspi.CoordType.SCREEN)
+        click_node(last)
+        control("heading", "Contact 0")
+        wait_for("末行联系人保持原来的滚动位置",
+                 lambda: abs(row(0).get_extents(Atspi.CoordType.SCREEN).y - before.y) <= 1, 5)
+
     mail = root / "mail"
     recent = root / "recent"
     account = root / "account.json"
