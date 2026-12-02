@@ -1,5 +1,5 @@
-//! Calendar 入口（PLAN 第 3 节）：按周显示 Outlook 账号的日历事件，只读。
-//! 同步时刷新的缓存覆盖今天前 7 天到后 60 天；翻到范围以外的周时直接向 Graph 读取。
+//! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 账号的日历事件，只读。
+//! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
 use crate::collection::Source;
 use dioxus::prelude::*;
 use jiff::civil::Date;
@@ -22,15 +22,34 @@ fn utc_day(date: Date) -> i64 {
         .map_or(0, |z| z.timestamp().as_second())
 }
 
-/// 一周（周一开始）的日期和对应的 UTC 秒范围 `[from, to)`。
-pub fn week(tz: &TimeZone, today: Date, offset: i64) -> (Date, i64, i64) {
-    let back = i64::from(today.weekday().to_monday_zero_offset());
-    let monday = today - back.days() + (offset * 7).days();
-    (
-        monday,
-        midnight(tz, monday),
-        midnight(tz, monday + 7.days()),
-    )
+/// 月视图：所在月份的 1 日、表格第一格（1 日所在周的周一）、行数和表格覆盖的 UTC 秒范围 `[from, to)`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Month {
+    pub first: Date,
+    pub start: Date,
+    pub weeks: i64,
+    pub from: i64,
+    pub to: i64,
+}
+
+impl Month {
+    pub fn new(tz: &TimeZone, today: Date, offset: i64) -> Self {
+        let first = today.first_of_month() + offset.months();
+        let back = i64::from(first.weekday().to_monday_zero_offset());
+        let start = first - back.days();
+        let weeks = (back + i64::from(first.days_in_month()) + 6) / 7;
+        Month {
+            first,
+            start,
+            weeks,
+            from: midnight(tz, start),
+            to: midnight(tz, start + (weeks * 7).days()),
+        }
+    }
+
+    pub fn contains(&self, date: Date) -> bool {
+        date.year() == self.first.year() && date.month() == self.first.month()
+    }
 }
 
 /// 全天事件按日期判断；定时事件按本地时区的当天范围判断。
@@ -76,6 +95,23 @@ fn span(event: &CalendarEvent, date: Date) -> String {
     format!("{}–{}", part(local(event.start)), part(local(event.end)))
 }
 
+/// 月表格里事件前的简短时间：全天、当天开始的时刻，或从前一天延续。
+fn short_time(event: &CalendarEvent, date: Date) -> String {
+    if event.all_day {
+        "全天".into()
+    } else {
+        let start = local(event.start);
+        if start.date() == date {
+            start.strftime("%H:%M").to_string()
+        } else {
+            "续".into()
+        }
+    }
+}
+
+/// 每格最多列出的事件数，其余显示为“还有 N 项”。
+const CELL_EVENTS: usize = 3;
+
 fn show_as(value: &str) -> Option<&'static str> {
     match value {
         "tentative" => Some("暂定"),
@@ -88,7 +124,7 @@ fn show_as(value: &str) -> Option<&'static str> {
 
 const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-/// 一个 Outlook 邮箱在这一周的事件，或读取失败的原因。
+/// 一个 Outlook 邮箱在这个月表格范围内的事件，或读取失败的原因。
 type Loaded = Result<Vec<CalendarEvent>, String>;
 
 #[derive(Clone, PartialEq)]
@@ -98,8 +134,8 @@ struct Calendar {
     dir: std::path::PathBuf,
 }
 
-/// 读取一周：缓存覆盖这一周时用缓存，否则向服务器读取（只用已保存的登录）。
-fn load_week(calendar: &Calendar, managed: bool, from: i64, to: i64) -> (Loaded, Option<i64>) {
+/// 读取一段时间：缓存覆盖时用缓存，否则向服务器读取（只用已保存的登录）。
+fn load_range(calendar: &Calendar, managed: bool, from: i64, to: i64) -> (Loaded, Option<i64>) {
     let address = calendar.account.address();
     match load_cache(&calendar.dir, address) {
         Ok(Some(cache)) if cache.covers(from, to) => {
@@ -156,19 +192,29 @@ pub fn CalendarView(
         .iter()
         .any(|s| matches!(s.account, Some(AccountConfig::Gmail { .. })));
     let mut offset = use_signal(|| 0i64);
+    // 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
+    let mut picked = use_signal(|| None::<Date>);
     let mut reload = use_signal(|| 0u64);
     let mut busy = use_signal(|| false);
     let mut refresh_errors = use_signal(Vec::<String>::new);
-    // 来源序号 → (这一周的事件或错误, 缓存时间)。
+    // 来源序号 → (这个月的事件或错误, 缓存时间)。
     let mut loaded = use_signal(|| None::<BTreeMap<usize, (Loaded, Option<i64>)>>);
     let tz = TimeZone::system();
     let today = Zoned::now().date();
-    let (monday, _, _) = week(&tz, today, offset());
+    let month = Month::new(&tz, today, offset());
+    let selected = picked()
+        .filter(|d| month.contains(*d))
+        .unwrap_or(if month.contains(today) {
+            today
+        } else {
+            month.first
+        });
     let calendars_key = calendars.clone();
     use_effect(use_reactive!(|(revision, calendars_key)| {
         // 同步（revision）、刷新或翻页后重新读取。
         let _ = (revision, reload(), offset());
-        let (_, from, to) = week(&TimeZone::system(), Zoned::now().date(), *offset.peek());
+        let Month { from, to, .. } =
+            Month::new(&TimeZone::system(), Zoned::now().date(), *offset.peek());
         loaded.set(None);
         let list = calendars_key.clone();
         spawn(async move {
@@ -176,13 +222,14 @@ pub fn CalendarView(
             std::thread::spawn(move || {
                 let result: BTreeMap<_, _> = list
                     .iter()
-                    .map(|c| (c.index, load_week(c, managed, from, to)))
+                    .map(|c| (c.index, load_range(c, managed, from, to)))
                     .collect();
                 let _ = tx.send(result);
             });
             if let Ok(result) = rx.await {
-                // 期间又翻了一周时丢弃旧结果。
-                if week(&TimeZone::system(), Zoned::now().date(), *offset.peek()).1 == from {
+                // 期间又翻了一个月时丢弃旧结果。
+                if Month::new(&TimeZone::system(), Zoned::now().date(), *offset.peek()).from == from
+                {
                     loaded.set(Some(result));
                 }
             }
@@ -240,25 +287,8 @@ pub fn CalendarView(
             }
         }
     }
-    let sunday = monday + 6.days();
-    let title = if monday.month() == sunday.month() {
-        format!(
-            "{}年{}月{}日 – {}日",
-            monday.year(),
-            monday.month(),
-            monday.day(),
-            sunday.day()
-        )
-    } else {
-        format!(
-            "{}年{}月{}日 – {}月{}日",
-            monday.year(),
-            monday.month(),
-            monday.day(),
-            sunday.month(),
-            sunday.day()
-        )
-    };
+    let title = format!("{}年{}月", month.first.year(), month.first.month());
+    let detail = on_day(&tz, selected, &events);
     rsx! {
         section { class: "calendar", aria_label: "日历",
             header { class: "mail-header calendar-header",
@@ -267,9 +297,9 @@ pub fn CalendarView(
                     div { class: "meta", "{title}" }
                 }
                 div { class: "calendar-nav",
-                    button { class: "ghost small", onclick: move |_| offset -= 1, "上一周" }
-                    button { class: "ghost small", disabled: offset() == 0, onclick: move |_| offset.set(0), "本周" }
-                    button { class: "ghost small", onclick: move |_| offset += 1, "下一周" }
+                    button { class: "ghost small", onclick: move |_| { offset -= 1; picked.set(None); }, "上个月" }
+                    button { class: "ghost small", disabled: offset() == 0, onclick: move |_| { offset.set(0); picked.set(None); }, "本月" }
+                    button { class: "ghost small", onclick: move |_| { offset += 1; picked.set(None); }, "下个月" }
                     if !calendars.is_empty() {
                         button { class: "ghost small", disabled: busy(), onclick: on_refresh,
                             if busy() { "正在刷新…" } else { "刷新" } }
@@ -286,36 +316,63 @@ pub fn CalendarView(
                         p { class: "ai-note", "正在读取日程……" }
                     } else {
                         if let Some(at) = fetched_at { p { class: "ai-note", {format!("日程更新于 {}", local(at).strftime("%-m月%-d日 %H:%M"))} } }
-                        for n in 0..7i64 {
-                            {
-                                let date = monday + n.days();
-                                let list = on_day(&tz, date, &events);
-                                let is_today = date == today;
-                                rsx! {
-                                    div { key: "{date}", class: if is_today { "calendar-day today" } else { "calendar-day" },
-                                        div { class: "calendar-date",
-                                            span { class: "calendar-weekday", "{WEEKDAYS[n as usize]}" }
-                                            span { "{date.month()}月{date.day()}日" }
-                                            if is_today { span { class: "tag", "今天" } }
-                                        }
-                                        if list.is_empty() {
-                                            div { class: "calendar-empty", "没有安排" }
-                                        }
-                                        for (index, event) in list {
-                                            div { key: "{index}:{event.id}", class: if event.cancelled { "calendar-event cancelled" } else { "calendar-event" },
-                                                div { class: "calendar-time", "{span(event, date)}" }
-                                                div { class: "calendar-text",
-                                                    div { class: "calendar-subject",
-                                                        "{event.subject}"
-                                                        if event.cancelled { span { class: "tag", "已取消" } }
-                                                        if let Some(tag) = show_as(&event.show_as) { span { class: "tag", "{tag}" } }
-                                                    }
-                                                    if !event.location.is_empty() { div { class: "meta", "地点：{event.location}" } }
-                                                    if !event.organizer.is_empty() { div { class: "meta", "组织者：{event.organizer}" } }
-                                                    if let Some(label) = labels.get(*index) { div { class: "ai-note", "{label}" } }
+                        div { class: "calendar-month", role: "grid", aria_label: "{title}",
+                            for name in WEEKDAYS {
+                                div { key: "{name}", class: "calendar-weekday", role: "columnheader", "{name}" }
+                            }
+                            for n in 0..month.weeks * 7 {
+                                {
+                                    let date = month.start + n.days();
+                                    let list = on_day(&tz, date, &events);
+                                    let more = list.len().saturating_sub(CELL_EVENTS);
+                                    let mut class = String::from("calendar-cell");
+                                    if !month.contains(date) { class.push_str(" outside"); }
+                                    if date == today { class.push_str(" today"); }
+                                    if date == selected { class.push_str(" selected"); }
+                                    let label = format!("{}月{}日，{} 项安排", date.month(), date.day(), list.len());
+                                    rsx! {
+                                        button { key: "{date}", class: "{class}", role: "gridcell", aria_label: "{label}", aria_selected: date == selected,
+                                            onclick: move |_| {
+                                                if !month.contains(date) {
+                                                    offset += if date < month.first { -1 } else { 1 };
+                                                }
+                                                picked.set(Some(date));
+                                            },
+                                            span { class: "calendar-day-number", "{date.day()}" }
+                                            for (index, event) in list.iter().take(CELL_EVENTS) {
+                                                span { key: "{index}:{event.id}", class: if event.cancelled { "calendar-chip cancelled" } else if event.all_day { "calendar-chip all-day" } else { "calendar-chip" },
+                                                    title: "{span(event, date)} {event.subject}",
+                                                    if !event.all_day { span { class: "calendar-chip-time", "{short_time(event, date)}" } }
+                                                    "{event.subject}"
                                                 }
                                             }
+                                            if more > 0 { span { class: "calendar-more", "还有 {more} 项" } }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: if selected == today { "calendar-day today" } else { "calendar-day" },
+                            div { class: "calendar-date",
+                                span { class: "calendar-weekday", "{WEEKDAYS[selected.weekday().to_monday_zero_offset() as usize]}" }
+                                span { "{selected.month()}月{selected.day()}日" }
+                                if selected == today { span { class: "tag", "今天" } }
+                            }
+                            if detail.is_empty() {
+                                div { class: "calendar-empty", "没有安排" }
+                            }
+                            for (index, event) in detail {
+                                div { key: "{index}:{event.id}", class: if event.cancelled { "calendar-event cancelled" } else { "calendar-event" },
+                                    div { class: "calendar-time", "{span(event, selected)}" }
+                                    div { class: "calendar-text",
+                                        div { class: "calendar-subject",
+                                            "{event.subject}"
+                                            if event.cancelled { span { class: "tag", "已取消" } }
+                                            if let Some(tag) = show_as(&event.show_as) { span { class: "tag", "{tag}" } }
+                                        }
+                                        if !event.location.is_empty() { div { class: "meta", "地点：{event.location}" } }
+                                        if !event.organizer.is_empty() { div { class: "meta", "组织者：{event.organizer}" } }
+                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", "{label}" } }
                                     }
                                 }
                             }
@@ -357,22 +414,39 @@ mod tests {
     }
 
     #[test]
-    fn weeks_start_on_monday_in_local_time() {
-        // 2026-12-02 是周三。
+    fn months_fill_whole_weeks_from_monday_in_local_time() {
+        // 2026-12-02 是周三；12 月 1 日是周二。
         let today = date(2026, 12, 2);
-        let (monday, from, to) = week(&beijing(), today, 0);
-        assert_eq!(monday, date(2026, 11, 30));
+        let m = Month::new(&beijing(), today, 0);
+        assert_eq!(
+            (m.first, m.start, m.weeks),
+            (date(2026, 12, 1), date(2026, 11, 30), 5)
+        );
         // 北京时间周一 0 点是前一天 16:00 UTC。
         assert_eq!(
-            Timestamp::from_second(from).unwrap().to_string(),
+            Timestamp::from_second(m.from).unwrap().to_string(),
             "2026-11-29T16:00:00Z"
         );
-        assert_eq!(to - from, 7 * DAY);
-        assert_eq!(week(&beijing(), today, -1).0, date(2026, 11, 23));
-        // 夏令时开始的那一周只有 167 小时。
+        assert_eq!(m.to - m.from, 35 * DAY);
+        assert!(m.contains(date(2026, 12, 31)) && !m.contains(date(2026, 11, 30)));
+        // 2027 年 2 月 1 日是周一，正好四周；2026 年 8 月 1 日是周六，要六行。
+        let feb = Month::new(&beijing(), today, 2);
+        assert_eq!(
+            (feb.first, feb.start, feb.weeks),
+            (date(2027, 2, 1), date(2027, 2, 1), 4)
+        );
+        let aug = Month::new(&beijing(), date(2026, 8, 31), 0);
+        assert_eq!((aug.start, aug.weeks), (date(2026, 7, 27), 6));
+        assert_eq!(Month::new(&beijing(), today, -1).first, date(2026, 11, 1));
+        // 31 日翻到下个月不会越过 30 天的月份。
+        assert_eq!(
+            Month::new(&beijing(), date(2026, 10, 31), 1).first,
+            date(2026, 11, 1)
+        );
+        // 夏令时开始的那个表格少一小时。
         let amsterdam = TimeZone::get("Europe/Amsterdam").unwrap();
-        let (_, from, to) = week(&amsterdam, date(2026, 3, 25), 0);
-        assert_eq!(to - from, 7 * DAY - 3600);
+        let m = Month::new(&amsterdam, date(2026, 3, 25), 0);
+        assert_eq!(m.to - m.from, m.weeks * 7 * DAY - 3600);
     }
 
     #[test]
