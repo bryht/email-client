@@ -1,17 +1,28 @@
 name: Release
 
-# 推送 v* 标签时构建 Windows 安装包并创建 GitHub Release 草稿；也可手动运行，只构建并上传构件，用来检查安装包。
+# 每次合并或推送到 main、CI 通过后，构建 Windows 安装包并直接发布 GitHub Release；已安装的 Letterdesk
+# 会在后台下载新版本并自动更新（crates/desktop/src/update.rs）。也可手动运行，只构建并上传构件，用来检查安装包。
+#
+# 版本号：Cargo.toml 中工作区版本的“主.次”，加上 main 的提交数作为修订号（例如 0.1.123），随每次合并递增。
+# 要升主版本或次版本，改 Cargo.toml 的 version（修订号部分不用管）。标签 v<版本> 由本工作流创建。
 #
 # 代码签名（SignPath Foundation）获批前，安装包未签名，发布说明中会注明。配置下列内容后自动签名：
 #   仓库机密 SIGNPATH_API_TOKEN；
 #   仓库变量 SIGNPATH_ORGANIZATION_ID、SIGNPATH_PROJECT_SLUG、SIGNPATH_SIGNING_POLICY_SLUG。
 # SignPath 项目中需要两个构件配置：exe（签名 letterdesk-desktop.exe 和 letterdesk.exe）与 installer（签名安装包）。
-# Release 草稿经人工确认后发布；发布后由 winget.yml 向 winget 提交清单。
+# 用 GITHUB_TOKEN 发布的 Release 不会触发 winget.yml（避免每次合并都向 winget 提交）；需要时手动运行 winget.yml。
 
 on:
-  push:
-    tags: ['v*']
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
+
+# 依次发布，不取消排队中的版本。
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -20,28 +31,71 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+  # 自动运行时发布 Release；手动运行只构建。
+  PUBLISH: ${{ github.event_name == 'workflow_run' }}
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
+  # 算出版本号；这个版本已经发布过（例如重新运行）时不再构建。
+  version:
+    name: Version
+    # 只发布 main 上推送（包括合并 PR）触发、并且通过的 CI。
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      skip: ${{ steps.version.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+      - name: Compute version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml | head -n1)
+          major_minor=$(echo "$base" | cut -d. -f1,2)
+          [[ "$major_minor" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "无法读取工作区版本：$base"; exit 1; }
+          version="$major_minor.$(git rev-list --count HEAD)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISH" = true ] && gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::v$version 已发布，跳过"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "版本：$version"
+
   windows:
     name: Windows installer
+    needs: version
+    if: needs.version.outputs.skip != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Read version
+      # 版本号写入工作区 Cargo.toml 和 Cargo.lock（只在构建机上，不提交），程序据此比较新旧版本。
+      - name: Set version
         id: version
         shell: pwsh
         run: |
+          $version = '${{ needs.version.outputs.version }}'
+          $toml = Get-Content Cargo.toml -Raw
+          $toml = [regex]::Replace($toml, '(?m)(\[workspace\.package\][^\[]*?^version\s*=\s*)"[^"]*"', "`${1}`"$version`"")
+          [IO.File]::WriteAllText("$PWD\Cargo.toml", $toml)
+          cargo update --workspace
+          if ($LASTEXITCODE -ne 0) { throw "cargo update 失败" }
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $version = ($meta.packages | Where-Object name -eq 'letterdesk-desktop').version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            throw "标签 $env:GITHUB_REF_NAME 与 Cargo 版本 $version 不一致"
-          }
+          $built = ($meta.packages | Where-Object name -eq 'letterdesk-desktop').version
+          if ($built -ne $version) { throw "版本号没有写入：$built" }
           "version=$version" >> $env:GITHUB_OUTPUT
-          "numeric=$(($version -split '[-+]')[0])" >> $env:GITHUB_OUTPUT
-          "prerelease=$($version.Contains('-'))".ToLower() >> $env:GITHUB_OUTPUT
+          "numeric=$version" >> $env:GITHUB_OUTPUT
 
       - name: Build release binaries
         run: cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
@@ -120,6 +174,12 @@ jobs:
           if ($run -ne "`"$dir\letterdesk-desktop.exe`" --hidden") { throw "开机启动项不正确：$run" }
           & "$dir\letterdesk.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "命令行无法运行" }
+          # 自动更新模式（/LDUPDATE）覆盖安装到原目录，不重新登记用户关掉的开机启动。
+          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Letterdesk
+          $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LDUPDATE'
+          if ($p.ExitCode -ne 0) { throw "更新模式安装失败：$($p.ExitCode)" }
+          if (-not (Test-Path "$dir\letterdesk-desktop.exe")) { throw "更新后原目录中缺少程序" }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "更新时重新登记了开机启动" }
           $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
           Start-Sleep -Seconds 2
@@ -148,20 +208,24 @@ jobs:
           name: letterdesk-${{ steps.version.outputs.version }}-windows
           path: dist/*
 
-      - name: Create draft release
-        if: github.ref_type == 'tag'
+      - name: Publish release
+        if: env.PUBLISH == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $version = '${{ steps.version.outputs.version }}'
           $notes = @()
           if ('${{ steps.package.outputs.signed }}' -ne 'true') {
-            $notes += '> **注意**：此版本的安装包未经代码签名，Windows SmartScreen 会提示“未知发布者”。代码签名获批后的版本才会提交到 winget。'
+            $notes += '> **注意**：此版本的安装包未经代码签名，Windows SmartScreen 会提示“未知发布者”。'
             $notes += ''
           }
           $notes += '安装：下载 `${{ steps.package.outputs.installer }}` 并运行，按当前用户安装，不需要管理员权限。可用 `SHA256SUMS.txt` 核对文件。'
+          $notes += ''
+          $notes += '已安装的 Letterdesk 会在后台下载此版本，重启时（或下次启动时）自动安装。'
           $notes | Out-File -Encoding utf8 notes.md
-          $ghArgs = @('release', 'create', $env:GITHUB_REF_NAME, '--draft', '--title', "Letterdesk ${{ steps.version.outputs.version }}", '--notes-file', 'notes.md', '--generate-notes')
-          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
+          $ghArgs = @('release', 'create', "v$version", '--repo', $env:GITHUB_REPOSITORY, '--target', $env:SHA, '--latest',
+            '--title', "Letterdesk $version", '--notes-file', 'notes.md', '--generate-notes')
           $ghArgs += (Get-ChildItem dist\* | ForEach-Object FullName)
           gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { throw "发布失败：$LASTEXITCODE" }

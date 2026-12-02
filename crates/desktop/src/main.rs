@@ -39,6 +39,7 @@ mod selftest;
 mod settings;
 mod tray;
 mod uninstall;
+mod update;
 
 use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai_panel::{AiPanel, AiSettings};
@@ -355,6 +356,16 @@ fn main() {
         }
         None => None,
     };
+    if _instance.is_some() {
+        // 上次下载好的更新：先安装，装完由安装程序按原来的方式重新启动 Letterdesk。
+        if let Some(ready) = update::ready_at_startup() {
+            match update::launch(&ready, update::How::Startup { hidden }) {
+                Ok(()) => return,
+                Err(e) => eprintln!("无法安装更新 {}：{e}", ready.version),
+            }
+        }
+        update::start();
+    }
     ARGS.set(args).expect("args set once");
 
     let window = WindowBuilder::new()
@@ -433,9 +444,29 @@ fn App() -> Element {
     use_effect(|| {
         document::eval(SHORTCUTS_JS);
     });
+    // 后台下载好的更新：在窗口底部和托盘菜单中提示重启更新。
+    let mut update_ready = use_signal(|| None::<update::Ready>);
+    let mut update_later = use_signal(|| false);
+    let mut update_error = use_signal(|| None::<String>);
+    use_future(move || async move {
+        use futures_util::StreamExt;
+        let Some(mut ready) = update::take_ready_receiver() else {
+            return;
+        };
+        while let Some(r) = ready.next().await {
+            if update_ready.peek().as_ref() != Some(&r) {
+                update_ready.set(Some(r));
+                update_later.set(false);
+            }
+        }
+    });
     // 托盘菜单的“立即同步”。
     let mut sync_request = use_signal(|| 0u64);
-    tray::use_tray(tray::SUPPORTED && !boot.selftest, move || sync_request += 1);
+    tray::use_tray(
+        tray::SUPPORTED && !boot.selftest,
+        move || sync_request += 1,
+        update_ready.into(),
+    );
     let ai_dialog = ai_settings::DIALOG();
     let panel = dialog() || ai_dialog;
     let current = selected();
@@ -451,7 +482,22 @@ fn App() -> Element {
         });
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
-        div { inert:panel.then_some(""), style:"display:contents", {view} }
+        div { inert:panel.then_some(""), style:"display:contents",
+            {view}
+            if let Some(ready) = update_ready().filter(|_| !update_later()) {
+                div { class:"update-bar", role:"status",
+                    div { class:"update-text",
+                        strong { "Letterdesk {ready.version} 已下载" }
+                        span { "现在重启即可更新；也会在下次启动时自动安装。" }
+                        if let Some(e) = update_error() { span { class:"update-error", "{e}" } }
+                    }
+                    button { class:"primary", onclick:move |_| {
+                        if let Err(e) = update::restart_now(&ready) { update_error.set(Some(e)); }
+                    }, "重启并更新" }
+                    button { class:"ghost", onclick:move |_| update_later.set(true), "稍后" }
+                }
+            }
+        }
         if ai_dialog && !dialog() {
             ai_settings::AiDialog {}
         }

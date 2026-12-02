@@ -1,0 +1,565 @@
+//! 自动更新（Windows 安装版）。
+//!
+//! 后台每隔几小时查询 GitHub 上最新的正式 Release（草稿和预发布不算）。有更高版本时下载安装包，
+//! 用同一 Release 中的 `SHA256SUMS.txt` 核对后放进 `%LOCALAPPDATA%\Letterdesk\updates`，
+//! 然后通知界面：窗口顶部和托盘菜单出现“重启并更新”。下载好的更新在以下时机安装：
+//!
+//! - 用户点“重启并更新”：显示安装进度，装完重新打开窗口；
+//! - 从托盘菜单退出：静默安装，不重新打开；
+//! - 下次启动（包括开机自启）：先安装再启动新版本。
+//!
+//! 安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出（见 packaging/windows/letterdesk.iss），
+//! 用 `/LDRELAUNCH` 指定装完（或安装失败）后重新打开的程序。每个下载好的安装包只自动尝试一次：
+//! 启动前留下标记，再次启动时仍是旧版本就删掉它，等下一次检查重新下载。
+//!
+//! 只在安装版中启用（开发时直接运行的程序不检查）；托盘菜单可以关闭“自动更新”。
+
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+const REPOSITORY: &str = "bryht/email-client";
+/// 安装包必须来自本仓库的 Release 下载地址。
+const DOWNLOAD_PREFIX: &str = "https://github.com/bryht/email-client/releases/download/";
+const SUMS: &str = "SHA256SUMS.txt";
+/// 启动后多久第一次检查，之后每隔多久检查一次。
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 安装包大小上限，防止异常响应占满磁盘。
+const MAX_INSTALLER: u64 = 300 * 1024 * 1024;
+/// 安装包启动前留下的标记的扩展名。
+const TRIED: &str = "tried";
+
+/// 已下载并核对过的更新。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    pub version: Version,
+    pub installer: PathBuf,
+}
+
+/// 怎样运行安装包。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// 用户点了“重启并更新”：显示安装进度，装完打开窗口。
+    Restart,
+    /// 启动时发现已下载的更新：装完按原来的方式启动（`hidden` 为开机自启，只在托盘中运行）。
+    Startup { hidden: bool },
+    /// 从托盘退出：静默安装，不重新打开。
+    Quit,
+}
+
+pub fn current() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo 版本号符合 semver")
+}
+
+/// 本程序是否检查更新：Windows 安装版，且没有在托盘菜单中关闭。
+pub fn enabled() -> bool {
+    cfg!(windows)
+        && crate::identity::installed()
+        && !crate::settings::Settings::load().no_auto_update
+}
+
+/// 本程序能否自动更新（不论是否关闭）：托盘菜单据此决定是否显示“自动更新”。
+pub fn available() -> bool {
+    cfg!(windows) && crate::identity::installed()
+}
+
+/// 下载的安装包放在这里（卸载时选择删除本地数据会一并删除）。
+fn dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("Letterdesk").join("updates"))
+}
+
+fn installer_name(version: &Version) -> String {
+    format!("Letterdesk-{version}-x64-setup.exe")
+}
+
+fn installer_version(name: &str) -> Option<Version> {
+    let version = name
+        .strip_prefix("Letterdesk-")?
+        .strip_suffix("-x64-setup.exe")?;
+    Version::parse(version).ok()
+}
+
+fn marker(installer: &Path) -> PathBuf {
+    installer.with_extension(TRIED)
+}
+
+// ---------- 与界面之间的通道 ----------
+
+type Channel = (
+    UnboundedSender<Ready>,
+    Mutex<Option<UnboundedReceiver<Ready>>>,
+);
+
+fn channel() -> &'static Channel {
+    static CHANNEL: OnceLock<Channel> = OnceLock::new();
+    CHANNEL.get_or_init(|| {
+        let (tx, rx) = unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// 只能取一次：界面根组件每收到一个值，说明有新版本下载好了。
+pub fn take_ready_receiver() -> Option<UnboundedReceiver<Ready>> {
+    channel().1.lock().ok()?.take()
+}
+
+/// 最近一次下载好的更新，退出时据此安装。
+fn latest() -> &'static Mutex<Option<Ready>> {
+    static LATEST: Mutex<Option<Ready>> = Mutex::new(None);
+    &LATEST
+}
+
+// ---------- 启动和退出时安装 ----------
+
+/// 启动时调用：有比当前版本新、还没尝试过的安装包就返回它。顺带清理旧的安装包和标记。
+pub fn ready_at_startup() -> Option<Ready> {
+    if !enabled() {
+        return None;
+    }
+    scan(&dir()?, &current())
+}
+
+fn scan(dir: &Path, current: &Version) -> Option<Ready> {
+    let mut best: Option<Ready> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = installer_version(&name) else {
+            // 中断的下载、旧标记等：没有对应安装包的都删掉。
+            if path.extension().is_some_and(|x| x == "part")
+                || (path.extension().is_some_and(|x| x == TRIED)
+                    && !path.with_extension("exe").exists())
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        };
+        let tried = marker(&path);
+        if version <= *current || tried.exists() {
+            // 已经装上，或上次尝试后仍是旧版本：删掉，等下一次检查重新下载。
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&tried);
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| version > b.version) {
+            best = Some(Ready {
+                version,
+                installer: path,
+            });
+        }
+    }
+    best
+}
+
+/// 运行安装包（不等待）。调用方随后应退出程序，安装包会等它退出再安装。
+pub fn launch(ready: &Ready, how: How) -> Result<(), String> {
+    std::fs::write(marker(&ready.installer), ready.version.to_string())
+        .map_err(|e| format!("无法写入更新标记：{e}"))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let log = ready.installer.with_extension("log");
+    std::process::Command::new(&ready.installer)
+        .args(installer_args(how, &exe, &log))
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("无法启动安装程序：{e}"))
+}
+
+fn installer_args(how: How, exe: &Path, log: &Path) -> Vec<String> {
+    let quiet = match how {
+        How::Restart | How::Startup { hidden: false } => "/SILENT",
+        How::Startup { hidden: true } | How::Quit => "/VERYSILENT",
+    };
+    let mut args: Vec<String> = [
+        quiet,
+        "/SP-",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/LDUPDATE",
+    ]
+    .map(String::from)
+    .into();
+    args.push(format!("/LOG={}", log.display()));
+    if how != How::Quit {
+        args.push(format!("/LDRELAUNCH={}", exe.display()));
+    }
+    if how == (How::Startup { hidden: true }) {
+        args.push("/LDHIDDEN".into());
+    }
+    args
+}
+
+/// “重启并更新”：运行安装程序，然后退出。
+pub fn restart_now(ready: &Ready) -> Result<(), String> {
+    launch(ready, How::Restart).map_err(|e| format!("无法安装更新 {}：{e}", ready.version))?;
+    crate::tray::quit();
+    Ok(())
+}
+
+/// 从托盘退出时调用：有下载好的更新就静默安装。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn install_on_quit() {
+    let pending = latest().lock().ok().and_then(|l| l.clone());
+    if let Some(ready) = pending.filter(|_| enabled())
+        && let Err(e) = launch(&ready, How::Quit)
+    {
+        eprintln!("退出时安装更新失败：{e}");
+    }
+}
+
+// ---------- 后台检查和下载 ----------
+
+/// 启动后台检查。程序未启用自动更新时什么也不做。
+pub fn start() {
+    if !available() {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(FIRST_CHECK);
+        loop {
+            if enabled()
+                && let Some(dir) = dir()
+            {
+                match check(&dir, &current()) {
+                    Ok(Some(ready)) => {
+                        if let Ok(mut latest) = latest().lock() {
+                            *latest = Some(ready.clone());
+                        }
+                        let _ = channel().0.unbounded_send(ready);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("检查更新失败：{e}"),
+                }
+            }
+            std::thread::sleep(INTERVAL);
+        }
+    });
+}
+
+#[derive(Debug, Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// 值得下载的新版本：安装包和校验和文件。
+#[derive(Debug)]
+struct Offer {
+    version: Version,
+    installer: Asset,
+    sums: Asset,
+}
+
+fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> {
+    if release.draft || release.prerelease {
+        return Ok(None);
+    }
+    let tag = release.tag_name.trim_start_matches('v');
+    let version =
+        Version::parse(tag).map_err(|e| format!("无法识别版本号 {}：{e}", release.tag_name))?;
+    if version <= *current || !version.pre.is_empty() {
+        return Ok(None);
+    }
+    let find = |name: &str| {
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| format!("{} 中没有 {name}", release.tag_name))?;
+        if !asset.browser_download_url.starts_with(DOWNLOAD_PREFIX) {
+            return Err(format!(
+                "{name} 的下载地址不在本仓库：{}",
+                asset.browser_download_url
+            ));
+        }
+        Ok(asset.clone())
+    };
+    let installer = find(&installer_name(&version))?;
+    if installer.size > MAX_INSTALLER {
+        return Err(format!("安装包过大：{} 字节", installer.size));
+    }
+    Ok(Some(Offer {
+        sums: find(SUMS)?,
+        installer,
+        version,
+    }))
+}
+
+/// 从 `SHA256SUMS.txt`（`<十六进制>  <文件名>` 每行一个）中找出某个文件的校验和。
+fn expected_sha256(sums: &str, name: &str) -> Option<[u8; 32]> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.trim().split_once(char::is_whitespace)?;
+        let file = file.trim_start();
+        let file = file.strip_prefix('*').unwrap_or(file);
+        (file == name).then(|| decode_hex(hash)).flatten()
+    })
+}
+
+fn decode_hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(10 * 60)))
+        .user_agent(format!("Letterdesk/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
+/// 查询最新 Release；有新版本时下载并核对，返回下载好的安装包。已下载过的不再下载。
+fn check(dir: &Path, current: &Version) -> Result<Option<Ready>, String> {
+    let agent = agent();
+    let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
+    let release: Release = match agent
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+    {
+        Ok(response) => response
+            .into_body()
+            .read_json()
+            .map_err(|e| format!("无法读取 Release 信息：{e}"))?,
+        // 还没有正式 Release。
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(e) => return Err(format!("无法查询最新版本：{e}")),
+    };
+    let Some(offer) = offer(&release, current)? else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建 {}：{e}", dir.display()))?;
+    let path = dir.join(&offer.installer.name);
+    let ready = Ready {
+        version: offer.version.clone(),
+        installer: path.clone(),
+    };
+    if path.is_file() && !marker(&path).exists() {
+        return Ok(Some(ready));
+    }
+    let sums = agent
+        .get(&offer.sums.browser_download_url)
+        .call()
+        .and_then(|r| {
+            r.into_body()
+                .into_with_config()
+                .limit(64 * 1024)
+                .read_to_string()
+        })
+        .map_err(|e| format!("无法下载 {SUMS}：{e}"))?;
+    let expected = expected_sha256(&sums, &offer.installer.name)
+        .ok_or_else(|| format!("{SUMS} 中没有 {} 的校验和", offer.installer.name))?;
+    let body = agent
+        .get(&offer.installer.browser_download_url)
+        .call()
+        .map_err(|e| format!("无法下载安装包：{e}"))?
+        .into_body()
+        .into_with_config()
+        .limit(MAX_INSTALLER)
+        .reader();
+    let part = path.with_extension("part");
+    let result = save_verified(body, &part, &expected).and_then(|()| {
+        let _ = std::fs::remove_file(marker(&path));
+        std::fs::rename(&part, &path).map_err(|e| format!("无法保存安装包：{e}"))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result?;
+    remove_others(dir, &path);
+    Ok(Some(ready))
+}
+
+/// 只保留刚下载的安装包。
+fn remove_others(dir: &Path, keep: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path != keep && installer_version(&name).is_some() {
+            let _ = std::fs::remove_file(marker(&path));
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 边写入边计算 SHA-256，与预期不符时报错。
+fn save_verified(mut body: impl Read, path: &Path, expected: &[u8; 32]) -> Result<(), String> {
+    let mut file = std::fs::File::create(path).map_err(|e| format!("无法写入安装包：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = body
+            .read(&mut buf)
+            .map_err(|e| format!("下载安装包中断：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("无法写入安装包：{e}"))?;
+    }
+    file.sync_all()
+        .map_err(|e| format!("无法写入安装包：{e}"))?;
+    if hasher.finalize().as_slice() != expected {
+        return Err("安装包的 SHA-256 与 SHA256SUMS.txt 不符".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    fn asset(name: &str) -> Asset {
+        Asset {
+            name: name.into(),
+            browser_download_url: format!("{DOWNLOAD_PREFIX}v0.2.0/{name}"),
+            size: 10,
+        }
+    }
+
+    fn release(tag: &str, assets: Vec<Asset>) -> Release {
+        Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: false,
+            assets,
+        }
+    }
+
+    #[test]
+    fn offers_only_newer_stable_releases_with_installer_and_checksums() {
+        let assets = vec![asset("Letterdesk-0.2.0-x64-setup.exe"), asset(SUMS)];
+        let r = release("v0.2.0", assets.clone());
+        let o = offer(&r, &v("0.1.0")).unwrap().unwrap();
+        assert_eq!(o.version, v("0.2.0"));
+        assert_eq!(o.installer.name, "Letterdesk-0.2.0-x64-setup.exe");
+        assert_eq!(o.sums.name, SUMS);
+        // 同一版本或更旧的版本不更新。
+        assert!(offer(&r, &v("0.2.0")).unwrap().is_none());
+        assert!(offer(&r, &v("0.3.0")).unwrap().is_none());
+        // 草稿、预发布不更新。
+        let mut draft = release("v0.2.0", assets.clone());
+        draft.draft = true;
+        assert!(offer(&draft, &v("0.1.0")).unwrap().is_none());
+        let pre = release(
+            "v0.3.0-beta.1",
+            vec![asset("Letterdesk-0.3.0-beta.1-x64-setup.exe"), asset(SUMS)],
+        );
+        assert!(offer(&pre, &v("0.1.0")).unwrap().is_none());
+        // 缺少文件或下载地址不在本仓库时报错。
+        assert!(offer(&release("v0.2.0", vec![asset(SUMS)]), &v("0.1.0")).is_err());
+        let mut foreign = assets;
+        foreign[0].browser_download_url = "https://example.com/setup.exe".into();
+        assert!(offer(&release("v0.2.0", foreign), &v("0.1.0")).is_err());
+    }
+
+    #[test]
+    fn reads_checksums_written_by_the_release_workflow() {
+        let hash = "ab".repeat(32);
+        let sums = format!("{hash}  Letterdesk-0.2.0-x64-setup.exe\r\n");
+        assert_eq!(
+            expected_sha256(&sums, "Letterdesk-0.2.0-x64-setup.exe"),
+            Some([0xab; 32])
+        );
+        assert_eq!(expected_sha256(&sums, "other.exe"), None);
+        assert_eq!(
+            expected_sha256(&format!("{hash} *a.exe"), "a.exe"),
+            Some([0xab; 32])
+        );
+        assert_eq!(expected_sha256("zz  a.exe", "a.exe"), None);
+    }
+
+    #[test]
+    fn saves_only_matching_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.part");
+        let data = b"installer bytes";
+        let good: [u8; 32] = Sha256::digest(data).into();
+        assert!(save_verified(&data[..], &path, &good).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(save_verified(&data[..], &path, &[0; 32]).is_err());
+    }
+
+    #[test]
+    fn startup_picks_the_newest_untried_installer_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let touch = |name: &str| std::fs::write(dir.path().join(name), b"x").unwrap();
+        touch("Letterdesk-0.1.0-x64-setup.exe"); // 当前版本：删除
+        touch("Letterdesk-0.2.0-x64-setup.exe");
+        touch("Letterdesk-0.3.0-x64-setup.exe");
+        touch("Letterdesk-0.4.0-x64-setup.exe"); // 已尝试过：删除
+        touch("Letterdesk-0.4.0-x64-setup.tried");
+        touch("Letterdesk-0.5.0-x64-setup.part"); // 中断的下载：删除
+        touch("Letterdesk-0.6.0-x64-setup.tried"); // 没有安装包的标记：删除
+        let ready = scan(dir.path(), &v("0.1.0")).unwrap();
+        assert_eq!(ready.version, v("0.3.0"));
+        assert_eq!(
+            ready.installer,
+            dir.path().join("Letterdesk-0.3.0-x64-setup.exe")
+        );
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "Letterdesk-0.2.0-x64-setup.exe",
+                "Letterdesk-0.3.0-x64-setup.exe"
+            ]
+        );
+        // 下载 0.3.0 后只保留它；装上之后也删掉。
+        remove_others(dir.path(), &ready.installer);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(scan(dir.path(), &v("0.3.0")).is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn installer_arguments_match_the_setup_script() {
+        let exe = Path::new(r"C:\Users\a b\Letterdesk\letterdesk-desktop.exe");
+        let log = Path::new(r"C:\tmp\setup.log");
+        let args = installer_args(How::Restart, exe, log);
+        assert_eq!(args[0], "/SILENT");
+        assert!(args.contains(&"/LDUPDATE".to_owned()));
+        assert!(args.contains(&format!("/LDRELAUNCH={}", exe.display())));
+        assert!(!args.contains(&"/LDHIDDEN".to_owned()));
+        let args = installer_args(How::Startup { hidden: true }, exe, log);
+        assert_eq!(args[0], "/VERYSILENT");
+        assert!(args.contains(&"/LDHIDDEN".to_owned()));
+        let args = installer_args(How::Quit, exe, log);
+        assert_eq!(args[0], "/VERYSILENT");
+        assert!(!args.iter().any(|a| a.starts_with("/LDRELAUNCH")));
+    }
+}

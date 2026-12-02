@@ -176,7 +176,7 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 | M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 基本完成：模拟服务全部通过，含“归档”“垃圾邮件”“已删除”文件夹区；个人 Outlook.com 真实登录与首次同步已通过；Gmail、Microsoft 365 真实账号待验收 |
 | M3 | 发信与草稿同步 | 进行中：回信、新邮件、转发、`mailto:`、草稿双向同步和发件别名已通过模拟服务；真实账号发信与草稿验收待做 |
 | M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 基本完成：多账号、统一视图、按账号签名、后台定时同步、Outlook 日历、新邮件通知、托盘与开机自启已实现；真实 Outlook 日历授权、托盘菜单和开机自启待实机验收，通知点击打开邮件要等安装包注册应用身份 |
-| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，发布工作流尚未在 GitHub 上运行，WebView2 补装和 Windows 10 待验证 |
+| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，每次合并到 main 自动发布、客户端自动更新已实现，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，发布工作流尚未在 GitHub 上运行，WebView2 补装和 Windows 10 待验证 |
 
 ### 最近进展（2026-12-01）：空邮箱写信与恢复草稿
 
@@ -192,7 +192,9 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 **程序。** 图标为深绿圆角方块上的白色信封，由 `crates/desktop/src/icon.rs` 绘制（4×4 超采样抗锯齿），托盘、窗口和 `assets/letterdesk.ico` 共用同一个图形；测试会核对 ico 文件与图形一致。`build.rs` 用 winresource 把图标和版本信息嵌入 exe。从安装目录运行时（目录中有 `unins000.exe`），程序声明 AppUserModelID 并创建上述互斥量，新邮件通知显示为“Letterdesk”而不是借用的“Windows PowerShell”。卸载程序调用 `letterdesk-desktop --uninstall-cleanup [--remove-data]` 做清理。
 
-**发布**（`.github/workflows/release.yml`）。推送 `v*` 标签时：核对标签与 Cargo 版本一致，构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项、静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建 GitHub Release **草稿**，由维护者确认后发布。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。Release 发布后由 `.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
+**发布**（`.github/workflows/release.yml`）。每次合并或推送到 main 且 CI 通过后自动发布一个版本：版本号为工作区版本的“主.次”加上 main 的提交数（如 `0.1.123`），写入构建机上的 `Cargo.toml` 和 `Cargo.lock`（不提交）；构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项，以自动更新模式覆盖安装一次（确认不会重新登记已关闭的开机启动），静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建标签 `v<版本>` 并直接发布 GitHub Release（设为最新版本）。同一版本已发布时（例如重新运行）跳过。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件、不发布。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。`.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单：自动发布的 Release 由 `GITHUB_TOKEN` 创建，不会触发它（以免每次合并都向 winget 提交），需要时手动运行并指定版本。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
+
+**自动更新**（`crates/desktop/src/update.rs`）。只在安装版中启用。启动 1 分钟后及之后每 6 小时查询 GitHub 上最新的正式 Release（草稿和预发布不算）；版本比当前高时下载安装包，用同一 Release 的 `SHA256SUMS.txt` 核对（下载地址必须是本仓库的 Release），存到 `%LOCALAPPDATA%\Letterdesk\updates`。下载好后窗口左下角和托盘菜单出现“重启并更新”。安装时机：点“重启并更新”（显示安装进度，装完重新打开窗口）；从托盘退出（静默安装）；下次启动或开机自启（先安装，再按原方式启动）。安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出，不重新选择安装任务，结束后（失败时也一样）按 `/LDRELAUNCH` 重新打开程序。每个下载好的安装包只自动尝试一次，失败后等下一次检查重新下载。托盘菜单的“自动更新”可以关闭，设置保存在 `settings.json` 的 `no_auto_update`。
 
 **修复：同步删掉邮件后程序崩溃。** 用安装版测试时发现：服务器上删除邮件后，下一次同步使邮件变少，按人归组（单独的 memo）仍是旧的，回信定位按旧序号读取邮件而越界崩溃。现在邮件和归组在同一个 memo 中计算；回信定位还记下所选邮件的标识，与当前列表不一致时立即重新定位；未读标记按序号读取时不再越界。已在调试版和安装版上重现并确认修复。
 
@@ -290,7 +292,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 
 **M5**：
 1. 安装程序的简体中文界面（Inno Setup 的简体中文语言文件为社区维护，需审阅后加入）。
-2. 客户端检查 GitHub Releases 的新版本并提示用户，不静默下载（PLAN“更新”）。
+2. 自动更新已实现，待在 Windows 上实机验收：下载、三种安装时机、安装失败后的重新打开；代码签名获批后，安装前再核对安装包的 Authenticode 签名。
 3. 可选把命令行 `letterdesk.exe` 加入当前用户的 PATH。
 
 **其他**：
@@ -362,12 +364,13 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 - **文件夹区**（`desktop/src/folders.rs`）：检查点 `filed` 记录归档、垃圾邮件、已删除中的邮件键；桌面按 `mail_store::visit_placed` 的位置把这些邮件从按人列表中分出。“移回收件箱”经 `SyncConnection::restore_to_inbox` 完成后同步该邮箱。
 - **日历**（`mail-sync/src/calendar.rs`、`desktop/src/calendar.rs`）：`OutlookClient::calendar_view` 读取 `calendarView`（UTC、分页）；`SyncConnection::sync_calendar` 把默认范围写入 `calendar.json`。界面用 jiff 按系统时区（含夏令时）划分周和天，全天事件按日期判断。chrono 已被标为停止维护，cargo-deny 不允许直接依赖它。
 - **通知**（`desktop/src/notify.rs`）：`fresh_mail` 比较同步前后的邮件和收件箱未读标记，选出要通知的邮件；Windows 用 `tauri-winrt-notification` 显示 Toast。
-- **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。
+- **托盘**（`desktop/src/tray.rs`）：Dioxus 自带的 tray-icon；图标由代码绘制（深绿底白色信封）。“开机时启动”用 `windows-registry` 写当前用户的 Run 键，启动参数 `--hidden`。菜单中显示当前版本，下载好更新后变成“重启并更新到 x.y.z”。
+- **自动更新**（`desktop/src/update.rs`）：ureq 查询 `releases/latest`，semver 比较版本，sha2 边下载边核对；安装包参数与 `packaging/windows/letterdesk.iss` 的 `/LDUPDATE`、`/LDRELAUNCH`、`/LDHIDDEN` 对应。
 
 ### 发布
 
-- **版本**：工作区 `Cargo.toml` 的 `version`；标签写作 `v<版本>`，带 `-` 的版本（如 `0.1.0-rc.1`）作为预发布。安装包文件版本使用 `-` 之前的数字部分。
-- **流程**：推送标签 → `release.yml` 构建、签名（已配置时）、冒烟测试并创建 Release 草稿 → 维护者检查后发布 → `winget.yml` 向 winget 提交清单（正式版本且签名有效）。
+- **版本**：发布时自动生成，为工作区 `Cargo.toml` 中 `version` 的“主.次”加上 main 的提交数（如 `0.1.123`）。升主版本或次版本时改 `Cargo.toml` 的 `version`，修订号部分不用管。标签 `v<版本>` 由工作流创建。
+- **流程**：合并或推送到 main → CI 通过 → `release.yml` 构建、签名（已配置时）、冒烟测试并发布 Release → 已安装的客户端在 6 小时内下载并在重启时自动更新。winget 提交需手动运行 `winget.yml`（正式版本且签名有效）。
 - **winget 清单**：模板在 `packaging/winget/`，包标识 `Letterdesk.Letterdesk`，类型 `inno`、按用户安装，依赖 `Microsoft.EdgeWebView2Runtime`；`render.ps1` 填入版本、安装包地址和 SHA256。
 - **安装包 AppId**：`{6279795B-95D0-421E-A8DF-DBCD5819449A}`，升级和 winget 的 ProductCode 依赖它，不能修改。
 

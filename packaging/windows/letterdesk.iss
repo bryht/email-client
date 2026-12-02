@@ -4,6 +4,10 @@
 ; 开始菜单快捷方式登记 AppUserModelID（Letterdesk.Letterdesk），通知因此显示为 Letterdesk。
 ; Windows 10 缺少 WebView2 运行时时下载并安装；卸载时询问是否同时删除本地数据。
 ;
+; 自动更新（crates/desktop/src/update.rs）以 /LDUPDATE 运行安装包后立即退出程序：安装包先等它退出，
+; 不重新选择任务（以免重新打开用户关掉的开机启动），装完或安装失败后运行 /LDRELAUNCH=<程序路径>
+; 重新打开 Letterdesk（带 /LDHIDDEN 时只在托盘中运行）。
+;
 ; 构建（仓库根目录）：
 ;   cargo build --release -p letterdesk-desktop -p letterdesk-cli
 ;   iscc /DAppVersion=0.1.0 packaging\windows\letterdesk.iss
@@ -24,6 +28,8 @@
 
 #define AppExe "letterdesk-desktop.exe"
 #define AppUserModelId "Letterdesk.Letterdesk"
+; 与 crates/desktop/src/identity.rs 的 RUNNING_MUTEX 相同。
+#define AppMutex "Letterdesk.Running"
 ; WebView2 运行时（Evergreen）在 EdgeUpdate 中的产品标识。
 #define WebView2Key "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -60,7 +66,7 @@ Compression=lzma2/max
 SolidCompression=yes
 ; Letterdesk 运行时持有这个互斥量（见 crates/desktop/src/identity.rs）。安装、升级和卸载前提示用户先从托盘退出，
 ; 不用重启管理器关闭：关闭窗口只会缩到托盘。
-AppMutex=Letterdesk.Running
+AppMutex={#AppMutex}
 CloseApplications=no
 
 [Languages]
@@ -72,8 +78,8 @@ english.NeedWebView2=Letterdesk needs the Microsoft Edge WebView2 Runtime, and S
 english.RemoveData=是否同时删除 Letterdesk 的本地数据？%n包括邮件缓存、账号设置，以及保存在 Windows 凭据管理器中的登录凭据。自己指定的缓存目录不会删除。%n%nAlso delete Letterdesk's local data?%nThis removes the mail cache, account settings and the sign-in credentials saved in Windows Credential Manager. Cache folders you chose yourself are kept.
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "{cm:AutoStart}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked; Check: not IsUpdate
+Name: "autostart"; Description: "{cm:AutoStart}"; Flags: unchecked; Check: not IsUpdate
 
 [Files]
 Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -92,6 +98,62 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,Letterdesk}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  Updating: Boolean;
+
+function HasParam(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+function IsUpdate: Boolean;
+begin
+  Result := Updating;
+end;
+
+{ 自动更新：程序启动安装包后才退出，最多等 60 秒。InitializeSetup 在 AppMutex 检查之前运行。 }
+function InitializeSetup: Boolean;
+var
+  Waited: Integer;
+begin
+  Updating := HasParam('/LDUPDATE');
+  if Updating then
+  begin
+    Waited := 0;
+    while CheckForMutexes('{#AppMutex}') and (Waited < 60000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+  end;
+  Result := True;
+end;
+
+{ 自动更新结束（成功或失败）后重新打开 Letterdesk。 }
+procedure DeinitializeSetup;
+var
+  Exe, Params: String;
+  ResultCode: Integer;
+begin
+  if not Updating then
+    Exit;
+  Exe := ExpandConstant('{param:LDRELAUNCH|}');
+  if (Exe = '') or not FileExists(Exe) then
+    Exit;
+  Params := '';
+  if HasParam('/LDHIDDEN') then
+    Params := '--hidden';
+  Exec(Exe, Params, '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+end;
+
 function HasWebView2: Boolean;
 var
   Version: String;

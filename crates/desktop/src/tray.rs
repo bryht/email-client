@@ -1,5 +1,6 @@
 //! 托盘与开机自启（PLAN 第 3 节）：Windows 上关闭窗口后缩到托盘继续收信。托盘菜单可以打开窗口、
-//! 立即同步、开关新邮件通知和开机时启动，或退出。其他平台保持关闭即退出。
+//! 立即同步、开关新邮件通知、开机时启动和自动更新，安装下载好的更新，或退出（退出时安装下载好的
+//! 更新，见 `update`）。其他平台保持关闭即退出。
 
 /// 本平台是否使用托盘（关闭窗口时隐藏而不退出）。
 pub const SUPPORTED: bool = cfg!(windows);
@@ -58,22 +59,46 @@ mod menu {
     pub const SYNC: &str = "sync";
     pub const NOTIFY: &str = "notify";
     pub const AUTOSTART: &str = "autostart";
+    pub const AUTO_UPDATE: &str = "auto-update";
+    pub const UPDATE: &str = "update";
     pub const QUIT: &str = "quit";
 
-    /// 托盘图标和菜单中需要读取勾选状态的两项。图标被释放时会从托盘消失，所以一直持有。
+    /// 托盘图标和菜单中需要读取或更改状态的几项。图标被释放时会从托盘消失，所以一直持有。
     pub struct Tray {
         pub _icon: TrayIcon,
         pub notify: CheckMenuItem,
         pub autostart: CheckMenuItem,
+        pub auto_update: CheckMenuItem,
+        /// 平时显示当前版本（不可点）；下载好更新后变成“重启并更新到 x.y.z”。
+        pub update: MenuItem,
     }
 
-    pub fn build(muted: bool) -> Result<Tray, String> {
-        let notify = CheckMenuItem::with_id(NOTIFY, "新邮件通知", true, !muted, None);
+    pub fn build(settings: &crate::settings::Settings) -> Result<Tray, String> {
+        let notify = CheckMenuItem::with_id(
+            NOTIFY,
+            "新邮件通知",
+            true,
+            !settings.mute_notifications,
+            None,
+        );
         let autostart = CheckMenuItem::with_id(
             AUTOSTART,
             "开机时启动",
             true,
             super::autostart::enabled(),
+            None,
+        );
+        let auto_update = CheckMenuItem::with_id(
+            AUTO_UPDATE,
+            "自动更新",
+            true,
+            !settings.no_auto_update,
+            None,
+        );
+        let update = MenuItem::with_id(
+            UPDATE,
+            format!("Letterdesk {}", crate::update::current()),
+            false,
             None,
         );
         let menu = Menu::new();
@@ -83,6 +108,14 @@ mod menu {
             &PredefinedMenuItem::separator(),
             &notify,
             &autostart,
+        ])
+        .map_err(|e| e.to_string())?;
+        // 开发时直接运行的程序不能自动更新，不显示这两项。
+        if crate::update::available() {
+            menu.append_items(&[&auto_update, &PredefinedMenuItem::separator(), &update])
+                .map_err(|e| e.to_string())?;
+        }
+        menu.append_items(&[
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id(QUIT, "退出", true, None),
         ])
@@ -101,6 +134,8 @@ mod menu {
             _icon: icon,
             notify,
             autostart,
+            auto_update,
+            update,
         })
     }
 }
@@ -113,9 +148,20 @@ pub fn show_window() {
     window.set_focus();
 }
 
-/// 在根组件中创建托盘并处理它的事件。`on_sync` 在“立即同步”时调用。
+/// 退出程序（托盘菜单“退出”，或启动更新安装程序之后）。
+pub fn quit() {
+    let window = dioxus::desktop::window();
+    window.set_close_behavior(dioxus::desktop::WindowCloseBehaviour::WindowCloses);
+    window.close();
+}
+
+/// 在根组件中创建托盘并处理它的事件。`on_sync` 在“立即同步”时调用；`update` 是下载好的更新。
 #[cfg(windows)]
-pub fn use_tray(enabled: bool, mut on_sync: impl FnMut() + 'static) {
+pub fn use_tray(
+    enabled: bool,
+    mut on_sync: impl FnMut() + 'static,
+    update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
+) {
     use dioxus::desktop::trayicon::{MouseButton, MouseButtonState, TrayIconEvent};
     use dioxus::desktop::{
         WindowCloseBehaviour, use_tray_icon_event_handler, use_tray_menu_event_handler,
@@ -127,7 +173,7 @@ pub fn use_tray(enabled: bool, mut on_sync: impl FnMut() + 'static) {
         if !enabled {
             return None;
         }
-        match menu::build(crate::settings::Settings::load().mute_notifications) {
+        match menu::build(&crate::settings::Settings::load()) {
             Ok(tray) => Some(Rc::new(tray)),
             Err(e) => {
                 // 没有托盘时恢复“关闭即退出”，以免窗口隐藏后无法回来。
@@ -135,6 +181,15 @@ pub fn use_tray(enabled: bool, mut on_sync: impl FnMut() + 'static) {
                 dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowCloses);
                 None
             }
+        }
+    });
+    let shown = tray.clone();
+    use_effect(move || {
+        let ready = update.read();
+        if let (Some(tray), Some(ready)) = (&shown, ready.as_ref()) {
+            tray.update
+                .set_text(format!("重启并更新到 {}", ready.version));
+            tray.update.set_enabled(true);
         }
     });
     use_tray_icon_event_handler(move |event| match event {
@@ -166,10 +221,24 @@ pub fn use_tray(enabled: bool, mut on_sync: impl FnMut() + 'static) {
                 }
                 tray.autostart.set_checked(autostart::enabled());
             }
+            menu::AUTO_UPDATE => {
+                let mut settings = crate::settings::Settings::load();
+                settings.no_auto_update = !tray.auto_update.is_checked();
+                if let Err(e) = settings.save() {
+                    eprintln!("无法保存自动更新设置：{e}");
+                    tray.auto_update.set_checked(!settings.no_auto_update);
+                }
+            }
+            menu::UPDATE => {
+                if let Some(ready) = update.peek().clone()
+                    && let Err(e) = crate::update::restart_now(&ready)
+                {
+                    eprintln!("{e}");
+                }
+            }
             menu::QUIT => {
-                let window = dioxus::desktop::window();
-                window.set_close_behavior(WindowCloseBehaviour::WindowCloses);
-                window.close();
+                crate::update::install_on_quit();
+                quit();
             }
             _ => {}
         }
@@ -177,4 +246,9 @@ pub fn use_tray(enabled: bool, mut on_sync: impl FnMut() + 'static) {
 }
 
 #[cfg(not(windows))]
-pub fn use_tray(_enabled: bool, _on_sync: impl FnMut() + 'static) {}
+pub fn use_tray(
+    _enabled: bool,
+    _on_sync: impl FnMut() + 'static,
+    _update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
+) {
+}
