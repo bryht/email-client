@@ -61,6 +61,7 @@ mod menu {
     pub const AUTOSTART: &str = "autostart";
     pub const AUTO_UPDATE: &str = "auto-update";
     pub const UPDATE: &str = "update";
+    pub const CHECK_UPDATE: &str = "check-update";
     pub const QUIT: &str = "quit";
 
     /// 托盘图标和菜单中需要读取或更改状态的几项。图标被释放时会从托盘消失，所以一直持有。
@@ -112,8 +113,13 @@ mod menu {
         .map_err(|e| e.to_string())?;
         // 开发时直接运行的程序不能自动更新，不显示这两项。
         if crate::update::available() {
-            menu.append_items(&[&auto_update, &PredefinedMenuItem::separator(), &update])
-                .map_err(|e| e.to_string())?;
+            menu.append_items(&[
+                &auto_update,
+                &PredefinedMenuItem::separator(),
+                &update,
+                &MenuItem::with_id(CHECK_UPDATE, "检查更新", true, None),
+            ])
+            .map_err(|e| e.to_string())?;
         }
         menu.append_items(&[
             &PredefinedMenuItem::separator(),
@@ -231,11 +237,12 @@ pub fn use_tray(
             }
             menu::UPDATE => {
                 if let Some(ready) = update.peek().clone()
-                    && let Err(e) = crate::update::restart_now(&ready)
+                    && let Err(e) = crate::update::restart_now(&ready, crate::update::How::Restart)
                 {
                     eprintln!("{e}");
                 }
             }
+            menu::CHECK_UPDATE => crate::update::check_now(),
             menu::QUIT => {
                 crate::update::install_on_quit();
                 quit();

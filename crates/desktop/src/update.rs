@@ -1,12 +1,19 @@
 //! 自动更新（Windows 安装版）。
 //!
-//! 后台每隔几小时查询 GitHub 上最新的正式 Release（草稿和预发布不算）。有更高版本时下载安装包，
-//! 用同一 Release 中的 `SHA256SUMS.txt` 核对后放进 `%LOCALAPPDATA%\Letterdesk\updates`，
-//! 然后通知界面：窗口顶部和托盘菜单出现“重启并更新”。下载好的更新在以下时机安装：
+//! 启动 1 分钟后及之后每小时查询 GitHub 上最新的正式 Release（草稿和预发布不算），托盘菜单的
+//! “检查更新”可以立即检查。有更高版本时下载安装包，用同一 Release 中的 `SHA256SUMS.txt` 核对后
+//! 放进 `%LOCALAPPDATA%\Letterdesk\updates`，然后通知界面：窗口左下角和托盘菜单出现“重启并更新”。
+//! 下载好的更新在以下时机安装：
 //!
 //! - 用户点“重启并更新”：显示安装进度，装完重新打开窗口；
+//! - 窗口关在托盘中（没有在用）超过 2 分钟：静默安装，装完在托盘中重新运行；
 //! - 从托盘菜单退出：静默安装，不重新打开；
 //! - 下次启动（包括开机自启）：先安装再启动新版本。
+//!
+//! 写信框和新邮件的草稿每次编辑都会保存，所以在托盘中自动重启不会丢失正在写的内容。
+//!
+//! 联网使用系统的证书库（企业网络、杀毒软件的 HTTPS 检查常装有自己的根证书），并在没有设置
+//! `HTTPS_PROXY` 等环境变量时使用 Windows 的系统代理（“设置 → 网络 → 代理”中的手动代理）。
 //!
 //! 安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出（见 packaging/windows/letterdesk.iss），
 //! 用 `/LDRELAUNCH` 指定装完（或安装失败）后重新打开的程序。每个下载好的安装包只自动尝试一次：
@@ -29,7 +36,9 @@ const DOWNLOAD_PREFIX: &str = "https://github.com/bryht/email-client/releases/do
 const SUMS: &str = "SHA256SUMS.txt";
 /// 启动后多久第一次检查，之后每隔多久检查一次。
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// 窗口在托盘中隐藏多久后自动安装下载好的更新。
+pub const IDLE_BEFORE_INSTALL: Duration = Duration::from_secs(2 * 60);
 /// 安装包大小上限，防止异常响应占满磁盘。
 const MAX_INSTALLER: u64 = 300 * 1024 * 1024;
 /// 安装包启动前留下的标记的扩展名。
@@ -49,6 +58,8 @@ pub enum How {
     Restart,
     /// 启动时发现已下载的更新：装完按原来的方式启动（`hidden` 为开机自启，只在托盘中运行）。
     Startup { hidden: bool },
+    /// 窗口关在托盘中时自动安装：静默安装，装完在托盘中重新运行。
+    Background,
     /// 从托盘退出：静默安装，不重新打开。
     Quit,
 }
@@ -91,9 +102,24 @@ fn marker(installer: &Path) -> PathBuf {
 
 // ---------- 与界面之间的通道 ----------
 
+/// 一次检查的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Ready(Ready),
+    UpToDate,
+    Failed(String),
+}
+
+/// 发给界面的检查结果；`manual` 为托盘菜单“检查更新”触发，界面据此告诉用户结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub outcome: Outcome,
+    pub manual: bool,
+}
+
 type Channel = (
-    UnboundedSender<Ready>,
-    Mutex<Option<UnboundedReceiver<Ready>>>,
+    UnboundedSender<Checked>,
+    Mutex<Option<UnboundedReceiver<Checked>>>,
 );
 
 fn channel() -> &'static Channel {
@@ -104,8 +130,8 @@ fn channel() -> &'static Channel {
     })
 }
 
-/// 只能取一次：界面根组件每收到一个值，说明有新版本下载好了。
-pub fn take_ready_receiver() -> Option<UnboundedReceiver<Ready>> {
+/// 只能取一次：界面根组件每收到一个值，说明完成了一次检查。
+pub fn take_receiver() -> Option<UnboundedReceiver<Checked>> {
     channel().1.lock().ok()?.take()
 }
 
@@ -173,7 +199,7 @@ pub fn launch(ready: &Ready, how: How) -> Result<(), String> {
 fn installer_args(how: How, exe: &Path, log: &Path) -> Vec<String> {
     let quiet = match how {
         How::Restart | How::Startup { hidden: false } => "/SILENT",
-        How::Startup { hidden: true } | How::Quit => "/VERYSILENT",
+        How::Startup { hidden: true } | How::Background | How::Quit => "/VERYSILENT",
     };
     let mut args: Vec<String> = [
         quiet,
@@ -188,15 +214,15 @@ fn installer_args(how: How, exe: &Path, log: &Path) -> Vec<String> {
     if how != How::Quit {
         args.push(format!("/LDRELAUNCH={}", exe.display()));
     }
-    if how == (How::Startup { hidden: true }) {
+    if matches!(how, How::Startup { hidden: true } | How::Background) {
         args.push("/LDHIDDEN".into());
     }
     args
 }
 
-/// “重启并更新”：运行安装程序，然后退出。
-pub fn restart_now(ready: &Ready) -> Result<(), String> {
-    launch(ready, How::Restart).map_err(|e| format!("无法安装更新 {}：{e}", ready.version))?;
+/// 运行安装程序，然后退出（“重启并更新”，或窗口在托盘中时自动安装）。
+pub fn restart_now(ready: &Ready, how: How) -> Result<(), String> {
+    launch(ready, how).map_err(|e| format!("无法安装更新 {}：{e}", ready.version))?;
     crate::tray::quit();
     Ok(())
 }
@@ -214,29 +240,57 @@ pub fn install_on_quit() {
 
 // ---------- 后台检查和下载 ----------
 
-/// 启动后台检查。程序未启用自动更新时什么也不做。
+/// “检查更新”：唤醒后台线程立即检查（不论是否关闭了自动更新）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn check_now() {
+    if let Some(wake) = wake().lock().ok().and_then(|w| w.clone()) {
+        let _ = wake.send(());
+    }
+}
+
+fn wake() -> &'static Mutex<Option<std::sync::mpsc::Sender<()>>> {
+    static WAKE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+    &WAKE
+}
+
+/// 启动后台检查。不能自动更新的程序（开发版、非 Windows）什么也不做。
 pub fn start() {
     if !available() {
         return;
     }
-    std::thread::spawn(|| {
-        std::thread::sleep(FIRST_CHECK);
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut wake) = wake().lock() {
+        *wake = Some(tx);
+    }
+    std::thread::spawn(move || {
+        let mut wait = FIRST_CHECK;
         loop {
-            if enabled()
-                && let Some(dir) = dir()
-            {
-                match check(&dir, &current()) {
+            let manual = match rx.recv_timeout(wait) {
+                Ok(()) => true,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            wait = INTERVAL;
+            if !manual && !enabled() {
+                continue;
+            }
+            let outcome = match dir().ok_or_else(|| "找不到本地数据目录".to_owned()) {
+                Ok(dir) => match check(&dir, &current()) {
                     Ok(Some(ready)) => {
                         if let Ok(mut latest) = latest().lock() {
                             *latest = Some(ready.clone());
                         }
-                        let _ = channel().0.unbounded_send(ready);
+                        Outcome::Ready(ready)
                     }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("检查更新失败：{e}"),
-                }
+                    Ok(None) => Outcome::UpToDate,
+                    Err(e) => Outcome::Failed(e),
+                },
+                Err(e) => Outcome::Failed(e),
+            };
+            if let Outcome::Failed(e) = &outcome {
+                eprintln!("检查更新失败：{e}");
             }
-            std::thread::sleep(INTERVAL);
+            let _ = channel().0.unbounded_send(Checked { outcome, manual });
         }
     });
 }
@@ -325,12 +379,73 @@ fn decode_hex(hex: &str) -> Option<[u8; 32]> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
+        // 系统证书库：企业网络、杀毒软件的 HTTPS 检查装有自己的根证书。
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        );
+    if ureq::Proxy::try_from_env().is_none()
+        && let Some(proxy) = system_proxy().and_then(|p| ureq::Proxy::new(&p).ok())
+    {
+        config = config.proxy(Some(proxy));
+    }
+    config
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(10 * 60)))
         .user_agent(format!("Letterdesk/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
+}
+
+/// Windows 的系统代理（“设置 → 网络 → 代理”中的手动代理，即 Internet 选项中的代理服务器）。
+/// 不支持自动配置脚本（PAC）。
+#[cfg(windows)]
+fn system_proxy() -> Option<String> {
+    let key = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    if key.get_u32("ProxyEnable").ok()? == 0 {
+        return None;
+    }
+    parse_proxy_server(&key.get_string("ProxyServer").ok()?)
+}
+
+#[cfg(not(windows))]
+fn system_proxy() -> Option<String> {
+    None
+}
+
+/// `ProxyServer` 可以是 `主机:端口`，也可以按协议分开写：`http=主机:端口;https=主机:端口;socks=…`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_proxy_server(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if !value.contains('=') {
+        return Some(with_scheme(value, "http"));
+    }
+    let entries: Vec<(&str, &str)> = value
+        .split(';')
+        .filter_map(|e| e.split_once('='))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let pick = |name: &str| entries.iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
+    if let Some((_, v)) = pick("https").or_else(|| pick("http")) {
+        return Some(with_scheme(v, "http"));
+    }
+    pick("socks").map(|(_, v)| with_scheme(v, "socks5"))
+}
+
+fn with_scheme(address: &str, scheme: &str) -> String {
+    if address.contains("://") {
+        address.to_owned()
+    } else {
+        format!("{scheme}://{address}")
+    }
 }
 
 /// 查询最新 Release；有新版本时下载并核对，返回下载好的安装包。已下载过的不再下载。
@@ -547,6 +662,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_windows_proxy_setting() {
+        let p = |s: &str| parse_proxy_server(s);
+        assert_eq!(
+            p("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            p("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892").as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(p("http=proxy:80").as_deref(), Some("http://proxy:80"));
+        assert_eq!(
+            p("socks=127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(p("  ").as_deref(), None);
+    }
+
+    #[test]
     fn installer_arguments_match_the_setup_script() {
         let exe = Path::new(r"C:\Users\a b\Letterdesk\letterdesk-desktop.exe");
         let log = Path::new(r"C:\tmp\setup.log");
@@ -558,8 +692,28 @@ mod tests {
         let args = installer_args(How::Startup { hidden: true }, exe, log);
         assert_eq!(args[0], "/VERYSILENT");
         assert!(args.contains(&"/LDHIDDEN".to_owned()));
+        let args = installer_args(How::Background, exe, log);
+        assert_eq!(args[0], "/VERYSILENT");
+        assert!(args.contains(&"/LDHIDDEN".to_owned()));
+        assert!(args.contains(&format!("/LDRELAUNCH={}", exe.display())));
         let args = installer_args(How::Quit, exe, log);
         assert_eq!(args[0], "/VERYSILENT");
         assert!(!args.iter().any(|a| a.starts_with("/LDRELAUNCH")));
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// 对真实的 GitHub Release 走一遍查询、下载和核对。需要网络，手动运行：
+    /// `cargo test -p letterdesk-desktop update::live -- --ignored`
+    #[test]
+    #[ignore]
+    fn downloads_the_latest_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = super::check(dir.path(), &semver::Version::new(0, 1, 0))
+            .unwrap()
+            .expect("应有比 0.1.0 新的版本");
+        eprintln!("{ready:?}");
+        assert!(ready.installer.is_file());
     }
 }
