@@ -106,6 +106,8 @@ pub struct AiPanelProps {
     /// 写信框内容（清洗后的 HTML），与写信框共用。
     pub content: Signal<String>,
     pub busy: Signal<bool>,
+    /// 打开“设置 › AI 设置”。
+    pub on_settings: EventHandler<()>,
 }
 
 #[component]
@@ -363,7 +365,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 span { class: "ai-title", "回复建议" }
                 button { class: "ai-conn", r#type: "button",
                     title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。点击更换 AI。" } else { "点击更换 AI" },
-                    onclick: move |_| *crate::ai_settings::DIALOG.write() = true,
+                    onclick: move |_| props.on_settings.call(()),
                     "{props.settings.conn.label()}" }
                 span { class: "spacer" }
                 button {

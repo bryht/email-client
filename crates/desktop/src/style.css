@@ -109,7 +109,7 @@ button.rail-item { border: 0; background: transparent; cursor: pointer; }
 button.rail-item:hover:not(.active):not(:disabled) { background: var(--hover); color: var(--text); }
 button.rail-item:disabled { cursor: default; opacity: .5; }
 button.rail-item.active, .rail-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.ai-trigger { margin-top: auto; }
+.settings-trigger { margin-top: auto; }
 
 /* ───────────── 对话栏 ───────────── */
 .conv-col { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
@@ -335,22 +335,36 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .empty-mailbox > .compose { grid-column: 3 / -1; width: 100%; max-width: 760px; justify-self: center; overflow-y: auto; background: transparent; }
 .empty-mailbox > .reader + .compose { grid-column: 4; }
 
-/* ───────────── 邮箱账号窗口 ───────────── */
+/* ───────────── 设置窗口（邮箱账号、AI 设置） ───────────── */
 .account-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: var(--scrim); }
-.account-dialog { width: min(480px, 100%); max-height: 90vh; overflow-y: auto; padding: 22px 24px; border-radius: var(--radius-lg); background: var(--panel); color: var(--text); box-shadow: var(--shadow-md); }
-.account-dialog header, .account-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.account-dialog header { margin-bottom: 6px; }
-.account-dialog h2 { margin: 0; font-size: 19px; }
+.settings-dialog { display: grid; grid-template-columns: 184px minmax(0, 1fr); width: min(760px, 100%); height: min(640px, 90vh);
+  overflow: hidden; border-radius: var(--radius-lg); background: var(--panel); color: var(--text); box-shadow: var(--shadow-md); }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 20px 10px; background: var(--panel-2); border-right: 1px solid var(--line); }
+.settings-nav h2 { margin: 0 10px 14px; font-size: 19px; }
+.settings-tab { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--muted); cursor: pointer; text-align: left; }
+.settings-tab:hover:not(.active):not(:disabled) { background: var(--hover); color: var(--text); }
+.settings-tab.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.settings-tab:disabled { cursor: default; opacity: .5; }
+.settings-body { min-width: 0; overflow-y: auto; padding: 20px 24px 24px; }
+.settings-body > header, .account-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-body > header { margin-bottom: 6px; }
+.settings-body h3 { margin: 0; font-size: 17px; }
 .account-item { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .account-item span:first-child { margin-right: auto; overflow-wrap: anywhere; }
 .account-item .ghost.small { align-self: center; }
-.account-dialog fieldset { border: 0; padding: 0; margin: 18px 0 0; }
-.account-dialog legend { font-weight: 600; }
-.account-dialog label { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--muted); }
-.account-dialog input, .account-dialog select, .account-dialog textarea { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
-.account-dialog input:focus, .account-dialog select:focus, .account-dialog textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.settings-body fieldset { border: 0; padding: 0; margin: 18px 0 0; }
+.settings-body legend { font-weight: 600; }
+.settings-body label { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--muted); }
+.settings-body input, .settings-body select, .settings-body textarea { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
+.settings-body input:focus, .settings-body select:focus, .settings-body textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .account-provider { display: block; color: var(--muted); }
-.account-dialog fieldset > button[type="submit"] { margin-top: 14px; }
+.settings-body fieldset > button[type="submit"] { margin-top: 14px; }
+@media (max-width: 640px) {
+  .settings-dialog { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings-nav h2 { margin: 0 12px 0 4px; }
+}
 
 /* ───────────── 日历 ───────────── */
 .calendar { grid-column: 2 / -1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }

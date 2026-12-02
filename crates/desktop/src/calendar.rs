@@ -308,7 +308,7 @@ pub fn CalendarView(
             }
             div { class: "calendar-body",
                 if calendars.is_empty() {
-                    p { class: "search-empty", "Calendar 显示 Outlook.com 和 Microsoft 365 账号的日历。请在“邮箱账号”中连接 Outlook 账号。" }
+                    p { class: "search-empty", "Calendar 显示 Outlook.com 和 Microsoft 365 账号的日历。请在“设置 › 邮箱账号”中连接 Outlook 账号。" }
                 } else {
                     if has_gmail { p { class: "ai-note", "Gmail 账号的日历暂不显示。" } }
                     for error in errors { p { class: "send-status error", "{error}" } }
