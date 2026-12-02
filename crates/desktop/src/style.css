@@ -258,6 +258,8 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .event-head { display: flex; align-items: center; gap: 8px; }
 .event-head .ask { font-weight: 600; }
 .event-when { font-variant-numeric: tabular-nums; }
+.event-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.event-actions button { height: 28px; padding: 0 10px; }
 .event .quote { color: var(--muted); font-size: 12px; font-style: italic; border-left: 2px solid var(--line-strong); padding-left: 8px; }
 .question { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .question .ask { font-weight: 600; }

@@ -1,12 +1,12 @@
 //! Outlook 日历（只读，PLAN 第 3 节）：用 Graph 的 `calendarView` 读取一段时间内的事件，
 //! 缓存到邮箱目录的 `calendar.json`，离线时也能查看最近一次同步的日程。
 //!
-//! 从邮件加日程不写入账号日历，而是生成 iCalendar（`.ics`，RFC 5545）文件，
-//! 交给系统默认的日历应用导入，Gmail 和 Outlook 账号都适用，也不需要额外授权。
+//! 从邮件加日程：Outlook 账号已授权读写日历时，用 Graph 直接写入默认日历（`POST /me/events`）；
+//! 其他情况生成 iCalendar（`.ics`，RFC 5545）文件，交给系统默认的日历应用导入。
 
 use crate::SyncError;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// 缓存文件名，与邮箱数据库放在同一目录。
@@ -162,6 +162,45 @@ pub struct NewEvent {
     pub all_day: bool,
     pub location: String,
     pub description: String,
+}
+
+/// Graph `POST /me/events` 的请求体。时间按 UTC 发送；`transactionId` 防止重试时重复创建。
+pub(crate) fn graph_event(event: &NewEvent) -> Value {
+    let time = |ts: i64| json!({ "dateTime": iso(ts).trim_end_matches('Z'), "timeZone": "UTC" });
+    let end = if event.all_day {
+        event.end.max(event.start + DAY)
+    } else {
+        event.end.max(event.start)
+    };
+    let mut body = json!({
+        "subject": event.subject,
+        "start": time(event.start),
+        "end": time(end),
+        "isAllDay": event.all_day,
+        "showAs": if event.all_day { "free" } else { "busy" },
+        "transactionId": event.uid,
+    });
+    if !event.location.trim().is_empty() {
+        body["location"] = json!({ "displayName": event.location.trim() });
+    }
+    if !event.description.trim().is_empty() {
+        body["body"] = json!({ "contentType": "text", "content": event.description.trim() });
+    }
+    body
+}
+
+/// 把新建的日程加入缓存（在缓存范围内时），保持按开始时间排序。
+pub fn insert_cached(dir: &Path, account: &str, event: CalendarEvent) -> Result<(), SyncError> {
+    let Some(mut cache) = load_cache(dir, account)? else {
+        return Ok(());
+    };
+    if !cache.covers(event.start, event.end) {
+        return Ok(());
+    }
+    cache.events.retain(|e| e.id != event.id);
+    cache.events.push(event);
+    cache.events.sort_by_key(|e| (e.start, e.end));
+    save_cache(dir, &cache)
 }
 
 /// 生成只含一项日程的 iCalendar 文本（CRLF 换行，长行按 75 字节折行）。

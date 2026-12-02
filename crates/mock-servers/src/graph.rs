@@ -11,7 +11,9 @@
 //!   带 `$deltatoken` 时只返回变化，删除的邮件以 `@removed` 表示
 //! - `GET  /v1.0/me/mailFolders/{folder}`：文件夹是否存在
 //! - `GET  /v1.0/me/calendarView?startDateTime=…&endDateTime=…`：日历事件（UTC，分页），
-//!   令牌没有 `Calendars.Read` 时返回 403；刷新令牌时请求未同意的权限返回 `invalid_grant`
+//!   令牌没有 `Calendars.Read` 或 `Calendars.ReadWrite` 时返回 403；刷新令牌时请求未同意的权限返回 `invalid_grant`
+//! - `POST /v1.0/me/events`：新建日历事件（时间须为 UTC），令牌没有 `Calendars.ReadWrite` 时返回 403；
+//!   同一 `transactionId` 重复提交时返回已建的事件
 //! - `GET  /v1.0/me/messages/{id}`、`GET /v1.0/me/messages/{id}/$value`（MIME 原文）
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
@@ -288,10 +290,27 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         ));
         return;
     };
-    if segments.as_slice() == ["v1.0", "me", "calendarView"] {
-        let allowed = granted
+    let has = |scope: &str| {
+        granted
             .split_whitespace()
-            .any(|s| s.eq_ignore_ascii_case("Calendars.Read"));
+            .any(|s| s.eq_ignore_ascii_case(scope))
+    };
+    if segments.as_slice() == ["v1.0", "me", "events"] && request.method() == &Method::Post {
+        let response = if has("Calendars.ReadWrite") {
+            let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            create_event(mailbox, &body)
+        } else {
+            graph_error(
+                403,
+                "ErrorAccessDenied",
+                "Access is denied. Check credentials and try again.",
+            )
+        };
+        let _ = request.respond(response);
+        return;
+    }
+    if segments.as_slice() == ["v1.0", "me", "calendarView"] {
+        let allowed = has("Calendars.Read") || has("Calendars.ReadWrite");
         let response = if allowed {
             calendar_view(mailbox, &params, page_size(&request), base)
         } else {
@@ -691,6 +710,80 @@ fn delta(
     json_response(200, &body)
 }
 
+/// Graph 事件的 JSON（时间为 UTC）。
+fn event_json(e: &crate::store::MockEvent) -> Value {
+    let time = |ts: i64| {
+        let iso = iso8601(ts);
+        json!({ "dateTime": format!("{}.0000000", iso.trim_end_matches('Z')), "timeZone": "UTC" })
+    };
+    json!({
+        "id": e.id,
+        "subject": e.subject,
+        "isAllDay": e.all_day,
+        "start": time(e.start),
+        "end": time(e.end),
+        "location": { "displayName": e.location },
+        "organizer": { "emailAddress": { "name": e.organizer } },
+        "showAs": e.show_as,
+        "isCancelled": e.cancelled,
+    })
+}
+
+/// `POST /me/events`：只接受 UTC 时间；全天事件须从午夜开始。
+fn create_event(mailbox: &Mailbox, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let time = |v: &Value| {
+        v["timeZone"]
+            .as_str()
+            .filter(|z| z.eq_ignore_ascii_case("UTC"))
+            .and(v["dateTime"].as_str())
+            .and_then(parse_iso)
+    };
+    let (Some(start), Some(end)) = (time(&body["start"]), time(&body["end"])) else {
+        return graph_error(
+            400,
+            "ErrorInvalidRequest",
+            "start and end must be UTC dateTime",
+        );
+    };
+    let all_day = body["isAllDay"].as_bool().unwrap_or(false);
+    if end < start || (all_day && (start % 86_400 != 0 || end % 86_400 != 0 || end == start)) {
+        return graph_error(400, "ErrorInvalidRequest", "invalid start or end");
+    }
+    let transaction = body["transactionId"].as_str().unwrap_or_default();
+    if !transaction.is_empty()
+        && let Some(existing) = mailbox
+            .events()
+            .into_iter()
+            .find(|e| e.transaction == transaction)
+    {
+        return json_response(201, &event_json(&existing));
+    }
+    let id = mailbox.add_event(
+        body["subject"].as_str().unwrap_or_default(),
+        start,
+        end,
+        all_day,
+    );
+    mailbox.edit_event(&id, |e| {
+        e.location = body["location"]["displayName"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        e.body = body["body"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        e.show_as = body["showAs"].as_str().unwrap_or("busy").to_owned();
+        e.transaction = transaction.to_owned();
+    });
+    let created = mailbox
+        .events()
+        .into_iter()
+        .find(|e| e.id == id)
+        .expect("just added");
+    json_response(201, &event_json(&created))
+}
+
 /// `calendarView`：与 `[startDateTime, endDateTime)` 重叠的事件，时间按 UTC 返回，分页。
 /// `$skip` 用于分页（真实服务使用不透明的 `$skiptoken`）。
 fn calendar_view(
@@ -717,27 +810,11 @@ fn calendar_view(
         .filter(|e| e.start < to && e.end.max(e.start + 1) > from)
         .collect();
     events.sort_by_key(|e| (e.start, e.end));
-    let time = |ts: i64| {
-        let iso = iso8601(ts);
-        json!({ "dateTime": format!("{}.0000000", iso.trim_end_matches('Z')), "timeZone": "UTC" })
-    };
     let items: Vec<Value> = events
         .iter()
         .skip(skip)
         .take(page)
-        .map(|e| {
-            json!({
-                "id": e.id,
-                "subject": e.subject,
-                "isAllDay": e.all_day,
-                "start": time(e.start),
-                "end": time(e.end),
-                "location": { "displayName": e.location },
-                "organizer": { "emailAddress": { "name": e.organizer } },
-                "showAs": e.show_as,
-                "isCancelled": e.cancelled,
-            })
-        })
+        .map(event_json)
         .collect();
     let mut body = json!({ "value": items });
     if skip + page < events.len() {

@@ -1,4 +1,5 @@
-//! 从邮件加日程：把 AI 找出的日程换算成具体时间，生成 `.ics` 文件，
+//! 从邮件加日程：把 AI 找出的日程换算成具体时间。Outlook 账号直接写入账号日历
+//! （见 `SyncConnection::add_event`）；Gmail 账号或没有写入权限时生成 `.ics` 文件，
 //! 交给系统默认的日历应用（Outlook、Windows 日历、macOS 日历等）导入。
 //!
 //! 来信写明时区时按该时区换算，否则按本机时区理解；界面显示换算后的本地时间，
@@ -55,7 +56,7 @@ fn with_year(date: Date, today: Date, label: String) -> String {
 /// 把 AI 给出的日程换算为 UTC 时间。`tz` 为本机时区，`today` 用于决定是否显示年份。
 pub fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Option<Planned> {
     let description = description(p, email);
-    let uid = format!("{}@letterdesk", uuid::Uuid::new_v4().simple());
+    let uid = uid(p, email);
     if p.all_day {
         let first: Date = p.start.parse().ok()?;
         let last: Date = p
@@ -151,6 +152,25 @@ pub fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Opt
         when,
         source_time,
     })
+}
+
+/// 同一封邮件中的同一项日程总是得到同一个标识：重复点击时 Outlook 不会重复创建
+/// （`transactionId`），日历应用再次导入 `.ics` 时也会识别为同一项。
+fn uid(p: &EventProposal, email: &Email) -> String {
+    use sha2::{Digest, Sha256};
+    let source = email
+        .message_id
+        .clone()
+        .unwrap_or_else(|| format!("{}\n{}\n{:?}", email.from, email.subject, email.date));
+    let digest = Sha256::digest(
+        format!(
+            "{source}\n{}\n{}\n{:?}\n{:?}",
+            p.title, p.start, p.end, p.utc_offset
+        )
+        .as_bytes(),
+    );
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{hex}@letterdesk")
 }
 
 /// 日程备注：来自哪封邮件，以及来信原句。
@@ -313,6 +333,24 @@ Could we meet this Thursday at 3 pm?\r\n";
         let ics = to_ics(&p.event, 0);
         assert!(ics.contains("DTSTART;VALUE=DATE:20270104\r\n"));
         assert!(ics.contains("DTEND;VALUE=DATE:20270107\r\n"));
+    }
+
+    #[test]
+    fn same_event_gets_the_same_uid() {
+        let email = Email::parse(MAYA.as_bytes()).unwrap();
+        let p = proposal("2026-03-05T15:00", None, false, None);
+        let a = plan(&p, &email, &beijing(), today()).unwrap();
+        let b = plan(&p, &email, &beijing(), today()).unwrap();
+        assert_eq!(a.event.uid, b.event.uid);
+        assert!(a.event.uid.ends_with("@letterdesk"));
+        let other = plan(
+            &proposal("2026-03-06T15:00", None, false, None),
+            &email,
+            &beijing(),
+            today(),
+        )
+        .unwrap();
+        assert_ne!(a.event.uid, other.event.uid);
     }
 
     #[test]
