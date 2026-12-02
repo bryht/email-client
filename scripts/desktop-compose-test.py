@@ -239,7 +239,9 @@ def run(root):
             wait_for("发出后删除本地新邮件草稿", lambda: all(s != "Budget question" for _, _, s, _ in new_drafts(mail)))
             control("heading|static", "回复 Dana Wu")
 
+            # 写信按钮在邮件栏里：从日历切回邮件再写信。
             press("日历")
+            press("邮件")
             press("写信")
             type_into("entry", "收件人", "erin@example.com")
             type_into("entry", "主题", "Kickoff")
@@ -323,6 +325,7 @@ def run(root):
         with desktop(empty):
             control("button|push button", "写新邮件")
             press("日历")
+            press("邮件")
             press("写信")
             type_into("entry", "收件人", "pat@example.com")
             type_into("entry", "主题", "First letter")
@@ -333,8 +336,9 @@ def run(root):
             field_value("主题", "First letter")
             press("删除草稿")
             press("继续编辑")
+            # 去日历再切回邮件，写到一半的邮件仍在。
             press("日历")
-            press("继续写信")
+            press("邮件")
             field_value("主题", "First letter")
             press("保存并关闭")
             control("button|push button", "写新邮件")
