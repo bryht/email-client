@@ -367,7 +367,15 @@ fn run_isolated(
     let program = resolve_program(&inv.program);
     let args = batch_safe_args(&program, &inv.args);
 
-    let mut child = Command::new(&program)
+    let mut command = Command::new(&program);
+    #[cfg(windows)]
+    {
+        // 不为 CLI（以及 npm 的 .cmd 外壳）新开控制台窗口；输入输出都经管道传递。
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .args(&args)
         .current_dir(workdir.path())
         .stdin(Stdio::piped())

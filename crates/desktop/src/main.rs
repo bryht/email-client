@@ -11,6 +11,10 @@
 //!   不带 --backend 时使用“AI 设置”中保存的连接（默认 Claude Code）。
 //!   letterdesk-desktop --selftest     # 加载恶意样例并自动检查，输出 JSON 结果后退出
 
+// Windows 上作为窗口程序运行，打开时不再附带命令行窗口。
+// 从终端启动时由 `attach_parent_console` 接回终端，命令行参数的输出照常显示。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod account_panel;
 mod accounts;
 mod ai_panel;
@@ -295,7 +299,25 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
+/// 窗口程序没有自己的控制台。从终端启动时连接到终端，
+/// 让 `--help`、`--selftest`、`--autopilot` 和错误信息照常输出；输出已重定向到文件或管道时不改动。
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: 两个调用都不涉及内存所有权；失败（例如从资源管理器启动、没有父控制台）时什么也不做。
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_parent_console();
     // 卸载程序调用：清理后立即退出，不打开窗口。
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some(uninstall::FLAG) {
