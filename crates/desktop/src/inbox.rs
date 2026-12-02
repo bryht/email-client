@@ -163,9 +163,9 @@ pub struct TimelineProps {
     /// 自己的地址和别名：自己发出的邮件换一种底色。
     #[props(default)]
     pub me: Vec<String>,
-    /// 当前要回复的那封邮件，默认展开显示原文。
+    /// 当前要回复的那封邮件；不带引用历史时直接显示原信排版。
     pub active: usize,
-    /// 从搜索结果打开的原信：展开原文并滚动到这里。
+    /// 从搜索结果打开的原信：滚动到这里，不带引用历史时直接显示原信排版。
     pub focus: Option<usize>,
     pub origins: Vec<String>,
     pub on_message: EventHandler<usize>,
@@ -247,8 +247,19 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let is_active = i == props.active;
                     let is_found = props.focus == Some(i);
                     let mine = is_me(&e.from, &props.me);
-                    let show_html = is_active || is_found || expanded.read().contains(&i);
-                    let preview: String = e.new_content().chars().take(600).collect();
+                    // 默认显示这封邮件新写的全部内容；带引用历史的可展开“上下文”看原信全文。
+                    // 不带引用历史的，正在回复的那封和搜索结果直接显示原信排版。
+                    let text = e.new_content();
+                    let has_context = e.has_quoted_history();
+                    let toggled = expanded.read().contains(&i);
+                    let can_toggle = !text.is_empty() && (has_context || !(is_active || is_found));
+                    let show_html = toggled || !can_toggle;
+                    let toggle_label = match (has_context, toggled) {
+                        (true, false) => "查看上下文",
+                        (true, true) => "收起上下文",
+                        (false, false) => "查看原格式",
+                        (false, true) => "收起原格式",
+                    };
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
                     let unread = props.unread.get(i).copied().unwrap_or(false);
                     let mut class = String::from("msg");
@@ -316,11 +327,17 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         }
                                     }
                                 } else {
-                                    pre { class: "msg-preview", "{preview}" }
+                                    pre { class: "msg-text", "{text}" }
+                                }
+                                if can_toggle {
                                     button {
                                         class: "ghost small",
-                                        onclick: move |_| { expanded.write().insert(i); },
-                                        "查看原文"
+                                        aria_expanded: if toggled { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            let mut set = expanded.write();
+                                            if !set.remove(&i) { set.insert(i); }
+                                        },
+                                        "{toggle_label}"
                                     }
                                 }
                             }

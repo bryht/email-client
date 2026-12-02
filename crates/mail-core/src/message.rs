@@ -1,5 +1,5 @@
 use crate::address::{Mailbox, normalize};
-use crate::body::strip_quoted;
+use crate::body::{has_quoted, strip_quoted};
 use mail_parser::{Address, MessageParser};
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,11 @@ impl Email {
     /// 去掉引用历史后的正文。
     pub fn new_content(&self) -> String {
         strip_quoted(&self.body)
+    }
+
+    /// 正文是否引用了之前的邮件（回复或转发时附带的上下文）。
+    pub fn has_quoted_history(&self) -> bool {
+        has_quoted(&self.body)
     }
 
     /// 按“默认回复所有人”的规则确定收件人：
