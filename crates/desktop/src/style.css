@@ -358,6 +358,21 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .calendar-nav { display: flex; flex-wrap: wrap; gap: 6px; }
 .calendar-nav .ghost.small { align-self: center; }
 .calendar-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px; display: flex; flex-direction: column; gap: 10px; }
+.calendar-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; flex-shrink: 0; }
+.calendar-month > .calendar-weekday { text-align: center; font-size: 12px; padding: 2px 0; }
+.calendar-cell { all: unset; box-sizing: border-box; cursor: pointer; min-height: 92px; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 5px 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; overflow: hidden; }
+.calendar-cell:hover { background: var(--hover); }
+.calendar-cell:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.calendar-cell.outside { background: var(--panel-2); color: var(--faint); }
+.calendar-cell.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.calendar-day-number { font-weight: 600; font-variant-numeric: tabular-nums; align-self: flex-start; min-width: 20px; text-align: center; border-radius: 10px; padding: 0 4px; }
+.calendar-cell.today .calendar-day-number { background: var(--accent); color: var(--on-accent); }
+.calendar-chip { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 4px; border-radius: 4px; }
+.calendar-chip.all-day { background: var(--accent-soft); color: var(--accent-text); }
+.calendar-chip.cancelled { text-decoration: line-through; color: var(--muted); }
+.calendar-chip-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
+.calendar-cell.outside .calendar-chip { opacity: 0.7; }
+.calendar-more { color: var(--muted); padding: 0 4px; }
 .calendar-day { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow-sm); }
 .calendar-day.today { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .calendar-date { display: flex; align-items: center; gap: 8px; font-weight: 600; }

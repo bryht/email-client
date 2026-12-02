@@ -9,9 +9,9 @@ use std::path::Path;
 /// 缓存文件名，与邮箱数据库放在同一目录。
 pub const CACHE_FILE: &str = "calendar.json";
 
-/// 同步时缓存的范围：从今天往前若干天到往后若干天。
-pub const CACHE_PAST_DAYS: i64 = 7;
-pub const CACHE_FUTURE_DAYS: i64 = 60;
+/// 同步时缓存的范围：从今天往前若干天到往后若干天，覆盖桌面月视图里本月和下个月的整张表格。
+pub const CACHE_PAST_DAYS: i64 = 42;
+pub const CACHE_FUTURE_DAYS: i64 = 70;
 
 const DAY: i64 = 86_400;
 

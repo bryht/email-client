@@ -54,7 +54,7 @@ fn reads_pages_of_events_and_caches_the_default_window() {
         today + 200 * DAY + 3600,
         false,
     );
-    mb.add_event("Long ago", today - 30 * DAY, today - 30 * DAY + 3600, false);
+    mb.add_event("Long ago", today - 60 * DAY, today - 60 * DAY + 3600, false);
 
     let config = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
     let tokens = login(&config);
@@ -73,7 +73,7 @@ fn reads_pages_of_events_and_caches_the_default_window() {
     assert_eq!(events[0].location, "Room 4");
     assert_eq!(events[1].organizer, "Lin Chen");
 
-    // 通过账号刷新缓存：默认范围包含往后 60 天，不含更远和更早的事件。
+    // 通过账号刷新缓存：默认范围为前 42 天到后 70 天，不含更远和更早的事件。
     let store = MemoryStore::default();
     save_outlook_tokens(&store, ADDRESS, client.tokens()).unwrap();
     let account = AccountConfig::Outlook {
