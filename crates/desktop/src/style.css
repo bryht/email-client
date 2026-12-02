@@ -218,8 +218,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .unread-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
 .frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; }
 .msg-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
-.msg-preview { white-space: pre-wrap; margin: 0; font-family: inherit; color: var(--text); max-height: 7.5em; overflow: hidden; line-height: 1.5;
-  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.msg-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; color: var(--text); line-height: 1.5; }
 .found-label { align-self: flex-start; font-size: 11px; font-weight: 600; color: #6b5200; background: var(--mark); border-radius: 4px; padding: 0 6px; }
 @media (prefers-color-scheme: dark) { .found-label { color: #f2dc8a; } }
 .email-frame { flex: 1; min-height: 140px; width: 100%; border: 0; background: #fff; }

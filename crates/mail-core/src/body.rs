@@ -25,6 +25,13 @@ pub fn strip_quoted(text: &str) -> String {
     kept.join("\n")
 }
 
+/// 正文里是否带有引用的历史内容（判断规则与 [`strip_quoted`] 相同）。
+pub fn has_quoted(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .any(|line| is_quote_header(line) || line.starts_with('>'))
+}
+
 fn is_quote_header(line: &str) -> bool {
     let lower = line.to_lowercase();
     (lower.starts_with("on ") && lower.ends_with("wrote:"))
@@ -37,6 +44,16 @@ fn is_quote_header(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_quoted_history() {
+        assert!(has_quoted(
+            "Sounds good.\n\nOn Mon, Mar 2, 2026 Maya wrote:\n> hi"
+        ));
+        assert!(has_quoted("New line\n> old"));
+        assert!(has_quoted("好的\n在 2026年3月3日 写道：\n旧内容"));
+        assert!(!has_quoted("Hello\nWorld"));
+    }
 
     #[test]
     fn strips_gmail_style_quote() {
