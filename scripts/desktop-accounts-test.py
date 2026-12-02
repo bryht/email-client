@@ -20,11 +20,17 @@ PASSWORD = "abcd efgh ijkl mnop"
 
 def wait_for(description, check, timeout=45):
     deadline = time.monotonic() + timeout
+    error = None
     while time.monotonic() < deadline:
-        if check():
-            return
+        try:
+            if check():
+                return
+        except sqlite3.OperationalError as e:
+            # 应用正在创建数据库或写入时，只读连接可能短暂报错（例如“attempt to write a readonly
+            # database”）：当作还没等到，继续重试。只在等待中这样处理，断言照常报错。
+            error = e
         time.sleep(0.25)
-    raise RuntimeError(f"等待超时：{description}")
+    raise RuntimeError(f"等待超时：{description}" + (f"（最后一次读取出错：{error}）" if error else ""))
 
 
 def command(*args):
