@@ -83,6 +83,7 @@ impl Email {
     /// 按“默认回复所有人”的规则确定收件人：
     /// To 为原信的 Reply-To（没有时为发件人），Cc 为原信的其他 To 和 Cc；
     /// 去掉自己（`me` 中的地址）和重复地址。
+    /// 回复自己发出的邮件时沿用原信的 To 和 Cc，好让对方仍在“收件人”里。
     pub fn reply_all_recipients(&self, me: &[String]) -> ReplyRecipients {
         let mine: Vec<String> = me.iter().map(|a| normalize(a)).collect();
         let mut seen: Vec<String> = Vec::new();
@@ -100,6 +101,13 @@ impl Email {
         } else {
             self.reply_to.clone()
         };
+        let from_me = mine.contains(&self.from.normalized())
+            && primary.iter().all(|m| mine.contains(&m.normalized()));
+        if from_me {
+            let to: Vec<Mailbox> = self.to.iter().filter_map(&mut take).collect();
+            let cc: Vec<Mailbox> = self.cc.iter().filter_map(&mut take).collect();
+            return ReplyRecipients { to, cc };
+        }
         let to: Vec<Mailbox> = primary.iter().filter_map(&mut take).collect();
         let cc: Vec<Mailbox> = self
             .to
@@ -182,6 +190,15 @@ On Mon, 2 Mar 2026 at 09:00, Maya <maya@example.com> wrote:\r\n\
         let r = email.reply_all_recipients(&["me@x.com".into()]);
         assert_eq!(r.to, vec![Mailbox::new(None, "support@shop.com")]);
         assert!(r.cc.is_empty());
+    }
+
+    #[test]
+    fn reply_all_to_own_message_keeps_original_recipients() {
+        let raw = "From: Lin <lin@example.com>\r\nTo: Maya <maya@example.com>\r\nCc: alex@example.com, lin@example.com\r\nSubject: Plan\r\n\r\nHi";
+        let email = Email::parse(raw.as_bytes()).unwrap();
+        let r = email.reply_all_recipients(&["LIN@example.com".into()]);
+        assert_eq!(r.to, vec![Mailbox::new(Some("Maya"), "maya@example.com")]);
+        assert_eq!(r.cc, vec![Mailbox::new(None, "alex@example.com")]);
     }
 
     #[test]

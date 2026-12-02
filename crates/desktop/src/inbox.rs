@@ -300,6 +300,13 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                                     button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }
                                                 }
                                             }
+                                            // 任何一封都能回复：点击后回信栏改为回复这封。
+                                            if !is_active {
+                                                button { class: "ghost small msg-reply", disabled: props.disabled,
+                                                    aria_label: match props.origins.get(i) { Some(address) => format!("从 {address} 回复 {}", e.subject), None => format!("回复 {}", e.subject) },
+                                                    onclick: move |_| props.on_message.call(i),
+                                                    crate::icons::Glyph { icon: crate::icons::Icon::Reply } "回复" }
+                                            }
                                             button { class: "ghost small msg-forward", disabled: props.disabled,
                                                 aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i),
                                                 crate::icons::Glyph { icon: crate::icons::Icon::Forward } "转发" }
@@ -309,10 +316,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 if let Some(address) = props.origins.get(i) {
                                     div { class: "msg-origin",
                                         span { "来源邮箱 {address}" }
-                                        if !is_active {
-                                            button { class:"ghost small", disabled:props.disabled, aria_label:"从 {address} 回复 {e.subject}", onclick:move |_| props.on_message.call(i),
-                                                crate::icons::Glyph { icon: crate::icons::Icon::Reply } "回复此邮件" }
-                                        }
                                     }
                                 }
                                 if show_html {

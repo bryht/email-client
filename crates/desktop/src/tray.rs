@@ -61,6 +61,7 @@ mod menu {
     pub const AUTOSTART: &str = "autostart";
     pub const AUTO_UPDATE: &str = "auto-update";
     pub const UPDATE: &str = "update";
+    pub const CHECK_UPDATE: &str = "check-update";
     pub const QUIT: &str = "quit";
 
     /// 托盘图标和菜单中需要读取或更改状态的几项。图标被释放时会从托盘消失，所以一直持有。
@@ -112,8 +113,13 @@ mod menu {
         .map_err(|e| e.to_string())?;
         // 开发时直接运行的程序不能自动更新，不显示这两项。
         if crate::update::available() {
-            menu.append_items(&[&auto_update, &PredefinedMenuItem::separator(), &update])
-                .map_err(|e| e.to_string())?;
+            menu.append_items(&[
+                &auto_update,
+                &PredefinedMenuItem::separator(),
+                &update,
+                &MenuItem::with_id(CHECK_UPDATE, "检查更新", true, None),
+            ])
+            .map_err(|e| e.to_string())?;
         }
         menu.append_items(&[
             &PredefinedMenuItem::separator(),
@@ -162,11 +168,14 @@ pub fn use_tray(
     mut on_sync: impl FnMut() + 'static,
     update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
 ) {
+    use dioxus::desktop::trayicon::menu::MenuEvent;
     use dioxus::desktop::trayicon::{MouseButton, MouseButtonState, TrayIconEvent};
     use dioxus::desktop::{
-        WindowCloseBehaviour, use_tray_icon_event_handler, use_tray_menu_event_handler,
+        WindowCloseBehaviour, use_muda_event_handler, use_tray_icon_event_handler,
+        use_tray_menu_event_handler,
     };
     use dioxus::prelude::*;
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     let tray = use_hook(move || {
@@ -201,7 +210,7 @@ pub fn use_tray(
         | TrayIconEvent::DoubleClick { .. } => show_window(),
         _ => {}
     });
-    use_tray_menu_event_handler(move |event| {
+    let on_menu = Rc::new(RefCell::new(move |event: &MenuEvent| {
         let Some(tray) = &tray else { return };
         match event.id().0.as_str() {
             menu::OPEN => show_window(),
@@ -231,18 +240,26 @@ pub fn use_tray(
             }
             menu::UPDATE => {
                 if let Some(ready) = update.peek().clone()
-                    && let Err(e) = crate::update::restart_now(&ready)
+                    && let Err(e) = crate::update::restart_now(&ready, crate::update::How::Restart)
                 {
                     eprintln!("{e}");
                 }
             }
+            menu::CHECK_UPDATE => crate::update::check_now(),
             menu::QUIT => {
                 crate::update::install_on_quit();
                 quit();
             }
             _ => {}
         }
-    });
+    }));
+    // 托盘菜单和窗口菜单栏共用 muda 的全局事件处理函数，而它只能设置一次（先设置的生效）。
+    // dioxus 启动时先为菜单栏设置、再为托盘设置，所以托盘菜单的点击实际以菜单栏事件送达，
+    // 只监听托盘菜单事件会什么也收不到（菜单全部点了没反应）。两种都监听：每次点击只会以
+    // 其中一种送达，不会重复处理；以后 dioxus 改正顺序也照样能用。
+    let menubar = on_menu.clone();
+    use_muda_event_handler(move |event| (menubar.borrow_mut())(event));
+    use_tray_menu_event_handler(move |event| (on_menu.borrow_mut())(event));
 }
 
 #[cfg(not(windows))]

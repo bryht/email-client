@@ -446,19 +446,65 @@ fn App() -> Element {
     use_effect(|| {
         document::eval(SHORTCUTS_JS);
     });
-    // 后台下载好的更新：在窗口底部和托盘菜单中提示重启更新。
+    // 后台下载好的更新：在窗口左下角和托盘菜单中提示重启更新。托盘菜单“检查更新”的结果
+    // （已是最新、检查失败）也显示在这里。
     let mut update_ready = use_signal(|| None::<update::Ready>);
     let mut update_later = use_signal(|| false);
     let mut update_error = use_signal(|| None::<String>);
+    let mut update_note = use_signal(|| None::<String>);
     use_future(move || async move {
         use futures_util::StreamExt;
-        let Some(mut ready) = update::take_ready_receiver() else {
+        let Some(mut checks) = update::take_receiver() else {
             return;
         };
-        while let Some(r) = ready.next().await {
-            if update_ready.peek().as_ref() != Some(&r) {
-                update_ready.set(Some(r));
-                update_later.set(false);
+        while let Some(checked) = checks.next().await {
+            let note = match checked.outcome {
+                update::Outcome::Ready(r) => {
+                    if update_ready.peek().as_ref() != Some(&r) {
+                        update_ready.set(Some(r));
+                        update_later.set(false);
+                    }
+                    if checked.manual {
+                        update_later.set(false);
+                        tray::show_window();
+                    }
+                    None
+                }
+                update::Outcome::UpToDate => Some(format!(
+                    "已是最新版本（Letterdesk {}）。",
+                    update::current()
+                )),
+                update::Outcome::Failed(e) => Some(format!("检查更新失败：{e}")),
+            };
+            if let Some(note) = note.filter(|_| checked.manual) {
+                update_note.set(Some(note));
+                tray::show_window();
+            }
+        }
+    });
+    // 窗口关在托盘中（没有在用）一段时间后，自动安装下载好的更新并在托盘中重新运行。
+    // 草稿每次编辑都已保存，不会丢失正在写的内容。
+    use_future(move || async move {
+        if !tray::SUPPORTED || boot.selftest {
+            return;
+        }
+        let mut hidden_since: Option<std::time::Instant> = None;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if dioxus::desktop::window().is_visible() {
+                hidden_since = None;
+                continue;
+            }
+            let since = *hidden_since.get_or_insert_with(std::time::Instant::now);
+            let ready = update_ready.peek().clone();
+            if let Some(ready) = ready
+                && since.elapsed() >= update::IDLE_BEFORE_INSTALL
+                && update::enabled()
+                && let Err(e) = update::restart_now(&ready, update::How::Background)
+            {
+                // 不再自动重试；窗口中的提示仍可手动“重启并更新”。
+                update_error.set(Some(e));
+                return;
             }
         }
     });
@@ -489,13 +535,18 @@ fn App() -> Element {
                 div { class:"update-bar", role:"status",
                     div { class:"update-text",
                         strong { "Letterdesk {ready.version} 已下载" }
-                        span { "现在重启即可更新；也会在下次启动时自动安装。" }
+                        span { "现在重启即可更新；窗口关到托盘后也会自动安装。" }
                         if let Some(e) = update_error() { span { class:"update-error", "{e}" } }
                     }
                     button { class:"primary", onclick:move |_| {
-                        if let Err(e) = update::restart_now(&ready) { update_error.set(Some(e)); }
+                        if let Err(e) = update::restart_now(&ready, update::How::Restart) { update_error.set(Some(e)); }
                     }, "重启并更新" }
                     button { class:"ghost", onclick:move |_| update_later.set(true), "稍后" }
+                }
+            } else if let Some(note) = update_note() {
+                div { class:"update-bar", role:"status",
+                    div { class:"update-text", span { "{note}" } }
+                    button { class:"ghost", onclick:move |_| update_note.set(None), "关闭" }
                 }
             }
         }
