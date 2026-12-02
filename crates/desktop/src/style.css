@@ -68,9 +68,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
   font-family: var(--font); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
 /* 整个界面是固定布局，只让各个面板自己滚动：
    根页面不滚动、不回弹（macOS 触控板双指下拉时整页不会被拖动），
-   面板滚到头时也不把滚动传给外层。 */
+   面板滚到头时也不把滚动传给外层。
+   contain 只加在真正会滚动的面板上：不能写成 `*`，否则 overflow: hidden 的省略号
+   文字（如联系人名字、地址）也成了滚动容器，触控板在它上面双指滑动时滚动被截住，
+   传不到外面的列表。 */
 html, body { overflow: hidden; overscroll-behavior: none; }
-* { overscroll-behavior: contain; }
+.conv-list, .timeline, .ai-panel, .compose, .editor, .plain pre, .new-saved,
+.delete-draft-dialog p, .settings-body, .calendar-body { overscroll-behavior: contain; }
 button, input, select, textarea { font: inherit; color: inherit; }
 ::selection { background: var(--accent-ring); }
 ::placeholder { color: var(--faint); }
