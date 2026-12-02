@@ -200,6 +200,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
         joined_names(&conv.participants)
     };
     let thread_of = |i: usize| conv.threads.iter().position(|t| t.messages.contains(&i));
+    // 时间线从新到旧显示，最新一封在最上面。
+    let order: Vec<usize> = conv.messages.iter().rev().copied().collect();
     let focus = props.focus;
     use_effect(use_reactive!(|focus| {
         if focus.is_some() {
@@ -227,11 +229,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
             RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
-            for (n, &i) in conv.messages.iter().enumerate() {
+            for (n, &i) in order.iter().enumerate() {
                 {
                     let e = &props.emails[i];
                     let thread = thread_of(i);
-                    let new_topic = n == 0 || thread_of(conv.messages[n - 1]) != thread;
+                    let new_topic = n == 0 || thread_of(order[n - 1]) != thread;
                     let subject = thread.map(|t| conv.threads[t].subject.clone()).unwrap_or_default();
                     let is_active = i == props.active;
                     let is_found = props.focus == Some(i);
