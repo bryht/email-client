@@ -1,7 +1,8 @@
 name: Release
 
-# 每次合并或推送到 main、CI 通过后，构建 Windows 安装包并直接发布 GitHub Release；已安装的 Letterdesk
-# 会在后台下载新版本并自动更新（crates/desktop/src/update.rs）。也可手动运行，只构建并上传构件，用来检查安装包。
+# 每次合并或推送到 main 时构建 Windows 安装包（与 CI 同时进行），等这次提交的 CI 通过后直接发布 GitHub Release；
+# CI 失败则不发布。已安装的 Letterdesk 会在后台下载新版本并自动更新（crates/desktop/src/update.rs）。
+# 也可手动运行，只构建并上传构件，用来检查安装包。
 #
 # 版本号：Cargo.toml 中工作区版本的“主.次”，加上 main 的提交数作为修订号（例如 0.1.123），随每次合并递增。
 # 要升主版本或次版本，改 Cargo.toml 的 version（修订号部分不用管）。标签 v<版本> 由本工作流创建。
@@ -13,16 +14,9 @@ name: Release
 # 用 GITHUB_TOKEN 发布的 Release 不会触发 winget.yml（避免每次合并都向 winget 提交）；需要时手动运行 winget.yml。
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
-
-# 依次发布，不取消排队中的版本。
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -31,18 +25,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-  # 自动运行时发布 Release；手动运行只构建。
-  PUBLISH: ${{ github.event_name == 'workflow_run' }}
-  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  # 推送到 main 时发布 Release；手动运行只构建。
+  PUBLISH: ${{ github.event_name == 'push' }}
+  SHA: ${{ github.sha }}
 
 jobs:
   # 算出版本号；这个版本已经发布过（例如重新运行）时不再构建。
   version:
     name: Version
-    # 只发布 main 上推送（包括合并 PR）触发、并且通过的 CI。
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -73,6 +63,9 @@ jobs:
     needs: version
     if: needs.version.outputs.skip != 'true'
     runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
+      installer: ${{ steps.package.outputs.installer }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -208,24 +201,63 @@ jobs:
           name: letterdesk-${{ steps.version.outputs.version }}-windows
           path: dist/*
 
-      - name: Publish release
-        if: env.PUBLISH == 'true'
-        shell: pwsh
+  # 与构建同时等待这次提交的 CI（.github/workflows/ci.yml）跑完；没有通过就不发布。
+  ci:
+    name: Wait for CI
+    needs: version
+    if: github.event_name == 'push' && needs.version.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Wait for CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $notes = @()
-          if ('${{ steps.package.outputs.signed }}' -ne 'true') {
-            $notes += '> **注意**：此版本的安装包未经代码签名，Windows SmartScreen 会提示“未知发布者”。'
-            $notes += ''
-          }
-          $notes += '安装：下载 `${{ steps.package.outputs.installer }}` 并运行，按当前用户安装，不需要管理员权限。可用 `SHA256SUMS.txt` 核对文件。'
-          $notes += ''
-          $notes += '已安装的 Letterdesk 会在后台下载此版本，重启时（或下次启动时）自动安装。'
-          $notes | Out-File -Encoding utf8 notes.md
-          $ghArgs = @('release', 'create', "v$version", '--repo', $env:GITHUB_REPOSITORY, '--target', $env:SHA, '--latest',
-            '--title', "Letterdesk $version", '--notes-file', 'notes.md', '--generate-notes')
-          $ghArgs += (Get-ChildItem dist\* | ForEach-Object FullName)
-          gh @ghArgs
-          if ($LASTEXITCODE -ne 0) { throw "发布失败：$LASTEXITCODE" }
+          while true; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')
+            read -r status conclusion url <<<"$run"
+            if [ "$status" = completed ]; then
+              echo "CI：$conclusion $url"
+              [ "$conclusion" = success ] || { echo "::error::CI 没有通过，不发布"; exit 1; }
+              exit 0
+            fi
+            echo "等待 CI（${status:-尚未开始}）…"
+            sleep 30
+          done
+
+  publish:
+    name: Publish release
+    needs: [version, windows, ci]
+    runs-on: ubuntu-latest
+    # 只让一个发布任务同时运行，判断“最新版本”时不互相干扰。
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: letterdesk-${{ needs.version.outputs.version }}-windows
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SIGNED: ${{ needs.windows.outputs.signed }}
+          INSTALLER: ${{ needs.windows.outputs.installer }}
+        run: |
+          {
+            if [ "$SIGNED" != true ]; then
+              echo '> **注意**：此版本的安装包未经代码签名，Windows SmartScreen 会提示“未知发布者”。'
+              echo
+            fi
+            echo "安装：下载 \`$INSTALLER\` 并运行，按当前用户安装，不需要管理员权限。可用 \`SHA256SUMS.txt\` 核对文件。"
+            echo
+            echo '已安装的 Letterdesk 会在后台下载此版本，重启时（或下次启动时）自动安装。'
+          } > notes.md
+          # 几次合并接连发布时可能乱序完成：只有比当前“最新”更高的版本才设为最新，客户端按它更新。
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || true
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || latest=v0.0.0
+          if printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V -C; then make_latest=true; else make_latest=false; fi
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest="$make_latest" \
+            --title "Letterdesk $VERSION" --notes-file notes.md --generate-notes
