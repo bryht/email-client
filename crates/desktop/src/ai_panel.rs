@@ -380,16 +380,6 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。" } else { "" },
                     "{conn_label(&props.settings)}" }
                 span { class: "spacer" }
-                if let Some(on) = auto() {
-                    label { class: "ai-note",
-                        input {
-                            r#type: "checkbox",
-                            checked: on,
-                            onchange: move |e| set_auto(e.checked()),
-                        }
-                        "自动分析"
-                    }
-                }
                 button {
                     class: if auto().is_some() && analysis.read().is_none() && phase() != Phase::Analyzing { "primary" } else { "ghost" },
                     disabled: phase() == Phase::Analyzing,
@@ -425,8 +415,23 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     }
                 }
             }
+            if let Some(on) = auto() {
+                div { class: "ai-foot",
+                    if phase() == Phase::Idle && analysis.read().is_none() {
+                        span { class: "ai-note", "找出来信中需要你决定的问题，按你的选择起草回信。" }
+                    }
+                    span { class: "spacer" }
+                    label { class: "ai-note",
+                        input {
+                            r#type: "checkbox",
+                            checked: on,
+                            onchange: move |e| set_auto(e.checked()),
+                        }
+                        "自动分析"
+                    }
+                }
+            }
             match phase() {
-                Phase::Idle if auto().is_some() && analysis.read().is_none() => rsx! { div { class: "ai-note", "分析来信，找出需要你决定的问题，再按你的选择起草回信。" } },
                 Phase::Idle => rsx! {},
                 Phase::Analyzing => rsx! { div { class: "ai-note", role: "status", "正在阅读来信，整理需要你决定的问题…" } },
                 Phase::Failed(e) => rsx! { div { class: "ai-error", "分析失败：{e}" } },

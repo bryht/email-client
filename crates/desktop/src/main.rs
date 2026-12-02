@@ -1264,6 +1264,7 @@ fn MailboxView(
     let me = use_signal(|| me);
     let conv = conversations[selected.min(conversations.len() - 1)].clone();
     let active_email = emails[active].clone();
+    let ai_email = active_email.clone();
     let defaults = active_email.reply_all_recipients(&me.peek());
     let default_to = use_hook(|| format_list(&defaults.to));
     let default_cc = use_hook(|| format_list(&defaults.cc));
@@ -1621,12 +1622,6 @@ fn MailboxView(
                         "sandbox": "allow-scripts",
                         srcdoc: "<script>parent.postMessage('control-ran','*')</script>",
                     }
-                } else if compose.read().is_none() {
-                    AiPanel {
-                        email: active_email.clone(),
-                        settings: args.ai.clone(), busy:ai_busy,
-                        content,
-                    }
                 }
             }
             if let Some(panel) = new_panel {
@@ -1708,6 +1703,14 @@ fn MailboxView(
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         on_sync.call(LoginMode::Interactive);
                     },
+                    // 回复建议放在收件人和写信框之间：先选答案，草稿随即写进下方的写信框。
+                    if !args.selftest {
+                        AiPanel {
+                            email: ai_email.clone(),
+                            settings: args.ai.clone(), busy:ai_busy,
+                            content,
+                        }
+                    }
                     div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
                 }
             }

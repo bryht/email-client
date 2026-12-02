@@ -221,12 +221,17 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .email-frame.raw { flex: 0 0 120px; border-top: 4px dashed #c33; }
 
 /* ───────────── 回复建议（AI） ───────────── */
-.ai-panel { flex: 0 0 auto; max-height: 48vh; overflow: auto; background: var(--panel); border-top: 1px solid var(--line);
-  padding: 10px 20px 14px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 -6px 16px -12px rgb(20 28 24 / 25%); }
-.ai-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.ai-panel { flex: 0 1 auto; min-height: 44px; max-height: 46vh; overflow: auto; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 8px; }
+.ai-head { display: flex; align-items: center; gap: 6px 8px; min-height: 28px; }
+.ai-head .primary, .ai-head .ghost { height: 28px; padding: 0 10px; }
 .ai-head > .icon { color: var(--accent-text); }
 .ai-title { font-weight: 600; }
-.ai-conn { color: var(--muted); font-size: 12px; padding: 1px 7px; border-radius: 10px; background: var(--hover); }
+.ai-conn { color: var(--muted); font-size: 12px; padding: 1px 7px; border-radius: 10px; background: var(--hover); min-width: 0; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-head .ai-title { white-space: nowrap; }
+.ai-head .spacer { min-width: 0; }
+.ai-foot { display: flex; align-items: center; gap: 10px; }
+.ai-foot label.ai-note { flex: none; }
 .ai-conn[title] { cursor: help; }
 .ai-note { color: var(--muted); font-size: 12px; }
 label.ai-note { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
@@ -252,7 +257,8 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .diff ins { background: var(--accent-soft); color: var(--accent-text); text-decoration: none; }
 
 /* ───────────── 写信 ───────────── */
-.compose { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 20px 14px; gap: 10px; background: var(--panel-2); }
+.compose { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 20px 14px; gap: 10px; background: var(--panel-2); overflow-y: auto; }
+.compose .composer-pane { min-height: 240px; }
 .compose h2 { margin: 0; font-size: 16px; font-weight: 650; }
 .compose > .meta { margin-top: -6px; }
 .new-head { display: flex; align-items: center; gap: 8px; }
@@ -359,5 +365,5 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 /* 窄窗口：收起写信栏的左右留白，保证正文可读 */
 @media (max-width: 1100px) {
   .app { grid-template-columns: 68px 240px minmax(0, 1.2fr) minmax(0, 1fr); }
-  .timeline, .compose, .ai-panel { padding-left: 14px; padding-right: 14px; }
+  .timeline, .compose { padding-left: 14px; padding-right: 14px; }
 }
