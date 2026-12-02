@@ -369,3 +369,12 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
   .app { grid-template-columns: 68px 240px minmax(0, 1.2fr) minmax(0, 1fr); }
   .timeline, .compose { padding-left: 14px; padding-right: 14px; }
 }
+
+/* ───────────── 更新提示 ───────────── */
+/* 左下角，避开左侧导航栏；对话框（z-index 10）盖在它上面。 */
+.update-bar { position: fixed; left: 88px; bottom: 16px; z-index: 5; display: flex; align-items: center; gap: 10px;
+  max-width: min(560px, calc(100vw - 104px)); padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow-md); }
+.update-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
+.update-text span { color: var(--muted); }
+.update-text .update-error { color: var(--danger); }

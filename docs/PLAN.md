@@ -123,7 +123,7 @@ Letterdesk 面向日常处理英文邮件的人。打开应用，用户可以按
 
 - **代码签名**：未签名的安装包会触发 Windows SmartScreen 警告。计划申请面向开源项目的免费签名服务（如 SignPath Foundation），未获批前再评估自购证书。正式发布须签名。
 - **运行环境**：Dioxus Desktop 依赖 WebView2。Windows 11 自带；安装包在 Windows 10 上检测并补装运行时。
-- **更新**：winget 用户用 `winget upgrade` 更新。客户端可检查 GitHub Releases 的新版本并提示用户，不静默下载。
+- **更新**：每次合并到 main 自动发布一个版本。客户端在后台检查 GitHub Releases 的新版本，下载并核对校验和后提示重启更新；未重启时在退出或下次启动时安装。可在托盘菜单关闭自动更新。winget 用户也可用 `winget upgrade` 更新。
 
 **邮箱凭据与开源。** Outlook 采用公共客户端加 PKCE 登录，客户端 ID 随源码公开，不需要客户端密钥。企业租户可能要求发布者验证，需评估所需的微软合作伙伴账号。Gmail 首发使用应用专用密码，不经过项目方的 OAuth 客户端；后续可允许高级用户填写自己的 Google OAuth 客户端 ID。项目方的 Google OAuth 客户端用户超过 100 人时，仍需通过 Google 验证与安全评估。
 
