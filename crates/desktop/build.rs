@@ -9,9 +9,9 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("assets/letterdesk.ico")
-        .set("ProductName", "Letterdesk")
-        .set("FileDescription", "Letterdesk")
-        .set("CompanyName", "Letterdesk contributors")
+        .set("ProductName", "Parley")
+        .set("FileDescription", "Parley")
+        .set("CompanyName", "Parley contributors")
         .set("LegalCopyright", "GPL-3.0-or-later")
         .set("OriginalFilename", "letterdesk-desktop.exe")
         .set("ProductVersion", &version)

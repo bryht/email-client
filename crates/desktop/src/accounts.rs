@@ -1,4 +1,5 @@
 //! 桌面账号清单只记录连接参数、缓存目录及上次打开的账号。
+use crate::lang::tr;
 use crate::settings::config_dir;
 use mail_sync::account::AccountConfig;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,12 @@ impl Profile {
         let mut aliases = Vec::<String>::new();
         for address in input.lines().map(str::trim).filter(|s| !s.is_empty()) {
             EmailAddress::parse_with_options(address, Options::default().without_display_text())
-                .map_err(|_| format!("别名地址无效：{address}"))?;
+                .map_err(|_| {
+                    t!(
+                        "别名地址无效：{address}",
+                        "Invalid alias address: {address}"
+                    )
+                })?;
             if !address.eq_ignore_ascii_case(self.account.address())
                 && !aliases.iter().any(|a| a.eq_ignore_ascii_case(address))
             {
@@ -66,19 +72,25 @@ impl Profile {
         directory: &str,
     ) -> Result<Self, String> {
         let address = address.trim();
-        let (local, domain) = address.split_once('@').ok_or("请填写完整邮箱地址")?;
+        let (local, domain) = address
+            .split_once('@')
+            .ok_or(tr("请填写完整邮箱地址", "Enter a full email address"))?;
         if local.is_empty()
             || domain.is_empty()
             || domain.contains('@')
             || address.chars().any(char::is_whitespace)
             || address.chars().any(char::is_control)
         {
-            return Err("请输入有效的邮箱地址".into());
+            return Err(tr("请输入有效的邮箱地址", "Enter a valid email address").into());
         }
         let account = if outlook {
             let client_id = client_id.trim();
             if client_id.is_empty() {
-                return Err("请填写微软应用的客户端 ID".into());
+                return Err(tr(
+                    "请填写微软应用的客户端 ID",
+                    "Enter the Microsoft application (client) ID",
+                )
+                .into());
             }
             AccountConfig::Outlook {
                 aliases: Vec::new(),
@@ -109,14 +121,21 @@ impl Profile {
                 .collect::<String>();
             let provider = if outlook { "outlook" } else { "gmail" };
             dirs::data_local_dir()
-                .ok_or("找不到本机数据目录，请填写缓存目录")?
+                .ok_or(tr(
+                    "找不到本机数据目录，请填写缓存目录",
+                    "Cannot find the local data folder. Enter a cache folder",
+                ))?
                 .join("Letterdesk")
                 .join("mailboxes")
                 .join(format!("{provider}-{key}"))
         } else {
             let path = PathBuf::from(directory.trim());
             if !path.is_absolute() {
-                return Err("缓存目录需要使用绝对路径".into());
+                return Err(tr(
+                    "缓存目录需要使用绝对路径",
+                    "The cache folder must be an absolute path",
+                )
+                .into());
             }
             path
         };
@@ -140,7 +159,10 @@ pub struct Accounts {
 impl Accounts {
     fn path() -> Result<PathBuf, String> {
         Ok(config_dir()
-            .ok_or("找不到系统配置目录")?
+            .ok_or(tr(
+                "找不到系统配置目录",
+                "Cannot find the system settings folder",
+            ))?
             .join("accounts.json"))
     }
 
@@ -150,9 +172,12 @@ impl Accounts {
 
     fn read(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| format!("读取账号清单失败：{e}"))
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                t!(
+                    "读取账号清单失败：{e}",
+                    "Could not read the account list: {e}"
+                )
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.to_string()),
         }
@@ -192,7 +217,11 @@ impl Accounts {
             } else if !(all.profiles.iter().any(|p| p.key() == key)
                 || key == ALL_MAILBOXES && all.profiles.len() >= 2)
             {
-                return Err("此账号已从账号清单移除，请重新连接".into());
+                return Err(tr(
+                    "此账号已从账号清单移除，请重新连接",
+                    "This account was removed from the account list. Please connect it again",
+                )
+                .into());
             }
             all.active = Some(key.to_owned());
             Ok(())
@@ -204,11 +233,10 @@ impl Accounts {
         change: impl FnOnce(&mut Profile) -> Result<(), String>,
     ) -> Result<Self, String> {
         Self::edit(&Self::path()?, |all| {
-            let profile = all
-                .profiles
-                .iter_mut()
-                .find(|p| p.key() == key)
-                .ok_or("此账号已从账号清单移除")?;
+            let profile = all.profiles.iter_mut().find(|p| p.key() == key).ok_or(tr(
+                "此账号已从账号清单移除",
+                "This account was removed from the account list",
+            ))?;
             change(profile)
         })
     }
@@ -217,7 +245,9 @@ impl Accounts {
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let parent = path.parent().ok_or("账号清单目录无效")?;
+        let parent = path
+            .parent()
+            .ok_or(tr("账号清单目录无效", "The account list folder is invalid"))?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
             .create(true)

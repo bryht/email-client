@@ -54,8 +54,13 @@ pub enum AccountConfig {
 impl AccountConfig {
     pub fn load(path: &Path) -> Result<Self, SyncError> {
         let text = std::fs::read_to_string(path)?;
-        serde_json::from_str(&text)
-            .map_err(|e| SyncError::Protocol(format!("账号文件 {} 格式无效：{e}", path.display())))
+        serde_json::from_str(&text).map_err(|e| {
+            SyncError::Protocol(mail_core::t!(
+                "账号文件 {} 格式无效：{e}",
+                "Account file {} is invalid: {e}",
+                path.display()
+            ))
+        })
     }
 
     pub fn address(&self) -> &str {
@@ -85,8 +90,7 @@ impl AccountConfig {
             .chain(self.aliases().iter().map(String::as_str))
             .find(|a| a.eq_ignore_ascii_case(address))
             .ok_or_else(|| {
-                SyncError::Protocol(format!(
-                    "请先在此账号配置发件别名 {address}，或重新选择发件地址"
+                SyncError::Protocol(mail_core::t!("请先在此账号配置发件别名 {address}，或重新选择发件地址", "Set up {address} as a sending alias for this account first, or choose another From address"
                 ))
             })
     }
@@ -127,7 +131,13 @@ impl AccountConfig {
             return Ok(None);
         }
         let password = store.gmail_password(self.address())?.ok_or_else(|| {
-            SyncError::Auth("没有保存应用专用密码，请在账号设置中连接 Gmail".into())
+            SyncError::Auth(
+                mail_core::i18n::tr(
+                    "没有保存应用专用密码，请在账号设置中连接 Gmail",
+                    "No app password is saved. Connect Gmail in the account settings",
+                )
+                .into(),
+            )
         })?;
         self.gmail_with_password(&password).map(Some)
     }
@@ -140,19 +150,26 @@ impl AccountConfig {
             ..
         } = self
         else {
-            return Err(SyncError::Protocol("请选择 Gmail 账号".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr("请选择 Gmail 账号", "Choose a Gmail account").into(),
+            ));
         };
         let mut config = match mock {
             Some(spec) => {
                 let parts: Vec<&str> = spec.split(':').collect();
                 let [host, imap, smtp] = parts.as_slice() else {
                     return Err(SyncError::Protocol(
-                        "mock 的格式是 主机:IMAP端口:SMTP端口".into(),
+                        mail_core::i18n::tr(
+                            "mock 的格式是 主机:IMAP端口:SMTP端口",
+                            "mock must be host:IMAP-port:SMTP-port",
+                        )
+                        .into(),
                     ));
                 };
                 let port = |p: &str| {
-                    p.parse::<u16>()
-                        .map_err(|_| SyncError::Protocol(format!("端口无效：{p}")))
+                    p.parse::<u16>().map_err(|_| {
+                        SyncError::Protocol(mail_core::t!("端口无效：{p}", "Invalid port: {p}"))
+                    })
                 };
                 GmailConfig::plain(host, port(imap)?, port(smtp)?, address, password)
             }
@@ -186,15 +203,25 @@ impl AccountConfig {
             }
         }
         if login == LoginMode::SavedOnly {
-            return Err(SyncError::Auth("请在账号设置中登录 Outlook".into()));
+            return Err(SyncError::Auth(
+                mail_core::i18n::tr(
+                    "请在账号设置中登录 Outlook",
+                    "Sign in to Outlook in the account settings",
+                )
+                .into(),
+            ));
         }
         self.login_outlook(config)
     }
 
     fn login_outlook(&self, config: OutlookConfig) -> Result<OutlookClient, SyncError> {
         let login = begin_login(&config)?;
-        webbrowser::open(&login.authorize_url)
-            .map_err(|e| SyncError::Auth(format!("无法打开微软登录页：{e}")))?;
+        webbrowser::open(&login.authorize_url).map_err(|e| {
+            SyncError::Auth(mail_core::t!(
+                "无法打开微软登录页：{e}",
+                "Cannot open the Microsoft sign-in page: {e}"
+            ))
+        })?;
         let tokens = login.finish(&config, Duration::from_secs(300))?;
         let mut client = OutlookClient::new(config, tokens);
         let (_, address) = client.me()?;
@@ -210,7 +237,11 @@ impl AccountConfig {
             Ok(client)
         } else {
             Err(SyncError::Auth(
-                "登录的 Outlook 邮箱与账号文件不一致".into(),
+                mail_core::i18n::tr(
+                    "登录的 Outlook 邮箱与账号文件不一致",
+                    "The Outlook mailbox you signed in to doesn't match the account file",
+                )
+                .into(),
             ))
         }
     }
@@ -301,12 +332,23 @@ impl AccountConfig {
     ) -> Result<SendReport, SyncError> {
         let draft = &self.resolved_draft(draft)?;
         let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
-            return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "缺少 Outlook 草稿版本",
+                    "The Outlook draft version is missing",
+                )
+                .into(),
+            ));
         };
-        let message_id = remote
-            .message_id
-            .as_ref()
-            .ok_or_else(|| SyncError::Protocol("缺少 Outlook 草稿的 Message-ID".into()))?;
+        let message_id = remote.message_id.as_ref().ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "缺少 Outlook 草稿的 Message-ID",
+                    "The Outlook draft's Message-ID is missing",
+                )
+                .into(),
+            )
+        })?;
         let mut client = self.outlook_client(store, LoginMode::Interactive)?;
         let result = client
             .write_reply_draft("", Some((&remote.key, etag)), Some(draft))
@@ -374,12 +416,23 @@ impl AccountConfig {
     ) -> Result<SendReport, SyncError> {
         let draft = &self.resolved_draft(draft)?;
         let mail_store::DraftLocation::Outlook { etag: Some(etag) } = &remote.location else {
-            return Err(SyncError::Protocol("缺少 Outlook 草稿版本".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "缺少 Outlook 草稿版本",
+                    "The Outlook draft version is missing",
+                )
+                .into(),
+            ));
         };
-        let message_id = remote
-            .message_id
-            .clone()
-            .ok_or_else(|| SyncError::Protocol("缺少 Outlook 草稿的 Message-ID".into()))?;
+        let message_id = remote.message_id.clone().ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "缺少 Outlook 草稿的 Message-ID",
+                    "The Outlook draft's Message-ID is missing",
+                )
+                .into(),
+            )
+        })?;
         let mut client = self.outlook_client(store, LoginMode::Interactive)?;
         let result = client
             .write_new_draft(Some((&remote.key, etag)), None, subject, Some(draft))
@@ -569,7 +622,11 @@ impl SyncConnection<'_> {
             let update = store.begin_folder()?;
             let mail_store::Place::Filed(folder) = update.state.place(&key) else {
                 return Err(SyncError::Protocol(
-                    "邮件已不在文件夹区，请同步后重试".into(),
+                    mail_core::i18n::tr(
+                        "邮件已不在文件夹区，请同步后重试",
+                        "The message is no longer in that folder. Sync and try again",
+                    )
+                    .into(),
                 ));
             };
             (folder, update.state.imap.clone())
@@ -588,7 +645,9 @@ impl SyncConnection<'_> {
         let mut update = store.begin_folder()?;
         let key = format!("{id}.eml");
         let Some(unread) = &mut update.state.inbox_unread else {
-            return Err(SyncError::Protocol("请先同步收件箱".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr("请先同步收件箱", "Sync the inbox first").into(),
+            ));
         };
         if !unread.contains(&key) {
             return Ok(());
@@ -601,7 +660,11 @@ impl SyncConnection<'_> {
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("INBOX"))
                     .map(|(_, s)| s)
-                    .ok_or_else(|| SyncError::Protocol("请先同步收件箱".into()))?;
+                    .ok_or_else(|| {
+                        SyncError::Protocol(
+                            mail_core::i18n::tr("请先同步收件箱", "Sync the inbox first").into(),
+                        )
+                    })?;
                 crate::gmail::mark_inbox_read(config, inbox, &key)?;
             }
             Provider::Outlook(client) => client.mark_read(id)?,
@@ -623,7 +686,15 @@ impl SyncConnection<'_> {
         forward: Option<&Forward<'_>>,
     ) -> Result<Option<String>, SyncError> {
         use mail_store::DraftLocation;
-        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
+        let mismatch = || {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "草稿的邮箱或版本不匹配，请重新同步",
+                    "The draft's mailbox or version doesn't match. Please sync again",
+                )
+                .into(),
+            )
+        };
         match &mut self.provider {
             Provider::Outlook(client) => {
                 let target = existing
@@ -684,7 +755,15 @@ impl SyncConnection<'_> {
         draft: Option<&ReplyDraft>,
     ) -> Result<Option<String>, SyncError> {
         use mail_store::DraftLocation;
-        let mismatch = || SyncError::Protocol("草稿的邮箱或版本不匹配，请重新同步".into());
+        let mismatch = || {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "草稿的邮箱或版本不匹配，请重新同步",
+                    "The draft's mailbox or version doesn't match. Please sync again",
+                )
+                .into(),
+            )
+        };
         match &mut self.provider {
             Provider::Outlook(client) => {
                 let target = existing

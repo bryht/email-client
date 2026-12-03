@@ -1,6 +1,6 @@
 [package]
 name = "mail-store"
-description = "Letterdesk 的本地邮箱数据库"
+description = "Parley 的本地邮箱数据库"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

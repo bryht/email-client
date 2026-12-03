@@ -1,6 +1,6 @@
 [package]
 name = "letterdesk-cli"
-description = "Letterdesk AI 命令行原型：分析来信、按选择生成和改写回信草稿"
+description = "Parley AI 命令行原型：分析来信、按选择生成和改写回信草稿"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

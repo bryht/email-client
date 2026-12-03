@@ -66,11 +66,11 @@ pub fn summary(mail: &[NewMail]) -> Option<(String, String)> {
                 .take(3)
                 .copied()
                 .collect::<Vec<_>>()
-                .join("、");
+                .join(crate::lang::tr("、", ", "));
             if senders.len() > 3 {
-                text.push_str(" 等");
+                text.push_str(crate::lang::tr(" 等", " and others"));
             }
-            Some((format!("{} 封新邮件", many.len()), text))
+            Some((t!("{} 封新邮件", "{} new messages", many.len()), text))
         }
     }
 }
@@ -126,14 +126,20 @@ mod platform {
         let toast = Toast::new(app_id)
             .title(title)
             .text1(text)
-            .text2("Letterdesk")
+            .text2(mail_core::APP_NAME)
             .duration(Duration::Short)
             .on_activated(move |_| {
                 let _ = sender.unbounded_send(target.clone());
                 Ok(())
             });
         if let Err(e) = toast.show() {
-            eprintln!("无法显示新邮件通知：{e}");
+            eprintln!(
+                "{}",
+                t!(
+                    "无法显示新邮件通知：{e}",
+                    "Cannot show the new mail notification: {e}"
+                )
+            );
             return;
         }
         SHOWN.with(|shown| {
@@ -218,7 +224,7 @@ mod tests {
         assert_eq!(ids, ["e", "d"]);
         assert_eq!(
             summary(&found),
-            Some(("2 封新邮件".into(), "Erin、Dana".into()))
+            Some(("2 new messages".into(), "Erin, Dana".into()))
         );
         assert_eq!(summary(&found[1..]), Some(("Dana".into(), "Report".into())));
         assert!(fresh_mail("lin@example.com", &Vec::new(), &after, &unread, &me).is_empty());

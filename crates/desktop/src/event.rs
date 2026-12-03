@@ -5,6 +5,7 @@
 //! 来信写明时区时按该时区换算，否则按本机时区理解；界面显示换算后的本地时间，
 //! 由用户在日历应用的导入窗口中确认。
 
+use crate::lang::Lang;
 use ai::EventProposal;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::{Offset, TimeZone};
@@ -13,7 +14,6 @@ use mail_core::Email;
 use mail_sync::calendar::{NewEvent, to_ics};
 use std::path::{Path, PathBuf};
 
-const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 /// 来信没写结束时间时，定时日程默认一小时。
 const DEFAULT_MINUTES: i64 = 60;
 const DAY: i64 = 86_400;
@@ -22,7 +22,7 @@ const DAY: i64 = 86_400;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planned {
     pub event: NewEvent,
-    /// 本地时间的说明，例如“3月5日 周四 15:00–16:00”。
+    /// 本地时间的说明，例如“3月5日 周四 15:00–16:00”、“Thu, Mar 5 15:00–16:00”。
     pub when: String,
     /// 来信时区与本机不同时，注明来信中的原始时间。
     pub source_time: Option<String>,
@@ -40,22 +40,53 @@ fn parse_offset(s: &str) -> Option<Offset> {
     Offset::from_seconds(sign * secs).ok()
 }
 
-fn day_label(date: Date) -> String {
-    let weekday = WEEKDAYS[usize::from(date.weekday().to_monday_zero_offset().unsigned_abs())];
-    format!("{}月{}日 {weekday}", date.month(), date.day())
-}
+/// 界面文字所用的语言。
+struct Words(Lang);
 
-fn with_year(date: Date, today: Date, label: String) -> String {
-    if date.year() == today.year() {
-        label
-    } else {
-        format!("{}年{label}", date.year())
+impl Words {
+    fn tr(&self, zh: &'static str, en: &'static str) -> &'static str {
+        match self.0 {
+            Lang::Zh => zh,
+            Lang::En => en,
+        }
+    }
+
+    fn day_label(&self, date: Date) -> String {
+        let weekday = crate::dates::weekday_in(date, self.0);
+        let day = crate::dates::month_day_in(date, self.0);
+        match self.0 {
+            Lang::Zh => format!("{day} {weekday}"),
+            Lang::En => format!("{weekday}, {day}"),
+        }
+    }
+
+    fn with_year(&self, date: Date, today: Date, label: String) -> String {
+        if date.year() == today.year() {
+            label
+        } else {
+            match self.0 {
+                Lang::Zh => format!("{}年{label}", date.year()),
+                Lang::En => format!("{label}, {}", date.year()),
+            }
+        }
     }
 }
 
 /// 把 AI 给出的日程换算为 UTC 时间。`tz` 为本机时区，`today` 用于决定是否显示年份。
 pub fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Option<Planned> {
-    let description = description(p, email);
+    crate::lang::subscribe();
+    plan_in(p, email, tz, today, crate::lang::current())
+}
+
+fn plan_in(
+    p: &EventProposal,
+    email: &Email,
+    tz: &TimeZone,
+    today: Date,
+    lang: Lang,
+) -> Option<Planned> {
+    let w = Words(lang);
+    let description = description(p, email, &w);
     let uid = uid(p, email);
     if p.all_day {
         let first: Date = p.start.parse().ok()?;
@@ -70,11 +101,11 @@ pub fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Opt
         };
         let start = utc(first)?;
         let end = utc(last)? + DAY;
-        let mut when = with_year(first, today, day_label(first));
+        let mut when = w.with_year(first, today, w.day_label(first));
         if last != first {
-            when.push_str(&format!("–{}", day_label(last)));
+            when.push_str(&format!("–{}", w.day_label(last)));
         }
-        when.push_str("（全天）");
+        when.push_str(w.tr("（全天）", " (all day)"));
         return Some(Planned {
             event: NewEvent {
                 uid,
@@ -112,32 +143,35 @@ pub fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Opt
         |ts: i64| -> Option<Zoned> { Some(Timestamp::from_second(ts).ok()?.to_zoned(tz.clone())) };
     let (ls, le) = (local(start_ts)?, local(end_ts)?);
     let range = |s: &Zoned, e: &Zoned| {
-        let head = with_year(s.date(), today, day_label(s.date()));
+        let head = w.with_year(s.date(), today, w.day_label(s.date()));
         if s.date() == e.date() {
             format!("{head} {}–{}", s.strftime("%H:%M"), e.strftime("%H:%M"))
         } else {
             format!(
                 "{head} {} – {} {}",
                 s.strftime("%H:%M"),
-                day_label(e.date()),
+                w.day_label(e.date()),
                 e.strftime("%H:%M")
             )
         }
     };
     let mut when = range(&ls, &le);
     if end.is_none() {
-        when.push_str("（来信未写结束时间，默认一小时）");
+        when.push_str(w.tr(
+            "（来信未写结束时间，默认一小时）",
+            " (no end time in the message; assuming one hour)",
+        ));
     }
     let source_time = p
         .utc_offset
         .as_deref()
         .filter(|_| start.offset() != ls.offset())
         .map(|o| {
-            format!(
-                "来信时间 {} {}（UTC{o}）",
-                day_label(start.date()),
-                start.strftime("%H:%M")
-            )
+            let (day, time) = (w.day_label(start.date()), start.strftime("%H:%M"));
+            match w.0 {
+                Lang::Zh => format!("来信时间 {day} {time}（UTC{o}）"),
+                Lang::En => format!("Time in the message: {day} {time} (UTC{o})"),
+            }
         });
     Some(Planned {
         event: NewEvent {
@@ -174,8 +208,11 @@ fn uid(p: &EventProposal, email: &Email) -> String {
 }
 
 /// 日程备注：来自哪封邮件，以及来信原句。
-fn description(p: &EventProposal, email: &Email) -> String {
-    let mut text = format!("来自邮件：{}\n发件人：{}", email.subject, email.from);
+fn description(p: &EventProposal, email: &Email, w: &Words) -> String {
+    let mut text = match w.0 {
+        Lang::Zh => format!("来自邮件：{}\n发件人：{}", email.subject, email.from),
+        Lang::En => format!("From the email: {}\nSender: {}", email.subject, email.from),
+    };
     if let Some(quote) = &p.quote {
         text.push_str(&format!("\n\n“{quote}”"));
     }
@@ -184,13 +221,19 @@ fn description(p: &EventProposal, email: &Email) -> String {
 
 /// 把日程写成 `.ics` 文件（放在临时目录的 `letterdesk` 子目录），返回文件路径。
 pub fn write_ics(event: &NewEvent, dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录：{e}"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| t!("无法创建目录：{e}", "Could not create the folder: {e}"))?;
     let path = dir.join(format!(
         "event-{}.ics",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     ));
     let stamp = Timestamp::now().as_second();
-    std::fs::write(&path, to_ics(event, stamp)).map_err(|e| format!("无法写入日程文件：{e}"))?;
+    std::fs::write(&path, to_ics(event, stamp)).map_err(|e| {
+        t!(
+            "无法写入日程文件：{e}",
+            "Could not write the event file: {e}"
+        )
+    })?;
     Ok(path)
 }
 
@@ -210,10 +253,12 @@ pub fn open_with_default_app(path: &Path) -> Result<(), String> {
     } else {
         std::process::Command::new("xdg-open")
     };
-    let mut child = command
-        .arg(path)
-        .spawn()
-        .map_err(|e| format!("无法打开默认日历应用：{e}"))?;
+    let mut child = command.arg(path).spawn().map_err(|e| {
+        t!(
+            "无法打开默认日历应用：{e}",
+            "Could not open the default calendar app: {e}"
+        )
+    })?;
     // 在后台等它结束，避免留下僵尸进程。
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -254,6 +299,45 @@ Could we meet this Thursday at 3 pm?\r\n";
 
     fn today() -> Date {
         "2026-03-03".parse().unwrap()
+    }
+
+    fn plan(p: &EventProposal, email: &Email, tz: &TimeZone, today: Date) -> Option<Planned> {
+        plan_in(p, email, tz, today, Lang::Zh)
+    }
+
+    #[test]
+    fn english_labels() {
+        let email = Email::parse(MAYA.as_bytes()).unwrap();
+        let p = plan_in(
+            &proposal("2026-03-05T15:00", None, false, Some("-05:00")),
+            &email,
+            &beijing(),
+            today(),
+            Lang::En,
+        )
+        .unwrap();
+        assert_eq!(
+            p.when,
+            "Fri, Mar 6 04:00–05:00 (no end time in the message; assuming one hour)"
+        );
+        assert_eq!(
+            p.source_time.as_deref(),
+            Some("Time in the message: Thu, Mar 5 15:00 (UTC-05:00)")
+        );
+        assert!(
+            p.event
+                .description
+                .starts_with("From the email: Pilot meeting\nSender: ")
+        );
+        let p = plan_in(
+            &proposal("2027-01-04", Some("2027-01-06"), true, None),
+            &email,
+            &beijing(),
+            today(),
+            Lang::En,
+        )
+        .unwrap();
+        assert_eq!(p.when, "Mon, Jan 4, 2027–Wed, Jan 6 (all day)");
     }
 
     #[test]

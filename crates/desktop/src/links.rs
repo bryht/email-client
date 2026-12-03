@@ -15,7 +15,7 @@ pub fn route(url: &str) -> bool {
     }
     if is_web_link(url) {
         if let Err(e) = webbrowser::open(url) {
-            eprintln!("无法在浏览器中打开链接：{e}");
+            eprintln!("Could not open the link in the browser: {e}");
         }
         return false;
     }
@@ -56,7 +56,7 @@ pub fn watch_frames(webview: &dioxus::desktop::wry::WebView) {
             .webview()
             .add_FrameNavigationStarting(&handler, &mut token)
     } {
-        eprintln!("无法接管来信中的链接：{e}");
+        eprintln!("Could not take over links in messages: {e}");
     }
 }
 

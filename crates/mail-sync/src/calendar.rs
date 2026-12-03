@@ -131,7 +131,7 @@ pub(crate) fn parse_event(item: &Value) -> Option<CalendarEvent> {
         subject: item["subject"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("（无主题）")
+            .unwrap_or(mail_core::i18n::tr("（无主题）", "(no subject)"))
             .to_owned(),
         start,
         end,
@@ -293,8 +293,12 @@ pub fn load_cache(dir: &Path, account: &str) -> Result<Option<CalendarCache>, Sy
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let cache: CalendarCache = serde_json::from_slice(&bytes)
-        .map_err(|e| SyncError::Protocol(format!("日历缓存无法读取：{e}")))?;
+    let cache: CalendarCache = serde_json::from_slice(&bytes).map_err(|e| {
+        SyncError::Protocol(mail_core::t!(
+            "日历缓存无法读取：{e}",
+            "Cannot read the calendar cache: {e}"
+        ))
+    })?;
     Ok(cache.account.eq_ignore_ascii_case(account).then_some(cache))
 }
 
@@ -342,7 +346,7 @@ mod tests {
         }))
         .unwrap();
         assert!(day.all_day);
-        assert_eq!(day.subject, "（无主题）");
+        assert_eq!(day.subject, "(no subject)");
         assert_eq!(day.end - day.start, DAY);
         // 不是 UTC 的时间无法可靠换算，跳过。
         assert!(

@@ -7,6 +7,7 @@
 use crate::ai_settings::AiConnection;
 use crate::composer::{EDITOR_ID, js_string, read_dom, write_editor_html};
 use crate::html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
+use crate::lang::tr;
 use crate::settings::Settings;
 use ai::{
     AiError, Analysis, Answer, Assistant, Backend, Decision, DiffSpan, Draft, DraftBasis,
@@ -15,6 +16,7 @@ use ai::{
 use dioxus::prelude::*;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
+use mail_core::APP_NAME;
 use mail_core::Email;
 
 /// AI 设置：所用连接，以及来自命令行参数的界面选项。
@@ -22,7 +24,8 @@ use mail_core::Email;
 pub struct AiSettings {
     pub conn: AiConnection,
     pub allow_unverified: bool,
-    pub ui_lang: String,
+    /// AI 写摘要、问题和回译所用的语言；为空时跟随界面语言（`--ui-lang` 指定时固定）。
+    pub ui_lang: Option<String>,
     pub my_name: Option<String>,
     /// 自动演示：分析后为每个问题选第一个选项并生成草稿（用于截图和演示）。
     pub autopilot: bool,
@@ -46,7 +49,9 @@ impl AiSettings {
     fn assistant(&self) -> Result<Assistant<Box<dyn Backend>>, AiError> {
         Ok(Assistant::new(
             self.conn.backend(self.allow_unverified)?,
-            self.ui_lang.clone(),
+            self.ui_lang
+                .clone()
+                .unwrap_or_else(|| crate::lang::current().code().to_owned()),
         ))
     }
 }
@@ -134,8 +139,9 @@ fn open_ics(event: &mail_sync::calendar::NewEvent, note: &str) -> Added {
     match crate::event::write_ics(event, &crate::event::ics_dir())
         .and_then(|path| crate::event::open_with_default_app(&path))
     {
-        Ok(()) => Added::Opened(format!(
-            "{note}已交给系统日历应用，请在弹出的窗口中确认保存。"
+        Ok(()) => Added::Opened(t!(
+            "{note}已交给系统日历应用，请在弹出的窗口中确认保存。",
+            "{note}Sent to your calendar app. Confirm saving in the window that opens."
         )),
         Err(e) => Added::Failed(e),
     }
@@ -200,7 +206,13 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     phase.set(Phase::Ready);
                 }
                 Ok(Err(e)) => phase.set(Phase::Failed(e)),
-                Err(_) => phase.set(Phase::Failed("后台任务意外结束".into())),
+                Err(_) => phase.set(Phase::Failed(
+                    tr(
+                        "后台任务意外结束",
+                        "The background task stopped unexpectedly",
+                    )
+                    .into(),
+                )),
             }
         });
     };
@@ -277,7 +289,13 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     }
                     Msg::Revised(Ok(rev)) => {
                         if rev.0.is_unchanged() {
-                            error.set(Some("改写结果与当前草稿相同。".into()));
+                            error.set(Some(
+                                tr(
+                                    "改写结果与当前草稿相同。",
+                                    "The rewrite is the same as the current draft.",
+                                )
+                                .into(),
+                            ));
                         } else {
                             pending.set(Some(rev));
                         }
@@ -334,12 +352,25 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     let _ = tx.send(result);
                 });
                 let state = match rx.await {
-                    Ok(Ok(Some(_))) => Added::Saved("已加入 Outlook 日历。".into()),
+                    Ok(Ok(Some(_))) => Added::Saved(
+                        tr("已加入 Outlook 日历。", "Added to the Outlook calendar.").into(),
+                    ),
                     Ok(Ok(None)) => open_ics(&event, ""),
                     // 没有写入权限（较早连接的账号）：改用日历文件，并提示重新连接。
-                    Ok(Err(mail_sync::SyncError::Auth(e))) => open_ics(&event, &format!("{e}。")),
-                    Ok(Err(e)) => Added::Failed(format!("加入日历失败：{e}")),
-                    Err(_) => Added::Failed("加入日历的后台任务意外结束".into()),
+                    Ok(Err(mail_sync::SyncError::Auth(e))) => {
+                        open_ics(&event, &format!("{e}{}", tr("。", ". ")))
+                    }
+                    Ok(Err(e)) => Added::Failed(t!(
+                        "加入日历失败：{e}",
+                        "Could not add to the calendar: {e}"
+                    )),
+                    Err(_) => Added::Failed(
+                        tr(
+                            "加入日历的后台任务意外结束",
+                            "The calendar task stopped unexpectedly",
+                        )
+                        .into(),
+                    ),
                 };
                 set_added(index, state);
             });
@@ -353,7 +384,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             .auto_analyze
             .insert(settings.read().connection_key(), on);
         if let Err(e) = stored.save() {
-            error.set(Some(format!("无法保存设置：{e}")));
+            error.set(Some(t!("无法保存设置：{e}", "Cannot save settings: {e}")));
         }
         if on && phase() == Phase::Idle {
             analyze();
@@ -442,9 +473,9 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         div { class: "ai-panel",
             div { class: "ai-head",
                 crate::icons::Glyph { icon: crate::icons::Icon::Sparkle }
-                span { class: "ai-title", "回复建议" }
+                span { class: "ai-title", {tr("回复建议", "Reply assistant")} }
                 button { class: "ai-conn", r#type: "button",
-                    title: if subscription_notice { "该连接按订阅套餐登录处理，使用受服务商条款约束；Letterdesk 不读取任何登录凭据。点击更换 AI。" } else { "点击更换 AI" },
+                    title: if subscription_notice { t!("该连接按订阅套餐登录处理，使用受服务商条款约束；{APP_NAME} 不读取任何登录凭据。点击更换 AI。", "This connection signs in with a subscription plan and is subject to the provider's terms; {APP_NAME} never reads your sign-in credentials. Click to change the AI.") } else { tr("点击更换 AI", "Click to change the AI").to_owned() },
                     onclick: move |_| props.on_settings.call(()),
                     "{props.settings.conn.label()}" }
                 span { class: "spacer" }
@@ -452,41 +483,41 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     class: if auto().is_some() && analysis.read().is_none() && phase() != Phase::Analyzing { "primary" } else { "ghost" },
                     disabled: phase() == Phase::Analyzing,
                     onclick: move |_| analyze(),
-                    if phase() == Phase::Analyzing { "正在分析…" } else if analysis.read().is_some() { "重新分析" } else { "分析这封邮件" }
+                    if phase() == Phase::Analyzing { {tr("正在分析…", "Analyzing…")} } else if analysis.read().is_some() { {tr("重新分析", "Analyze again")} } else { {tr("分析这封邮件", "Analyze")} }
                 }
             }
             if auto().is_none() && !props.settings.autopilot {
                 div { class: "consent",
-                    div { class: "ai-title", "要自动分析新来信吗？" }
+                    div { class: "ai-title", {tr("要自动分析新来信吗？", "Analyze new mail automatically?")} }
                     div { class: "ai-note",
                         if cloud {
-                            "开启后，打开邮件时会自动把来信内容发给 {props.settings.conn.label()}（云端服务）分析，准备回复选项。"
+                            {t!("开启后，打开邮件时会自动把来信内容发给 {}（云端服务）分析，准备回复选项。", "When on, opening a message automatically sends its content to {} (a cloud service) to prepare reply options.", props.settings.conn.label())}
                         } else {
-                            "开启后，打开邮件时会自动用本机模型分析来信，内容不离开这台电脑。"
+                            {tr("开启后，打开邮件时会自动用本机模型分析来信，内容不离开这台电脑。", "When on, opening a message analyzes it with a local model. Nothing leaves this computer.")}
                         }
                         if subscription_notice {
-                            " 这个连接按订阅套餐登录，使用受服务商条款约束：自动分析每封来信可能超出“个人正常使用”的范围，建议先不开启，需要时手动分析。Letterdesk 不读取任何登录凭据。"
+                            {t!(" 这个连接按订阅套餐登录，使用受服务商条款约束：自动分析每封来信可能超出“个人正常使用”的范围，建议先不开启，需要时手动分析。{APP_NAME} 不读取任何登录凭据。", " This connection signs in with a subscription plan and is subject to the provider's terms: analyzing every message automatically may go beyond \"normal individual use\". We suggest leaving this off and analyzing by hand when needed. {APP_NAME} never reads your sign-in credentials.")}
                         }
                     }
                     div { class: "ai-actions",
                         button {
                             class: if recommend_on { "primary" } else { "ghost" },
                             onclick: move |_| set_auto(true),
-                            "开启自动分析"
+                            {tr("开启自动分析", "Turn on")}
                         }
                         button {
                             class: if recommend_on { "ghost" } else { "primary" },
                             onclick: move |_| set_auto(false),
-                            "暂不开启"
+                            {tr("暂不开启", "Not now")}
                         }
-                        span { class: "ai-note", "之后可以随时在这里更改。" }
+                        span { class: "ai-note", {tr("之后可以随时在这里更改。", "You can change this here at any time.")} }
                     }
                 }
             }
             if let Some(on) = auto() {
                 div { class: "ai-foot",
                     if phase() == Phase::Idle && analysis.read().is_none() {
-                        span { class: "ai-note", "找出来信中需要你决定的问题，按你的选择起草回信。" }
+                        span { class: "ai-note", {tr("找出来信中需要你决定的问题，按你的选择起草回信。", "Finds the questions in a message that need your decision, then drafts a reply from your choices.")} }
                     }
                     span { class: "spacer" }
                     label { class: "ai-note",
@@ -495,20 +526,20 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                             checked: on,
                             onchange: move |e| set_auto(e.checked()),
                         }
-                        "自动分析"
+                        {tr("自动分析", "Analyze automatically")}
                     }
                 }
             }
             match phase() {
                 Phase::Idle => rsx! {},
-                Phase::Analyzing => rsx! { div { class: "ai-note", role: "status", "正在阅读来信，整理需要你决定的问题…" } },
-                Phase::Failed(e) => rsx! { div { class: "ai-error", "分析失败：{e}" } },
+                Phase::Analyzing => rsx! { div { class: "ai-note", role: "status", {tr("正在阅读来信，整理需要你决定的问题…", "Reading the message and finding what needs your decision…")} } },
+                Phase::Failed(e) => rsx! { div { class: "ai-error", {t!("分析失败：{e}", "Analysis failed: {e}")} } },
                 Phase::Ready => rsx! {},
             }
             if let Some(a) = analysis.read().clone() {
                 div { class: "ai-summary", "{a.summary}" }
                 if !a.needs_reply {
-                    div { class: "ai-note", "判断：不需要回复（{a.reason}）" }
+                    div { class: "ai-note", {t!("判断：不需要回复（{}）", "No reply needed ({})", a.reason)} }
                 }
                 {
                     let tz = jiff::tz::TimeZone::system();
@@ -534,7 +565,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                                 div { class: "ai-note", "{source}" }
                                             }
                                             if !p.location.is_empty() {
-                                                div { class: "ai-note", "地点：{p.location}" }
+                                                div { class: "ai-note", {t!("地点：{}", "Location: {}", p.location)} }
                                             }
                                             if let Some(quote) = p.quote.clone() {
                                                 div { class: "quote", "“{quote}”" }
@@ -545,9 +576,9 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                                         class: "ghost",
                                                         r#type: "button",
                                                         disabled: working,
-                                                        title: "生成日程文件（.ics），用系统默认的日历应用打开",
+                                                        title: tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app"),
                                                         onclick: move |_| add_to_calendar.call((i, file_event.clone(), true)),
-                                                        "导出 .ics"
+                                                        {tr("导出 .ics", "Export .ics")}
                                                     }
                                                 }
                                                 button {
@@ -555,11 +586,11 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                                     r#type: "button",
                                                     disabled: working || saved,
                                                     title: match &outlook_address {
-                                                        Some(a) => format!("加入 {a} 的 Outlook 日历"),
-                                                        None => "生成日程文件（.ics），用系统默认的日历应用打开".to_string(),
+                                                        Some(a) => t!("加入 {a} 的 Outlook 日历", "Add to the Outlook calendar of {a}"),
+                                                        None => tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app").to_string(),
                                                     },
                                                     onclick: move |_| add_to_calendar.call((i, event.clone(), false)),
-                                                    if working { "正在加入…" } else if saved { "已加入" } else if matches!(status, Some(Added::Opened(_))) { "再次加入" } else { "加入日历" }
+                                                    if working { {tr("正在加入…", "Adding…")} } else if saved { {tr("已加入", "Added")} } else if matches!(status, Some(Added::Opened(_))) { {tr("再次加入", "Add again")} } else { {tr("加入日历", "Add to calendar")} }
                                                 }
                                             }
                                             match status {
@@ -612,12 +643,12 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                             let d = if is_later { None } else { Some(Decision::Later) };
                                             set_answer(&mut answers.write(), &qid_later, d);
                                         },
-                                        "稍后答复"
+                                        {tr("稍后答复", "Answer later")}
                                     }
                                 }
                                 input {
                                     class: "custom",
-                                    placeholder: "或者直接写你的意思（可用中文）",
+                                    placeholder: tr("或者直接写你的意思（可用中文）", "Or just write what you mean (any language)"),
                                     value: "{custom_text}",
                                     oninput: move |e| {
                                         let text = e.value();
@@ -632,7 +663,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 div { class: "ai-actions",
                     input {
                         class: "custom",
-                        placeholder: "补充说明（可用中文）",
+                        placeholder: tr("补充说明（可用中文）", "Extra notes (any language)"),
                         value: "{note}",
                         oninput: move |e| note.set(e.value()),
                     }
@@ -643,16 +674,16 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                             "brief" => Some(Tone::Brief),
                             _ => None,
                         }),
-                        option { value: "", "语气：跟随来信" }
-                        option { value: "formal", "正式" }
-                        option { value: "friendly", "友好" }
-                        option { value: "brief", "简短" }
+                        option { value: "", {tr("语气：跟随来信", "Tone: match the message")} }
+                        option { value: "formal", {tr("正式", "Formal")} }
+                        option { value: "friendly", {tr("友好", "Friendly")} }
+                        option { value: "brief", {tr("简短", "Brief")} }
                     }
                     button {
                         class: "primary",
                         disabled: busy(),
                         onclick: move |_| generate(),
-                        if busy() { "生成中…" } else if has_draft { "按新选择改写" } else { "生成草稿" }
+                        if busy() { {tr("生成中…", "Writing…")} } else if has_draft { {tr("按新选择改写", "Rewrite with new choices")} } else { {tr("生成草稿", "Write draft")} }
                     }
                 }
             }
@@ -661,7 +692,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             }
             if let Some((rev, _)) = pending.read().clone() {
                 div { class: "revision",
-                    div { class: "ai-title", "修改对比" }
+                    div { class: "ai-title", {tr("修改对比", "Changes")} }
                     div { class: "diff",
                         for (i, span) in rev.changes.iter().enumerate() {
                             match span {
@@ -672,14 +703,14 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                         }
                     }
                     div { class: "ai-actions",
-                        button { class: "primary", onclick: move |_| accept(), "采用" }
-                        button { class: "ghost", onclick: move |_| pending.set(None), "放弃" }
+                        button { class: "primary", onclick: move |_| accept(), {tr("采用", "Accept")} }
+                        button { class: "ghost", onclick: move |_| pending.set(None), {tr("放弃", "Discard")} }
                     }
                 }
             }
             if let Some(back) = back_translation.read().clone() {
                 details { class: "plain",
-                    summary { "回译（核对草稿意思）" }
+                    summary { {tr("回译（核对草稿意思）", "Back-translation (check the draft's meaning)")} }
                     pre { "{back}" }
                 }
             }

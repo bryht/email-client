@@ -53,9 +53,10 @@ impl CliKind {
     pub fn safety(self) -> Safety {
         match self {
             CliKind::ClaudeCode | CliKind::Ollama => Safety::Enforced,
-            CliKind::Codex => Safety::Unverified(
+            CliKind::Codex => Safety::Unverified(mail_core::i18n::tr(
                 "尚未确认能完全关闭 Codex 的命令执行工具；只读沙箱仍可能读取临时目录之外的文件",
-            ),
+                "It isn't confirmed that Codex's command tools can be fully turned off; the read-only sandbox may still read files outside the temporary folder",
+            )),
         }
     }
 }
@@ -129,7 +130,11 @@ impl CliBackend {
         }
         if config.kind == CliKind::Ollama && config.model.is_none() {
             return Err(AiError::Config(
-                "使用 Ollama 时需要指定模型，例如 --model qwen3".into(),
+                mail_core::i18n::tr(
+                    "使用 Ollama 时需要指定模型，例如 --model qwen3",
+                    "Ollama needs a model, for example --model qwen3",
+                )
+                .into(),
             ));
         }
         let name = match &config.model {
@@ -247,7 +252,15 @@ impl CliBackend {
                     .rev()
                     .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
                     .find(|v| v.get("type").and_then(Value::as_str) == Some("result"))
-                    .ok_or_else(|| AiError::InvalidOutput("Claude Code 输出缺少结果".into()))?;
+                    .ok_or_else(|| {
+                        AiError::InvalidOutput(
+                            mail_core::i18n::tr(
+                                "Claude Code 输出缺少结果",
+                                "The Claude Code output has no result",
+                            )
+                            .into(),
+                        )
+                    })?;
                 self.claude_envelope(result)
             }
             CliKind::Codex | CliKind::Ollama => extract_json(stdout),
@@ -259,7 +272,7 @@ impl CliBackend {
             let detail = envelope
                 .get("result")
                 .and_then(Value::as_str)
-                .unwrap_or("未知错误")
+                .unwrap_or(mail_core::i18n::tr("未知错误", "unknown error"))
                 .to_string();
             return Err(AiError::Failed {
                 tool: self.name.clone(),
@@ -272,7 +285,13 @@ impl CliBackend {
         }
         match envelope.get("result").and_then(Value::as_str) {
             Some(text) => extract_json(text),
-            None => Err(AiError::InvalidOutput("Claude Code 输出缺少结果".into())),
+            None => Err(AiError::InvalidOutput(
+                mail_core::i18n::tr(
+                    "Claude Code 输出缺少结果",
+                    "The Claude Code output has no result",
+                )
+                .into(),
+            )),
         }
     }
 }
@@ -542,7 +561,10 @@ pub fn ollama_cloud_models() -> Result<Vec<String>, AiError> {
     }
     let value: Value = serde_json::from_str(&text).map_err(|e| AiError::Network {
         tool: tool.into(),
-        detail: format!("模型目录格式不对：{e}"),
+        detail: mail_core::t!(
+            "模型目录格式不对：{e}",
+            "The model list has an unexpected format: {e}"
+        ),
     })?;
     Ok(parse_cloud_catalog(&value))
 }

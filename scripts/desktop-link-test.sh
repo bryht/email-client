@@ -28,9 +28,9 @@ BROWSER="$WORK/browser.sh" "$BIN" --email "$WORK/link.eml" >"$WORK/app.log" 2>&1
 PID=$!
 
 # 等窗口出现（最多 60 秒），再给页面一些时间加载。
-WID="$(timeout 60 xdotool search --sync --name '^Letterdesk$' | head -1 || true)"
+WID="$(timeout 60 xdotool search --sync --name '^Parley$' | head -1 || true)"
 if [ -z "$WID" ]; then
-  echo "失败：60 秒内没有出现 Letterdesk 窗口" >&2
+  echo "失败：60 秒内没有出现 Parley 窗口" >&2
   tail -20 "$WORK/app.log" >&2 || true
   exit 1
 fi

@@ -84,22 +84,32 @@ impl ApiBackend {
         let base = config.base_url.trim();
         let Some((scheme, host)) = split_url(base) else {
             return Err(AiError::Config(
-                "接口地址应以 https:// 开头，例如 https://api.openai.com/v1".into(),
+                mail_core::i18n::tr(
+                    "接口地址应以 https:// 开头，例如 https://api.openai.com/v1",
+                    "The base URL must start with https://, for example https://api.openai.com/v1",
+                )
+                .into(),
             ));
         };
         let scheme = scheme.to_ascii_lowercase();
         if host.is_empty() || !matches!(scheme.as_str(), "http" | "https") {
             return Err(AiError::Config(
-                "接口地址应以 https:// 开头，例如 https://api.openai.com/v1".into(),
+                mail_core::i18n::tr(
+                    "接口地址应以 https:// 开头，例如 https://api.openai.com/v1",
+                    "The base URL must start with https://, for example https://api.openai.com/v1",
+                )
+                .into(),
             ));
         }
         if scheme == "http" && !is_loopback(base) {
             return Err(AiError::Config(
-                "远程接口必须使用 https://，以免来信内容和 API 密钥以明文传输".into(),
+                mail_core::i18n::tr("远程接口必须使用 https://，以免来信内容和 API 密钥以明文传输", "Remote APIs must use https:// so your mail and API key aren't sent in plain text").into(),
             ));
         }
         if config.model.trim().is_empty() {
-            return Err(AiError::Config("请填写模型名称".into()));
+            return Err(AiError::Config(
+                mail_core::i18n::tr("请填写模型名称", "Enter a model name").into(),
+            ));
         }
         let trimmed = base.trim_end_matches('/');
         let endpoint = if trimmed.ends_with("/chat/completions") {
@@ -219,9 +229,18 @@ impl ApiBackend {
             .and_then(|v| error_message(&v))
             .unwrap_or_else(|| body.trim().chars().take(300).collect());
         let hint = match status {
-            401 | 403 => "API 密钥无效或没有权限",
-            404 => "接口地址或模型名称不对",
-            429 => "请求太频繁或额度已用完",
+            401 | 403 => mail_core::i18n::tr(
+                "API 密钥无效或没有权限",
+                "The API key is invalid or lacks permission",
+            ),
+            404 => mail_core::i18n::tr(
+                "接口地址或模型名称不对",
+                "The base URL or model name is wrong",
+            ),
+            429 => mail_core::i18n::tr(
+                "请求太频繁或额度已用完",
+                "Too many requests, or the quota is used up",
+            ),
             _ => "",
         };
         let detail = match (hint.is_empty(), message.is_empty()) {
@@ -237,8 +256,11 @@ impl ApiBackend {
     }
 
     fn parse_response(&self, text: &str) -> Result<Value, AiError> {
-        let v: Value = serde_json::from_str(text)
-            .map_err(|_| AiError::InvalidOutput("接口返回的不是 JSON".into()))?;
+        let v: Value = serde_json::from_str(text).map_err(|_| {
+            AiError::InvalidOutput(
+                mail_core::i18n::tr("接口返回的不是 JSON", "The API did not return JSON").into(),
+            )
+        })?;
         if let Some(message) = error_message(&v) {
             return Err(AiError::Http {
                 tool: self.name.clone(),
@@ -248,7 +270,15 @@ impl ApiBackend {
         }
         let content = v["choices"][0]["message"]["content"]
             .as_str()
-            .ok_or_else(|| AiError::InvalidOutput("接口返回中没有回复内容".into()))?;
+            .ok_or_else(|| {
+                AiError::InvalidOutput(
+                    mail_core::i18n::tr(
+                        "接口返回中没有回复内容",
+                        "The API response has no reply content",
+                    )
+                    .into(),
+                )
+            })?;
         extract_json(content)
     }
 }
@@ -530,7 +560,7 @@ mod tests {
         match err {
             AiError::Http { status, detail, .. } => {
                 assert_eq!(status, 401);
-                assert!(detail.contains("API 密钥无效"));
+                assert!(detail.contains("API key is invalid"));
                 assert!(detail.contains("Incorrect API key"));
             }
             other => panic!("unexpected {other:?}"),

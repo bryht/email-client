@@ -33,9 +33,9 @@ before="$(curl -s --noproxy '*' "$IMAP" -u "$AUTH" -X 'UID SEARCH ALL' | tr -d '
 start_app() {
   "$BIN/letterdesk-desktop" --mailbox "$WORK/mail" --account "$WORK/account.json" --my-name "Lin Chen" >"$WORK/app.log" 2>&1 &
   APP=$!
-  WID="$(timeout 60 xdotool search --sync --name '^Letterdesk$' | head -1 || true)"
+  WID="$(timeout 60 xdotool search --sync --name '^Parley$' | head -1 || true)"
   if [ -z "$WID" ]; then
-    echo "失败：60 秒内没有出现 Letterdesk 窗口" >&2
+    echo "失败：60 秒内没有出现 Parley 窗口" >&2
     tail -20 "$WORK/app.log" >&2 || true
     exit 1
   fi

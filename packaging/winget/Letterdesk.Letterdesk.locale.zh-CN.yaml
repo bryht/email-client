@@ -2,12 +2,12 @@
 PackageIdentifier: Letterdesk.Letterdesk
 PackageVersion: {{VERSION}}
 PackageLocale: zh-CN
-Publisher: Letterdesk contributors
-PackageName: Letterdesk
+Publisher: Parley contributors
+PackageName: Parley
 License: GPL-3.0-or-later
 ShortDescription: 开源桌面邮件客户端，按人浏览往来，并用 AI 辅助阅读和回复邮件。
 Description: |-
-  Letterdesk 是用 Rust 编写的免费开源桌面邮件客户端。可连接 Gmail 和 Outlook.com / Microsoft 365 账号，
+  Parley（原名 Letterdesk）是用 Rust 编写的免费开源桌面邮件客户端。可连接 Gmail 和 Outlook.com / Microsoft 365 账号，
   按人浏览往来、搜索本机缓存，并调用你电脑上已安装的 AI 命令行工具解读来信、起草回信。邮件缓存在本机。
 ReleaseNotesUrl: {{RELEASE_URL}}
 ManifestType: locale

@@ -15,6 +15,14 @@
 // 从终端启动时由 `attach_parent_console` 接回终端，命令行参数的输出照常显示。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// 按界面语言格式化文字（见 `lang`）：`t!("中文 {x}", "English {x}")`，返回 `String`。
+macro_rules! t {
+    ($($arg:tt)*) => {{
+        $crate::lang::subscribe();
+        mail_core::t!($($arg)*)
+    }};
+}
+
 mod account_panel;
 mod accounts;
 mod ai_panel;
@@ -31,6 +39,7 @@ mod icons;
 mod identity;
 mod inbox;
 mod instance;
+mod lang;
 mod links;
 mod mailbox;
 mod newmsg;
@@ -53,6 +62,8 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use icons::{Glyph, Icon};
 use inbox::{ConversationList, Timeline};
+use lang::tr;
+use mail_core::APP_NAME;
 use mail_core::Email;
 use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
@@ -103,9 +114,9 @@ if (!window.__ldShortcuts) {
   });
 }
 "#;
-const USAGE: &str = "用法：letterdesk-desktop [--mailbox 目录] [--account 账号.json] [--email 来信.eml ...] [--me 我的地址 ...] \
-[--draft 草稿.txt] [--backend claude|ollama|codex] [--model 模型] [--login api-key|subscription] \
-[--allow-unverified] [--my-name 名字] [--autopilot] [--hidden] [--selftest]";
+const USAGE: &str = "Usage: letterdesk-desktop [--mailbox DIR] [--account ACCOUNT.json] [--email MESSAGE.eml ...] [--me MY_ADDRESS ...] \
+[--draft DRAFT.txt] [--backend claude|ollama|codex] [--model MODEL] [--login api-key|subscription] \
+[--allow-unverified] [--my-name NAME] [--ui-lang en|zh-CN] [--autopilot] [--hidden] [--selftest]";
 
 #[derive(Debug, Clone)]
 pub struct Args {
@@ -130,8 +141,9 @@ pub struct Args {
 static ARGS: OnceLock<Args> = OnceLock::new();
 
 fn load_eml(path: &Path) -> Result<Email, String> {
-    let raw = std::fs::read(path).map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
-    Email::parse(&raw).map_err(|e| format!("无法解析 {}：{e}", path.display()))
+    let raw = std::fs::read(path)
+        .map_err(|e| t!("无法读取 {}：{e}", "Cannot read {}: {e}", path.display()))?;
+    Email::parse(&raw).map_err(|e| t!("无法解析 {}：{e}", "Cannot parse {}: {e}", path.display()))
 }
 
 fn stem(path: &Path) -> String {
@@ -161,7 +173,7 @@ pub fn load_mailbox(dir: &Path) -> Result<(Batch, FiledBatch), String> {
                     _ => emails.push((email, id)),
                 }
             }
-            Err(e) => eprintln!("跳过 {key}：{e}"),
+            Err(e) => eprintln!("{}", t!("跳过 {key}：{e}", "Skipped {key}: {e}")),
         }
     })
     .map_err(|e| e.to_string())?;
@@ -169,7 +181,13 @@ pub fn load_mailbox(dir: &Path) -> Result<(Batch, FiledBatch), String> {
         return Ok((emails, filed));
     }
     let mut paths: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("无法读取目录 {}：{e}", dir.display()))?
+        .map_err(|e| {
+            t!(
+                "无法读取目录 {}：{e}",
+                "Cannot read folder {}: {e}",
+                dir.display()
+            )
+        })?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("eml")))
         .collect();
@@ -177,7 +195,7 @@ pub fn load_mailbox(dir: &Path) -> Result<(Batch, FiledBatch), String> {
     for p in paths {
         match load_eml(&p) {
             Ok(e) => emails.push((e, stem(&p))),
-            Err(err) => eprintln!("跳过：{err}"),
+            Err(err) => eprintln!("{}", t!("跳过：{err}", "Skipped: {err}")),
         }
     }
     Ok((emails, filed))
@@ -194,7 +212,7 @@ fn parse_args() -> Result<Args, String> {
     let mut ai = AiSettings {
         conn: AiConnection::default(),
         allow_unverified: false,
-        ui_lang: "zh-CN".into(),
+        ui_lang: None,
         my_name: None,
         autopilot: false,
     };
@@ -204,7 +222,8 @@ fn parse_args() -> Result<Args, String> {
     let mut api_key_login: Option<bool> = None;
     let mut it = std::env::args().skip(1);
     let value = |it: &mut std::iter::Skip<std::env::Args>, flag: &str| {
-        it.next().ok_or_else(|| format!("{flag} 需要一个值"))
+        it.next()
+            .ok_or_else(|| t!("{flag} 需要一个值", "{flag} needs a value"))
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -230,7 +249,12 @@ fn parse_args() -> Result<Args, String> {
                     "claude" => ConnKind::Claude,
                     "ollama" => ConnKind::Ollama,
                     "codex" => ConnKind::Codex,
-                    other => return Err(format!("不支持的 --backend：{other}")),
+                    other => {
+                        return Err(t!(
+                            "不支持的 --backend：{other}",
+                            "Unsupported --backend: {other}"
+                        ));
+                    }
                 })
             }
             "--model" => model = Some(value(&mut it, "--model")?),
@@ -238,11 +262,16 @@ fn parse_args() -> Result<Args, String> {
                 api_key_login = Some(match value(&mut it, "--login")?.as_str() {
                     "api-key" => true,
                     "subscription" => false,
-                    other => return Err(format!("不支持的 --login：{other}")),
+                    other => {
+                        return Err(t!(
+                            "不支持的 --login：{other}",
+                            "Unsupported --login: {other}"
+                        ));
+                    }
                 })
             }
             "--allow-unverified" => ai.allow_unverified = true,
-            "--ui-lang" => ai.ui_lang = value(&mut it, "--ui-lang")?,
+            "--ui-lang" => ai.ui_lang = Some(value(&mut it, "--ui-lang")?),
             "--my-name" => ai.my_name = Some(value(&mut it, "--my-name")?),
             "--autopilot" => ai.autopilot = true,
             "--selftest" => selftest = true,
@@ -251,7 +280,12 @@ fn parse_args() -> Result<Args, String> {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
-            other => return Err(format!("未知参数：{other}\n{USAGE}")),
+            other => {
+                return Err(t!(
+                    "未知参数：{other}\n{USAGE}",
+                    "Unknown argument: {other}\n{USAGE}"
+                ));
+            }
         }
     }
     if backend.is_some() || model.is_some() || api_key_login.is_some() {
@@ -287,7 +321,10 @@ fn parse_args() -> Result<Args, String> {
     }
     let (emails, ids): (Vec<Email>, Vec<String>) = emails.into_iter().unzip();
     let draft = match draft_path {
-        Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| format!("无法读取 {p}：{e}"))?),
+        Some(p) => Some(
+            std::fs::read_to_string(&p)
+                .map_err(|e| t!("无法读取 {p}：{e}", "Cannot read {p}: {e}"))?,
+        ),
         None => None,
     };
     Ok(Args {
@@ -323,6 +360,7 @@ fn attach_parent_console() {
 fn main() {
     #[cfg(windows)]
     attach_parent_console();
+    lang::init(settings::Settings::load().language());
     // 卸载程序调用：清理后立即退出，不打开窗口。
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some(uninstall::FLAG) {
@@ -330,7 +368,13 @@ fn main() {
         match uninstall::run(remove_data) {
             Ok(()) => std::process::exit(0),
             Err(e) => {
-                eprintln!("卸载清理未完成：{e}");
+                eprintln!(
+                    "{}",
+                    t!(
+                        "卸载清理未完成：{e}",
+                        "Uninstall cleanup did not finish: {e}"
+                    )
+                );
                 std::process::exit(1);
             }
         }
@@ -341,7 +385,7 @@ fn main() {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("错误：{e}");
+            eprintln!("{}", t!("错误：{e}", "Error: {e}"));
             std::process::exit(2);
         }
     };
@@ -355,7 +399,13 @@ fn main() {
         Some(Ok(instance::Start::AlreadyRunning)) => return,
         Some(Ok(instance::Start::First(guard))) => Some(guard),
         Some(Err(e)) => {
-            eprintln!("无法确认 Letterdesk 是否已在运行：{e}");
+            eprintln!(
+                "{}",
+                t!(
+                    "无法确认 {APP_NAME} 是否已在运行：{e}",
+                    "Cannot tell whether {APP_NAME} is already running: {e}"
+                )
+            );
             None
         }
         None => None,
@@ -365,7 +415,14 @@ fn main() {
         if let Some(ready) = update::ready_at_startup() {
             match update::launch(&ready, update::How::Startup { hidden }) {
                 Ok(()) => return,
-                Err(e) => eprintln!("无法安装更新 {}：{e}", ready.version),
+                Err(e) => eprintln!(
+                    "{}",
+                    t!(
+                        "无法安装更新 {}：{e}",
+                        "Cannot install update {}: {e}",
+                        ready.version
+                    )
+                ),
             }
         }
         update::start();
@@ -373,7 +430,7 @@ fn main() {
     ARGS.set(args).expect("args set once");
 
     let window = WindowBuilder::new()
-        .with_title("Letterdesk")
+        .with_title(APP_NAME)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         // 开机自启时只在托盘中运行，点托盘图标再显示窗口。
         .with_visible(!(hidden && tray::SUPPORTED))
@@ -474,11 +531,14 @@ fn App() -> Element {
                     }
                     None
                 }
-                update::Outcome::UpToDate => Some(format!(
-                    "已是最新版本（Letterdesk {}）。",
+                update::Outcome::UpToDate => Some(t!(
+                    "已是最新版本（{APP_NAME} {}）。",
+                    "You have the latest version ({APP_NAME} {}).",
                     update::current()
                 )),
-                update::Outcome::Failed(e) => Some(format!("检查更新失败：{e}")),
+                update::Outcome::Failed(e) => {
+                    Some(t!("检查更新失败：{e}", "Could not check for updates: {e}"))
+                }
             };
             if let Some(note) = note.filter(|_| checked.manual) {
                 update_note.set(Some(note));
@@ -538,19 +598,19 @@ fn App() -> Element {
             if let Some(ready) = update_ready().filter(|_| !update_later()) {
                 div { class:"update-bar", role:"status",
                     div { class:"update-text",
-                        strong { "Letterdesk {ready.version} 已下载" }
-                        span { "现在重启即可更新；窗口关到托盘后也会自动安装。" }
+                        strong { {t!("{APP_NAME} {} 已下载", "{APP_NAME} {} is ready", ready.version)} }
+                        span { {tr("现在重启即可更新；窗口关到托盘后也会自动安装。", "Restart now to update, or it installs on its own while the window is closed to the tray.")} }
                         if let Some(e) = update_error() { span { class:"update-error", "{e}" } }
                     }
                     button { class:"primary", onclick:move |_| {
                         if let Err(e) = update::restart_now(&ready, update::How::Restart) { update_error.set(Some(e)); }
-                    }, "重启并更新" }
-                    button { class:"ghost", onclick:move |_| update_later.set(true), "稍后" }
+                    }, {tr("重启并更新", "Restart and update")} }
+                    button { class:"ghost", onclick:move |_| update_later.set(true), {tr("稍后", "Later")} }
                 }
             } else if let Some(note) = update_note() {
                 div { class:"update-bar", role:"status",
                     div { class:"update-text", span { "{note}" } }
-                    button { class:"ghost", onclick:move |_| update_note.set(None), "关闭" }
+                    button { class:"ghost", onclick:move |_| update_note.set(None), {tr("关闭", "Close")} }
                 }
             }
         }
@@ -641,8 +701,14 @@ fn MailboxSession(
         let mut notes = Vec::new();
         for (source, state) in data.sources.iter().zip(&states) {
             if let Err(e) = state {
-                let label = source.account.as_ref().map_or("当前邮箱", |a| a.address());
-                notes.push(format!("{label} 的未读状态读取失败：{e}"));
+                let label = source
+                    .account
+                    .as_ref()
+                    .map_or(tr("当前邮箱", "This mailbox"), |a| a.address());
+                notes.push(t!(
+                    "{label} 的未读状态读取失败：{e}",
+                    "Could not read unread state for {label}: {e}"
+                ));
             }
         }
         let flags: Vec<bool> = mail
@@ -706,8 +772,16 @@ fn MailboxSession(
                     read_revision += 1;
                     sync_status.set(None);
                 }
-                Ok(Err(e)) => sync_status.set(Some(format!("标为已读失败：{e}"))),
-                Err(_) => sync_status.set(Some("标为已读的后台任务意外结束".into())),
+                Ok(Err(e)) => {
+                    sync_status.set(Some(t!("标为已读失败：{e}", "Could not mark as read: {e}")))
+                }
+                Err(_) => sync_status.set(Some(
+                    tr(
+                        "标为已读的后台任务意外结束",
+                        "Marking as read stopped unexpectedly",
+                    )
+                    .into(),
+                )),
             }
             syncing.set(false);
         });
@@ -752,13 +826,28 @@ fn MailboxSession(
                     revision += 1;
                     folder_status.set(Some((
                         None,
-                        format!("已从“{}”移回收件箱，可在按人列表中找到。", folder.label()),
+                        t!(
+                            "已从“{}”移回收件箱，可在按人列表中找到。",
+                            "Moved from {} back to the inbox. You can find it in the people list.",
+                            folder.label()
+                        ),
                     )));
                 }
-                Ok(Err(e)) => folder_status.set(Some((Some(key), format!("移回收件箱失败：{e}")))),
-                Err(_) => {
-                    folder_status.set(Some((Some(key), "移回收件箱的后台任务意外结束".into())))
-                }
+                Ok(Err(e)) => folder_status.set(Some((
+                    Some(key),
+                    t!(
+                        "移回收件箱失败：{e}",
+                        "Could not move back to the inbox: {e}"
+                    ),
+                ))),
+                Err(_) => folder_status.set(Some((
+                    Some(key),
+                    tr(
+                        "移回收件箱的后台任务意外结束",
+                        "Moving back to the inbox stopped unexpectedly",
+                    )
+                    .into(),
+                ))),
             }
             syncing.set(false);
         });
@@ -796,23 +885,34 @@ fn MailboxSession(
                             if r.downloaded > 0 {
                                 match load_mailbox(dir) {
                                     Ok(messages) => updates.push((i, messages)),
-                                    Err(e) => errors.push(format!("{}：{e}", account.address())),
+                                    Err(e) => {
+                                        errors.push(t!("{}：{e}", "{}: {e}", account.address()))
+                                    }
                                 }
                             }
                         }
-                        Err(e) => errors.push(format!("{}：{e}", account.address())),
+                        Err(e) => errors.push(t!("{}：{e}", "{}: {e}", account.address())),
                     }
                 }
                 let mut status = if found == 0 {
-                    "服务器上也没有找到。".to_owned()
+                    tr(
+                        "服务器上也没有找到。",
+                        "Nothing found on the server either.",
+                    )
+                    .to_owned()
                 } else {
-                    format!(
+                    t!(
                         "服务器上找到 {found} 封（每个邮箱最多取最新 {} 封），新下载 {downloaded} 封。",
+                        "Found {found} on the server (newest {} per mailbox at most), downloaded {downloaded} new.",
                         mail_sync::SERVER_SEARCH_LIMIT
                     )
                 };
                 if !errors.is_empty() {
-                    status.push_str(&format!("搜索失败：{}", errors.join(" · ")));
+                    status.push_str(&t!(
+                        "搜索失败：{}",
+                        " Search failed: {}",
+                        errors.join(" · ")
+                    ));
                 }
                 let _ = tx.send((updates, status));
             });
@@ -838,7 +938,14 @@ fn MailboxSession(
                     }
                     server_status.set(Some((asked, status)));
                 }
-                Err(_) => server_status.set(Some((asked, "后台任务意外结束".into()))),
+                Err(_) => server_status.set(Some((
+                    asked,
+                    tr(
+                        "后台任务意外结束",
+                        "The background task stopped unexpectedly",
+                    )
+                    .into(),
+                ))),
             }
             syncing.set(false);
         });
@@ -854,7 +961,7 @@ fn MailboxSession(
             return;
         }
         syncing.set(true);
-        sync_status.set(Some("正在同步……".into()));
+        sync_status.set(Some(tr("正在同步……", "Syncing…").into()));
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
@@ -891,10 +998,10 @@ fn MailboxSession(
                             updates.push((i, (result.messages, result.filed), unread));
                             result.status
                         }
-                        Err(e) => format!("同步失败：{e}"),
+                        Err(e) => t!("同步失败：{e}", "Sync failed: {e}"),
                     };
                     statuses.push(if sources.len() > 1 {
-                        format!("{}：{status}", account.address())
+                        t!("{}：{status}", "{}: {status}", account.address())
                     } else {
                         status
                     });
@@ -955,15 +1062,24 @@ fn MailboxSession(
                             Ok(true) => {}
                             Ok(false) => {
                                 *open = None;
-                                status.push_str("；正在编辑的新邮件已在其他设备发出或删除");
+                                status.push_str(tr("；正在编辑的新邮件已在其他设备发出或删除", "; the new message you were editing was sent or deleted on another device"));
                             }
-                            Err(e) => status.push_str(&format!("；读取新邮件草稿失败：{e}")),
+                            Err(e) => status.push_str(&t!(
+                                "；读取新邮件草稿失败：{e}",
+                                "; could not read new message drafts: {e}"
+                            )),
                         }
                     }
                     drop(open);
                     sync_status.set(Some(status));
                 }
-                Err(_) => sync_status.set(Some("同步失败：后台任务意外结束".into())),
+                Err(_) => sync_status.set(Some(
+                    tr(
+                        "同步失败：后台任务意外结束",
+                        "Sync failed: the background task stopped unexpectedly",
+                    )
+                    .into(),
+                )),
             }
             syncing.set(false);
         });
@@ -1181,7 +1297,7 @@ fn MailboxSession(
                 on_sent:move |_|sync.call((LoginMode::Interactive,None)) } }
         });
         let account_label = if profiles.len() > 1 {
-            Some("全部邮箱".to_owned())
+            Some(tr("全部邮箱", "All mailboxes").to_owned())
         } else {
             collection.peek().sources[0]
                 .account
@@ -1204,12 +1320,12 @@ fn MailboxSession(
                 if calendar_open() {
                     calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), revision: revision(), managed }
                 }
-                aside { class:"conv-col", hidden: calendar_open(), aria_label:"邮箱",
+                aside { class:"conv-col", hidden: calendar_open(), aria_label: tr("邮箱", "Mailbox"),
                     div { class:"sync-bar",
                         if can_sync {
                             button { class:"ghost small", disabled:busy, onclick: move |_| empty_sync.call(LoginMode::Interactive),
                                 Glyph { icon: Icon::Sync }
-                                if syncing() { "同步中…" } else { "同步" } }
+                                if syncing() { {tr("同步中…", "Syncing…")} } else { {tr("同步", "Sync")} } }
                         }
                         div { class:"sync-details",
                             if let Some(label) = &account_label { span { class:"ai-note account-address", title:"{label}", "{label}" } }
@@ -1223,7 +1339,7 @@ fn MailboxSession(
                             on_pick: move |k| folder_pick.set(Some(k)),
                             on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
                     } else {
-                        div { class:"empty-list", "还没有对话。收到或发出的邮件会按联系人列在这里。" }
+                        div { class:"empty-list", {tr("还没有对话。收到或发出的邮件会按联系人列在这里。", "No conversations yet. Mail you send and receive is listed here by person.")} }
                     }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
@@ -1244,7 +1360,7 @@ fn MailboxSession(
                     }
                 }
                 if let Some(panel) = panel {
-                    section { class:"compose", hidden:calendar_open(), inert:syncing().then_some(""), aria_label:"新邮件",
+                    section { class:"compose", hidden:calendar_open(), inert:syncing().then_some(""), aria_label: tr("新邮件", "New message"),
                         {panel}
                     }
                 }
@@ -1306,16 +1422,16 @@ fn MailRail(
     on_settings: EventHandler<()>,
 ) -> Element {
     rsx! {
-        nav { class: "rail", aria_label: "主导航",
+        nav { class: "rail", aria_label: tr("主导航", "Main navigation"),
             button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
                 aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
-                Glyph { icon: Icon::Mail } span { "邮件" } }
+                Glyph { icon: Icon::Mail } span { {tr("邮件", "Mail")} } }
             button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
                 aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
-                Glyph { icon: Icon::Calendar } span { "日历" } }
+                Glyph { icon: Icon::Calendar } span { {tr("日历", "Calendar")} } }
             if !selftest {
-                button { class:"rail-item settings-trigger", title:"邮箱账号与 AI 设置", onclick:move |_| on_settings.call(()),
-                    Glyph { icon: Icon::Settings } span { "设置" } }
+                button { class:"rail-item settings-trigger", title: tr("邮箱账号、AI 与语言设置", "Mail accounts, AI and language settings"), onclick:move |_| on_settings.call(()),
+                    Glyph { icon: Icon::Settings } span { {tr("设置", "Settings")} } }
             }
         }
     }
@@ -1325,9 +1441,9 @@ fn MailRail(
 #[component]
 fn ComposeButton(disabled: bool, on_compose: EventHandler<()>) -> Element {
     rsx! {
-        button { class: "primary small compose-button", disabled, title: "写新邮件（C）",
+        button { class: "primary small compose-button", disabled, title: tr("写新邮件（C）", "New message (C)"),
             onclick: move |_| on_compose.call(()),
-            Glyph { icon: Icon::Compose } span { "写信" } }
+            Glyph { icon: Icon::Compose } span { {tr("写信", "Compose")} } }
     }
 }
 
@@ -1549,7 +1665,13 @@ fn MailboxView(
             if save_editors(false).await {
                 open_new(draft, None);
             } else {
-                save_error.set(Some("保存当前草稿失败，未能打开邮件链接".into()));
+                save_error.set(Some(
+                    tr(
+                        "保存当前草稿失败，未能打开邮件链接",
+                        "Could not save the current draft, so the email link was not opened",
+                    )
+                    .into(),
+                ));
             }
         });
     });
@@ -1631,15 +1753,15 @@ fn MailboxView(
                                     if save_editors(false).await {
                                         on_sync.call(LoginMode::Interactive);
                                     } else {
-                                        save_error.set(Some("读取写信框失败，请重试同步".into()));
+                                        save_error.set(Some(tr("读取写信框失败，请重试同步", "Could not read the editor. Please try syncing again").into()));
                                     }
                                 });
                             },
                             Glyph { icon: Icon::Sync }
-                            if syncing { "同步中…" } else { "同步" }
+                            if syncing { {tr("同步中…", "Syncing…")} } else { {tr("同步", "Sync")} }
                         } }
                         div {class:"sync-details",
-                            if !origins.is_empty() { span { class:"ai-note account-address", "全部邮箱" } } else if let Some(account)=&session.peek().account {
+                            if !origins.is_empty() { span { class:"ai-note account-address", {tr("全部邮箱", "All mailboxes")} } } else if let Some(account)=&session.peek().account {
                                 span { class:"ai-note account-address", title:account.address(), "{account.address()}" }
                             }
                             if let Some(s) = sync_status.as_ref() {
@@ -1653,7 +1775,7 @@ fn MailboxView(
                                     if compose.peek().is_some() { return; }
                                     spawn(async move {
                                         if save_editors(false).await { open_new(Default::default(), None); }
-                                        else { save_error.set(Some("保存当前回信失败，请重试".into())); }
+                                        else { save_error.set(Some(tr("保存当前回信失败，请重试", "Could not save the current reply. Please try again").into())); }
                                     });
                                 },
                             }
@@ -1665,13 +1787,13 @@ fn MailboxView(
                     Glyph { icon: Icon::Search }
                     input {
                         key: "{search_input}", id: "ld-search", r#type: "search",
-                        placeholder: "搜索邮件  /", aria_label: "搜索本机邮件",
+                        placeholder: tr("搜索邮件  /", "Search mail  /"), aria_label: tr("搜索本机邮件", "Search mail on this computer"),
                         initial_value: "{search_query.peek()}",
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
                     }
                     if !search_query().is_empty() {
-                        button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, "清除" }
+                        button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }
                     }
                 }
                 if let Some(folder) = folder_view() {
@@ -1706,7 +1828,7 @@ fn MailboxView(
                                 if save_editors(false).await {
                                     on_search_server.call(search_query.peek().clone());
                                 } else {
-                                    save_error.set(Some("保存当前草稿失败，未在服务器上搜索".into()));
+                                    save_error.set(Some(tr("保存当前草稿失败，未在服务器上搜索", "Could not save the current draft, so the server was not searched").into()));
                                 }
                             });
                         },
@@ -1727,7 +1849,7 @@ fn MailboxView(
                                 if save_editors(false).await {
                                     on_restore.call(k);
                                 } else {
-                                    save_error.set(Some("保存当前草稿失败，未移回收件箱".into()));
+                                    save_error.set(Some(tr("保存当前草稿失败，未移回收件箱", "Could not save the current draft, so nothing was moved back to the inbox").into()));
                                 }
                             });
                         },
@@ -1751,7 +1873,7 @@ fn MailboxView(
                             if save_editors(false).await {
                                 open_new(draft, Some(source));
                             } else {
-                                save_error.set(Some("保存当前草稿失败，未能打开转发".into()));
+                                save_error.set(Some(tr("保存当前草稿失败，未能打开转发", "Could not save the current draft, so forwarding was not opened").into()));
                             }
                         });
                     },
@@ -1776,23 +1898,23 @@ fn MailboxView(
                 }
             }
             if let Some(panel) = new_panel {
-                section { class: "compose", inert: syncing.then_some(""), aria_label: "新邮件", hidden: calendar_open(), {panel} }
+                section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(), {panel} }
             } else {
             // 查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
             section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
-                h2 { "回复 {active_email.from.display_name()}" }
-                if let Some(address) = origins.get(active) { div {class:"meta", "发件邮箱 {address}"} }
+                h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
+                if let Some(address) = origins.get(active) { div {class:"meta", {t!("发件邮箱 {address}", "From {address}")}} }
                 if let Some(err) = save_error.read().as_ref() {
-                    div { class: "send-status error", "本地草稿保存失败：{err}" }
+                    div { class: "send-status error", {t!("本地草稿保存失败：{err}", "Could not save the local draft: {err}")} }
                 }
-                if let Err(e) = &*copies.read() { div { class:"send-status error", "读取本地副本失败：{e}" } }
+                if let Err(e) = &*copies.read() { div { class:"send-status error", {t!("读取本地副本失败：{e}", "Could not read local copies: {e}")} } }
                 if let Ok(Some(items)) = &*copies.read() {
                     for (id, copy) in items.clone() {
                         details { key: "{id}",
-                            summary { "本地草稿副本" }
-                            if let Some(address) = &copy.sender { div { "发件地址 {address}" } }
-                            div { "收件人 {copy.to}" }
-                            div { "抄送 {copy.cc}" }
+                            summary { {tr("本地草稿副本", "Local draft copy")} }
+                            if let Some(address) = &copy.sender { div { {t!("发件地址 {address}", "From {address}")} } }
+                            div { {t!("收件人 {}", "To {}", copy.to)} }
+                            div { {t!("抄送 {}", "Cc {}", copy.cc)} }
                             pre { "{html::html_to_text(&copy.html)}" }
                             button { class:"ghost small", disabled: sending() || syncing, onclick: {
                                 let parent = active_id.clone();
@@ -1818,7 +1940,7 @@ fn MailboxView(
                                         }
                                     });
                                 }
-                            }, "使用这份副本" }
+                            }, {tr("使用这份副本", "Use this copy")} }
                         }
                     }
                 }

@@ -30,7 +30,9 @@ pub(crate) fn extract_json(text: &str) -> Result<Value, AiError> {
     {
         return Ok(v);
     }
-    Err(AiError::InvalidOutput("输出中没有 JSON 对象".into()))
+    Err(AiError::InvalidOutput(
+        mail_core::i18n::tr("输出中没有 JSON 对象", "The output contains no JSON object").into(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -90,7 +92,10 @@ fn collapse(s: &str) -> String {
 pub(crate) fn analysis(value: Value, email: &Email) -> Result<Analysis, AiError> {
     let raw: RawAnalysis = serde_json::from_value(value).map_err(invalid)?;
     if raw.questions.len() > 6 {
-        return Err(invalid("问题超过 6 个"));
+        return Err(invalid(mail_core::i18n::tr(
+            "问题超过 6 个",
+            "more than 6 questions",
+        )));
     }
     let body = collapse(&email.body);
     let mut ids = HashSet::new();
@@ -98,20 +103,32 @@ pub(crate) fn analysis(value: Value, email: &Email) -> Result<Analysis, AiError>
     for q in raw.questions {
         let id = q.id.trim().to_string();
         if id.is_empty() || !ids.insert(id.clone()) {
-            return Err(invalid(format!("问题编号为空或重复：{id:?}")));
+            return Err(invalid(mail_core::t!(
+                "问题编号为空或重复：{id:?}",
+                "empty or repeated question id: {id:?}"
+            )));
         }
         if q.ask.trim().is_empty() {
-            return Err(invalid(format!("问题 {id} 没有内容")));
+            return Err(invalid(mail_core::t!(
+                "问题 {id} 没有内容",
+                "question {id} is empty"
+            )));
         }
         if q.options.is_empty() || q.options.len() > 5 {
-            return Err(invalid(format!("问题 {id} 的选项数量不在 1 到 5 之间")));
+            return Err(invalid(mail_core::t!(
+                "问题 {id} 的选项数量不在 1 到 5 之间",
+                "question {id} does not have 1 to 5 options"
+            )));
         }
         let mut option_ids = HashSet::new();
         let mut options = Vec::new();
         for o in q.options {
             let oid = o.id.trim().to_string();
             if oid.is_empty() || !option_ids.insert(oid.clone()) || o.label.trim().is_empty() {
-                return Err(invalid(format!("问题 {id} 的选项编号或文字无效")));
+                return Err(invalid(mail_core::t!(
+                    "问题 {id} 的选项编号或文字无效",
+                    "question {id} has an invalid option id or label"
+                )));
             }
             options.push(Choice {
                 id: oid,
@@ -284,7 +301,10 @@ pub(crate) fn draft(value: Value) -> Result<Draft, AiError> {
     let raw: RawDraft = serde_json::from_value(value).map_err(invalid)?;
     let body = raw.body.trim().to_string();
     if body.is_empty() {
-        return Err(invalid("草稿正文为空"));
+        return Err(invalid(mail_core::i18n::tr(
+            "草稿正文为空",
+            "the draft body is empty",
+        )));
     }
     Ok(Draft {
         body,

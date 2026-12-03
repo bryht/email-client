@@ -19,7 +19,10 @@ pub fn run(remove_data: bool) -> Result<(), String> {
     let mut errors = Vec::new();
     #[cfg(windows)]
     if let Err(e) = crate::tray::autostart::set(false) {
-        errors.push(format!("取消开机启动失败：{e}"));
+        errors.push(t!(
+            "取消开机启动失败：{e}",
+            "Could not turn off start at sign-in: {e}"
+        ));
     }
     if remove_data {
         let accounts: Vec<(String, PathBuf)> = crate::accounts::Accounts::load()
@@ -55,7 +58,10 @@ fn remove(
     let mut errors = Vec::new();
     for (address, _) in accounts {
         if let Err(e) = forget(store, address) {
-            errors.push(format!("{address} 的凭据：{e}"));
+            errors.push(t!(
+                "{address} 的凭据：{e}",
+                "Credentials for {address}: {e}"
+            ));
         }
     }
     for dir in [data_root, config_dir].into_iter().flatten() {

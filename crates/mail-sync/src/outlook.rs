@@ -138,7 +138,10 @@ impl OutlookClient {
             .map_err(|e| SyncError::Protocol(e.to_string()))?;
         if status != 200 {
             let code = body["error"]["code"].as_str().unwrap_or("unknown");
-            return Err(SyncError::Protocol(format!("Graph 返回 {status}：{code}")));
+            return Err(SyncError::Protocol(mail_core::t!(
+                "Graph 返回 {status}：{code}",
+                "Graph returned {status}: {code}"
+            )));
         }
         Ok(body)
     }
@@ -246,7 +249,11 @@ impl OutlookClient {
             Ok(None)
         } else {
             Err(SyncError::Protocol(
-                "delta 响应既没有 nextLink 也没有 deltaLink".into(),
+                mail_core::i18n::tr(
+                    "delta 响应既没有 nextLink 也没有 deltaLink",
+                    "the delta response has neither nextLink nor deltaLink",
+                )
+                .into(),
             ))
         }
     }
@@ -277,13 +284,14 @@ impl OutlookClient {
                 200 => {}
                 401 | 403 => {
                     return Err(SyncError::Auth(
-                        "此账号尚未授权读取日历，请在“设置 › 邮箱账号”中重新连接".into(),
+                        mail_core::i18n::tr("此账号尚未授权读取日历，请在“设置 › 邮箱账号”中重新连接", "This account hasn't allowed calendar access yet. Reconnect it in Settings › Mail accounts").into(),
                     ));
                 }
                 _ => {
                     let code = page["error"]["code"].as_str().unwrap_or("unknown");
-                    return Err(SyncError::Protocol(format!(
-                        "读取日历失败（HTTP {status}：{code}）"
+                    return Err(SyncError::Protocol(mail_core::t!(
+                        "读取日历失败（HTTP {status}：{code}）",
+                        "Could not read the calendar (HTTP {status}: {code})"
                     )));
                 }
             }
@@ -313,8 +321,9 @@ impl OutlookClient {
         match status {
             200 => Ok(true),
             404 => Ok(false),
-            _ => Err(SyncError::Protocol(format!(
-                "读取文件夹 {folder} 失败（HTTP {status}）"
+            _ => Err(SyncError::Protocol(mail_core::t!(
+                "读取文件夹 {folder} 失败（HTTP {status}）",
+                "Could not read folder {folder} (HTTP {status})"
             ))),
         }
     }
@@ -330,10 +339,15 @@ impl OutlookClient {
         match status {
             200 | 201 => Ok(()),
             404 => Err(SyncError::Protocol(
-                "邮件已不在原来的文件夹，请同步后重试".into(),
+                mail_core::i18n::tr(
+                    "邮件已不在原来的文件夹，请同步后重试",
+                    "The message is no longer in its folder. Sync and try again",
+                )
+                .into(),
             )),
-            _ => Err(SyncError::Protocol(format!(
+            _ => Err(SyncError::Protocol(mail_core::t!(
                 "移回收件箱失败（HTTP {status} {}）",
+                "Could not move back to the inbox (HTTP {status} {})",
                 body["error"]["code"]
             ))),
         }
@@ -352,19 +366,30 @@ impl OutlookClient {
             200 | 201 => {}
             401 | 403 => {
                 return Err(SyncError::Auth(
-                    "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接".into(),
+                    mail_core::i18n::tr(
+                        "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
+                        "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
+                    )
+                    .into(),
                 ));
             }
             _ => {
                 let code = body["error"]["code"].as_str().unwrap_or("unknown");
-                return Err(SyncError::Protocol(format!(
-                    "加入日历失败（HTTP {status}：{code}）"
+                return Err(SyncError::Protocol(mail_core::t!(
+                    "加入日历失败（HTTP {status}：{code}）",
+                    "Adding the event failed (HTTP {status}: {code})"
                 )));
             }
         }
-        let id = body["id"]
-            .as_str()
-            .ok_or_else(|| SyncError::Protocol("加入日历的响应中没有事件 id".into()))?;
+        let id = body["id"].as_str().ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "加入日历的响应中没有事件 id",
+                    "The calendar response has no event id",
+                )
+                .into(),
+            )
+        })?;
         // 正常情况下响应与请求同为 UTC；万一换了时区，就按请求的时间记录。
         Ok(parse_event(&body).unwrap_or_else(|| CalendarEvent {
             id: id.to_owned(),
@@ -389,16 +414,21 @@ impl OutlookClient {
         if matches!(status, 200 | 204) {
             Ok(())
         } else {
-            Err(SyncError::Protocol(format!(
-                "更新已读状态失败（HTTP {status}）"
+            Err(SyncError::Protocol(mail_core::t!(
+                "更新已读状态失败（HTTP {status}）",
+                "Could not update the read state (HTTP {status})"
             )))
         }
     }
 
     /// 下载一封邮件的 MIME 原文。
     pub fn download(&mut self, id: &str) -> Result<Vec<u8>, SyncError> {
-        self.download_if_present(id)?
-            .ok_or_else(|| SyncError::Protocol(format!("邮件 {id} 已删除")))
+        self.download_if_present(id)?.ok_or_else(|| {
+            SyncError::Protocol(mail_core::t!(
+                "邮件 {id} 已删除",
+                "Message {id} was deleted"
+            ))
+        })
     }
 
     /// 分页列表和下载不是同一次请求，中途移走或删除的邮件可能已不存在。
@@ -410,8 +440,9 @@ impl OutlookClient {
             return Ok(None);
         }
         if res.status().as_u16() != 200 {
-            return Err(SyncError::Protocol(format!(
+            return Err(SyncError::Protocol(mail_core::t!(
                 "下载邮件 {id} 失败：{}",
+                "Could not download message {id}: {}",
                 res.status()
             )));
         }
@@ -451,7 +482,12 @@ impl OutlookClient {
                     .header("Authorization", &auth)
                     .header(
                         "If-Match",
-                        etag.ok_or_else(|| SyncError::Protocol("缺少草稿版本".into()))?,
+                        etag.ok_or_else(|| {
+                            SyncError::Protocol(
+                                mail_core::i18n::tr("缺少草稿版本", "The draft version is missing")
+                                    .into(),
+                            )
+                        })?,
                     )
                     .call(),
                 "PATCH" => {
@@ -459,7 +495,12 @@ impl OutlookClient {
                     if let Some(etag) = etag {
                         req = req.header("If-Match", etag);
                     }
-                    req.send_json(body.ok_or_else(|| SyncError::Protocol("缺少草稿内容".into()))?)
+                    req.send_json(body.ok_or_else(|| {
+                        SyncError::Protocol(
+                            mail_core::i18n::tr("缺少草稿内容", "The draft content is missing")
+                                .into(),
+                        )
+                    })?)
                 }
                 _ => {
                     let req = self.agent.post(url).header("Authorization", &auth);
@@ -530,9 +571,16 @@ impl OutlookClient {
         };
         match status {
             200 | 201 | 204 => Ok(body["@odata.etag"].as_str().map(String::from)),
-            404 | 412 => Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into())),
-            _ => Err(SyncError::Protocol(format!(
+            404 | 412 => Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "邮箱草稿已改变，请重新同步",
+                    "The draft changed in the mailbox. Please sync again",
+                )
+                .into(),
+            )),
+            _ => Err(SyncError::Protocol(mail_core::t!(
                 "保存邮箱草稿失败 {status} {}",
+                "Could not save the mailbox draft {status} {}",
                 body["error"]["code"]
             ))),
         }
@@ -563,8 +611,9 @@ impl OutlookClient {
                         Some(&json!({})),
                     )?;
                     if status != 201 && status != 200 {
-                        return Err(SyncError::Protocol(format!(
+                        return Err(SyncError::Protocol(mail_core::t!(
                             "无法创建转发草稿：{status} {}",
+                            "Cannot create the forward draft: {status} {}",
                             created["error"]["code"]
                         )));
                     }
@@ -589,9 +638,16 @@ impl OutlookClient {
         };
         match status {
             200 | 201 | 204 => Ok(body["@odata.etag"].as_str().map(String::from)),
-            404 | 412 => Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into())),
-            _ => Err(SyncError::Protocol(format!(
+            404 | 412 => Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "邮箱草稿已改变，请重新同步",
+                    "The draft changed in the mailbox. Please sync again",
+                )
+                .into(),
+            )),
+            _ => Err(SyncError::Protocol(mail_core::t!(
                 "保存邮箱草稿失败 {status} {}",
+                "Could not save the mailbox draft {status} {}",
                 body["error"]["code"]
             ))),
         }
@@ -612,8 +668,9 @@ impl OutlookClient {
             Some(&json!({})),
         )?;
         if status != 201 && status != 200 {
-            return Err(SyncError::Protocol(format!(
+            return Err(SyncError::Protocol(mail_core::t!(
                 "无法生成回复草稿：{status} {}",
+                "Cannot create the reply draft: {status} {}",
                 created["error"]["code"]
             )));
         }
@@ -630,8 +687,9 @@ impl OutlookClient {
             Some(&patch),
         )?;
         if status != 200 {
-            return Err(SyncError::Protocol(format!(
+            return Err(SyncError::Protocol(mail_core::t!(
                 "无法保存回复草稿：{status} {}",
+                "Cannot save the reply draft: {status} {}",
                 body["error"]["code"]
             )));
         }
@@ -689,7 +747,9 @@ impl OutlookClient {
         draft: &ReplyDraft,
     ) -> Result<SendReport, SyncError> {
         if draft.to.is_empty() && draft.cc.is_empty() {
-            return Err(SyncError::Protocol("新邮件没有收件人".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr("新邮件没有收件人", "The new message has no recipients").into(),
+            ));
         }
         let mut fields = Self::draft_fields(draft);
         fields["subject"] = json!(subject.trim());
@@ -703,8 +763,9 @@ impl OutlookClient {
             )?,
         };
         if status != 201 && status != 200 {
-            return Err(SyncError::Protocol(format!(
+            return Err(SyncError::Protocol(mail_core::t!(
                 "无法创建新邮件草稿：{status} {}",
+                "Cannot create the new message draft: {status} {}",
                 created["error"]["code"]
             )));
         }
@@ -716,8 +777,9 @@ impl OutlookClient {
                 Some(&fields),
             )?;
             if status != 200 {
-                return Err(SyncError::Protocol(format!(
+                return Err(SyncError::Protocol(mail_core::t!(
                     "无法保存转发草稿：{status} {}",
+                    "Cannot save the forward draft: {status} {}",
                     body["error"]["code"]
                 )));
             }
@@ -743,18 +805,22 @@ impl OutlookClient {
         let error = match self.call("POST", &url, None) {
             Ok((202, _)) | Ok((200, _)) => return SendStatus::Sent,
             Ok((status, body)) if status < 500 => {
-                return SendStatus::NotSent(format!(
+                return SendStatus::NotSent(mail_core::t!(
                     "服务器拒绝发送：{status} {}",
+                    "The server refused to send: {status} {}",
                     body["error"]["code"]
                 ));
             }
-            Ok((status, _)) => format!("服务器返回 {status}"),
+            Ok((status, _)) => mail_core::t!("服务器返回 {status}", "The server returned {status}"),
             Err(e) => e.to_string(),
         };
         match self.find_sent(message_id) {
             Ok(true) => SendStatus::SentConfirmedAfterError,
             Ok(false) => SendStatus::NotSent(error),
-            Err(e) => SendStatus::MaybeSent(format!("{error}；核对“已发送”也失败：{e}")),
+            Err(e) => SendStatus::MaybeSent(mail_core::t!(
+                "{error}；核对“已发送”也失败：{e}",
+                "{error}; checking Sent Items also failed: {e}"
+            )),
         }
     }
 

@@ -1,4 +1,5 @@
 //! 将邮箱草稿与原信关联，在用户同步邮箱时交换本地和远端版本。
+use crate::lang::tr;
 use crate::{html, reply};
 use mail_core::Email;
 use mail_store::compose::{self as new_drafts, NewDraft, PublishedNew, RemoteNew};
@@ -198,7 +199,10 @@ pub type ForwardSource = (Email, Vec<u8>, String);
 pub fn forward_source(dir: &Path, id: &str) -> Result<ForwardSource, String> {
     let raw = mail_store::read_message(dir, &format!("{id}.eml"))
         .map_err(|e| e.to_string())?
-        .ok_or("本地邮箱中找不到原信，可能已被删除")?;
+        .ok_or(tr(
+            "本地邮箱中找不到原信，可能已被删除",
+            "The original message is not in the local mailbox; it may have been deleted",
+        ))?;
     let email = Email::parse(&raw).map_err(|e| e.to_string())?;
     Ok((email, raw, id.to_owned()))
 }
@@ -233,7 +237,7 @@ pub fn send_new(
         let now = Snapshot::read(dir, account).map_err(protocol)?;
         if now.new_remote.get(&base.key) != Some(base) {
             return Err(protocol(
-                "邮箱草稿已改变，请先点击“同步”并核对要发送的版本".into(),
+                tr("邮箱草稿已改变，请先点击“同步”并核对要发送的版本", "The draft changed in the mailbox. Click Sync first and check which version to send").into(),
             ));
         }
         if matches!(account, AccountConfig::Outlook { .. }) {
@@ -263,7 +267,7 @@ fn outgoing(value: &LocalDraft) -> Result<ReplyDraft, String> {
     let to = reply::parse_list(&value.to)?;
     let cc = reply::parse_list(&value.cc)?;
     if to.is_empty() && cc.is_empty() {
-        return Err("草稿尚未填写收件人".into());
+        return Err(tr("草稿尚未填写收件人", "The draft has no recipients yet").into());
     }
     Ok(ReplyDraft {
         sender: value.sender.clone(),
@@ -286,7 +290,11 @@ fn check_before_send(
     account.sync(store, dir).map_err(|e| e.to_string())?;
     let now = Snapshot::read(dir, account)?;
     if now.blocked.contains(parent) || now.remote.get(parent) != Some(&base) {
-        return Err("邮箱草稿已改变，请先点击“同步”并核对要发送的版本".into());
+        return Err(tr(
+            "邮箱草稿已改变，请先点击“同步”并核对要发送的版本",
+            "The draft changed in the mailbox. Click Sync first and check which version to send",
+        )
+        .into());
     }
     Ok(Some(base))
 }
@@ -329,7 +337,7 @@ pub fn sync(
         .open(dir.join("draft-sync.lock"))
         .map_err(|e| e.to_string())?;
     lock.try_lock()
-        .map_err(|e| format!("无法开始草稿同步：{e}"))?;
+        .map_err(|e| t!("无法开始草稿同步：{e}", "Cannot start syncing drafts: {e}"))?;
     let mut connection = account
         .connection(store, login)
         .map_err(|e| e.to_string())?;
@@ -428,29 +436,44 @@ pub fn sync(
         }
     }
     if writes > 0 {
-        connection
-            .sync(dir, false)
-            .map_err(|e| format!("已写入 {writes} 份邮箱草稿，等待下次同步核对：{e}"))?;
+        connection.sync(dir, false).map_err(|e| {
+            t!(
+                "已写入 {writes} 份邮箱草稿，等待下次同步核对：{e}",
+                "Wrote {writes} drafts to the mailbox; they will be checked on the next sync: {e}"
+            )
+        })?;
         snapshot = Snapshot::read(dir, account)?;
         copies += snapshot.reconcile(dir, &published)?;
         copies += new_drafts::reconcile(dir, &snapshot.new_remote, &published_new)
             .map_err(|e| e.to_string())?;
     }
-    let mut status = format!(
+    let mut status = t!(
         "同步完成：新增 {}，删除 {}，写入或清理草稿 {writes}",
-        stats.downloaded, stats.removed
+        "Synced: {} new, {} removed, {writes} drafts written or cleaned up",
+        stats.downloaded,
+        stats.removed
     );
     if copies > 0 {
-        status.push_str(&format!("；已保留 {copies} 份本地副本"));
+        status.push_str(&t!(
+            "；已保留 {copies} 份本地副本",
+            "; kept {copies} local copies"
+        ));
     }
     if !snapshot.skipped.is_empty()
         || !snapshot.blocked.is_empty()
         || !snapshot.new_blocked.is_empty()
     {
-        status.push_str("；部分草稿需在邮箱中编辑");
+        status.push_str(tr(
+            "；部分草稿需在邮箱中编辑",
+            "; some drafts must be edited in the mailbox",
+        ));
     }
     if let Some(error) = errors.first() {
-        status.push_str(&format!("；{} 份草稿未同步：{error}", errors.len()));
+        status.push_str(&t!(
+            "；{} 份草稿未同步：{error}",
+            "; {} drafts not synced: {error}",
+            errors.len()
+        ));
     }
     // Outlook 账号顺便刷新日历缓存；失败（例如较早登录的账号没有日历权限）不影响邮件同步，
     // 打开 Calendar 时会显示原因。
@@ -482,7 +505,7 @@ mod tests {
 
     fn synced(account: &AccountConfig, store: &MemoryStore, dir: &Path) -> SyncResult {
         let result = sync(account, store, dir, LoginMode::SavedOnly).unwrap();
-        assert!(!result.status.contains("未同步"), "{}", result.status);
+        assert!(!result.status.contains("not synced"), "{}", result.status);
         result
     }
 
@@ -543,7 +566,11 @@ mod tests {
         );
         assert_eq!(remote_count(), 1);
         let result = synced(account, store, dir);
-        assert!(result.status.contains("1 份本地副本"), "{}", result.status);
+        assert!(
+            result.status.contains("kept 1 local copies"),
+            "{}",
+            result.status
+        );
         let canonical = drafts::load(dir).unwrap().remove(parent).unwrap();
         assert_eq!(canonical.html, edit("Mobile version").html);
         let copies = drafts::copies(dir, parent).unwrap();
@@ -658,7 +685,11 @@ mod tests {
         // 第二台设备尚未配置这个别名，仍能恢复草稿并切回主地址。
         let phone_account = account.clone().with_aliases(&[]);
         let other = synced(&phone_account, store, phone.path());
-        assert!(!other.status.contains("需在邮箱中编辑"), "{}", other.status);
+        assert!(
+            !other.status.contains("edited in the mailbox"),
+            "{}",
+            other.status
+        );
         let imported = new_drafts::list(phone.path()).unwrap();
         let (phone_plan, phone_value) = imported
             .iter()
@@ -698,7 +729,11 @@ mod tests {
         };
         new_drafts::save(dir, "plan", Some(&local), Some(&desktop)).unwrap();
         let result = synced(account, store, dir);
-        assert!(result.status.contains("1 份本地副本"), "{}", result.status);
+        assert!(
+            result.status.contains("kept 1 local copies"),
+            "{}",
+            result.status
+        );
         let drafts = new_drafts::list(dir).unwrap();
         let canonical = drafts
             .iter()

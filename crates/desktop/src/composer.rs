@@ -3,6 +3,7 @@
 
 use crate::html::{clean_composer_html, html_to_text};
 use crate::icons::{Glyph, Icon};
+use crate::lang::tr;
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -196,8 +197,7 @@ pub fn Composer(props: ComposerProps) -> Element {
     };
     let mut close_link = move || {
         link_open.set(false);
-        document::eval(&format!(
-            "const el = document.getElementById({id}); const saved = window.__ldLinkRange; window.__ldLinkRange = null;
+        document::eval(&format!("const el = document.getElementById({id}); const saved = window.__ldLinkRange; window.__ldLinkRange = null;
              if (el) {{ el.focus(); if (saved) {{ const s = window.getSelection(); s.removeAllRanges(); s.addRange(saved); }} }}",
             id = js_string(EDITOR_ID)
         ));
@@ -208,18 +208,18 @@ pub fn Composer(props: ComposerProps) -> Element {
 
     rsx! {
         div { class: "composer-pane",
-            div { class: "toolbar", role: "toolbar", aria_label: "格式",
-                {format_button(rsx! { "B" }, "粗体", Format::Bold)}
-                {format_button(rsx! { span { class: "tool-i", "I" } }, "斜体", Format::Italic)}
-                {format_button(rsx! { span { class: "tool-u", "U" } }, "下划线", Format::Underline)}
+            div { class: "toolbar", role: "toolbar", aria_label: tr("格式", "Formatting"),
+                {format_button(rsx! { "B" }, {tr("粗体", "Bold")}, Format::Bold)}
+                {format_button(rsx! { span { class: "tool-i", "I" } }, {tr("斜体", "Italic")}, Format::Italic)}
+                {format_button(rsx! { span { class: "tool-u", "U" } }, {tr("下划线", "Underline")}, Format::Underline)}
                 span { class: "tool-sep" }
-                {format_button(glyph(Icon::BulletList), "项目符号列表", Format::BulletList)}
-                {format_button(glyph(Icon::NumberedList), "编号列表", Format::NumberedList)}
+                {format_button(glyph(Icon::BulletList), {tr("项目符号列表", "Bulleted list")}, Format::BulletList)}
+                {format_button(glyph(Icon::NumberedList), {tr("编号列表", "Numbered list")}, Format::NumberedList)}
                 span { class: "tool-sep" }
                 button {
                     class: if link_open() { "tool pressed" } else { "tool" },
-                    title: "把选中文字设为链接",
-                    aria_label: "链接",
+                    title: tr("把选中文字设为链接", "Link the selected text"),
+                    aria_label: tr("链接", "Link"),
                     aria_expanded: "{link_open()}",
                     onmousedown: move |e| e.prevent_default(),
                     onclick: move |_| {
@@ -227,8 +227,7 @@ pub fn Composer(props: ComposerProps) -> Element {
                             close_link();
                             return;
                         }
-                        document::eval(&format!(
-                            "const el = document.getElementById({id}); const s = window.getSelection();
+                        document::eval(&format!("const el = document.getElementById({id}); const s = window.getSelection();
                              window.__ldLinkRange = el && s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0).cloneRange() : null;
                              setTimeout(() => {{ const i = document.getElementById('ld-link-url'); i?.focus(); i?.select(); }}, 0);",
                             id = js_string(EDITOR_ID)
@@ -237,14 +236,14 @@ pub fn Composer(props: ComposerProps) -> Element {
                     },
                     {glyph(Icon::Link)}
                 }
-                {format_button(glyph(Icon::ClearFormat), "清除格式", Format::Clear)}
+                {format_button(glyph(Icon::ClearFormat), {tr("清除格式", "Clear formatting")}, Format::Clear)}
             }
             if link_open() {
                 div { class: "link-pop",
                     input {
                         id: "ld-link-url",
                         class: "link-input",
-                        aria_label: "链接地址",
+                        aria_label: tr("链接地址", "Link address"),
                         placeholder: "https://",
                         value: "{link_url}",
                         oninput: move |e| link_url.set(e.value()),
@@ -253,14 +252,14 @@ pub fn Composer(props: ComposerProps) -> Element {
                             else if e.key() == Key::Escape { e.prevent_default(); close_link(); }
                         },
                     }
-                    button { class: "primary", onmousedown: move |e| e.prevent_default(), onclick: move |_| apply_link(), "添加链接" }
-                    button { class: "ghost", onclick: move |_| close_link(), "取消" }
+                    button { class: "primary", onmousedown: move |e| e.prevent_default(), onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }
+                    button { class: "ghost", onclick: move |_| close_link(), {tr("取消", "Cancel")} }
                 }
             }
             div {
                 id: EDITOR_ID,
-                role:"textbox", "aria-label":"回复正文", "aria-multiline":"true",
-                "data-placeholder": "在这里写信…",
+                role:"textbox", "aria-label": tr("回复正文", "Message body"), "aria-multiline":"true",
+                "data-placeholder": tr("在这里写信…", "Write your message…"),
                 class: "editor",
                 spellcheck: "true",
                 onpaste: move |_| {
@@ -289,7 +288,7 @@ pub fn Composer(props: ComposerProps) -> Element {
                 },
             }
             details { class: "plain",
-                summary { title: "发信时同时附上的纯文本版本", "纯文本预览 · {plain.chars().count()} 字" }
+                summary { title: tr("发信时同时附上的纯文本版本", "The plain-text version sent along with the message"), {t!("纯文本预览 · {} 字", "Plain-text preview · {} characters", plain.chars().count())} }
                 pre { "{plain}" }
             }
         }
