@@ -81,6 +81,9 @@ pub struct MockEvent {
     pub organizer: String,
     pub show_as: String,
     pub cancelled: bool,
+    /// 通过 `POST /me/events` 新建时的正文和 `transactionId`。
+    pub body: String,
+    pub transaction: String,
 }
 
 #[derive(Debug, Default)]
@@ -229,6 +232,8 @@ impl Mailbox {
             organizer,
             show_as: "busy".into(),
             cancelled: false,
+            body: String::new(),
+            transaction: String::new(),
         });
         id
     }

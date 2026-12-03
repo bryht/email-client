@@ -35,7 +35,7 @@ fn lang() -> Lang {
     crate::lang::current()
 }
 
-fn weekday_in(day: Date, lang: Lang) -> &'static str {
+pub fn weekday_in(day: Date, lang: Lang) -> &'static str {
     let i = usize::from(day.weekday().to_monday_zero_offset().unsigned_abs());
     match lang {
         Lang::Zh => WEEKDAYS_ZH[i],
@@ -56,7 +56,7 @@ pub fn weekday(day: Date) -> &'static str {
     weekday_in(day, lang())
 }
 
-fn month_day_in(day: Date, lang: Lang) -> String {
+pub fn month_day_in(day: Date, lang: Lang) -> String {
     match lang {
         Lang::Zh => format!("{}月{}日", day.month(), day.day()),
         Lang::En => format!("{} {}", MONTHS_EN[(day.month() - 1) as usize], day.day()),

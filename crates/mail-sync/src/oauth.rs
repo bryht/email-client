@@ -61,7 +61,7 @@ impl OutlookConfig {
                 "User.Read",
                 "Mail.ReadWrite",
                 "Mail.Send",
-                CALENDAR_SCOPE,
+                CALENDAR_WRITE_SCOPE,
             ]
             .map(String::from)
             .to_vec(),
@@ -86,9 +86,12 @@ pub struct Tokens {
     pub scope: Option<String>,
 }
 
-/// 读取日历的权限。较早登录的账号没有授予它；刷新令牌时不能请求未授予的权限，
-/// 所以这些账号照常同步邮件，重新连接后才能查看日历。
+/// 只读日历的权限。较早登录的账号可能只授予了它，或连它也没有；刷新令牌时不能请求未授予的权限，
+/// 所以这些账号照常同步邮件，重新连接后才能查看日历或加入日程。
 pub const CALENDAR_SCOPE: &str = "Calendars.Read";
+
+/// 读写日历的权限（含读取）。现在登录时申请它，以便从邮件直接加日程。
+pub const CALENDAR_WRITE_SCOPE: &str = "Calendars.ReadWrite";
 
 impl Tokens {
     /// 是否已授予某项权限（不区分大小写，兼容 `https://graph.microsoft.com/…` 的完整写法）。
@@ -100,6 +103,16 @@ impl Tokens {
                     .is_some_and(|s| s.eq_ignore_ascii_case(scope))
             })
         })
+    }
+
+    /// 能否读取日历（只读或读写权限都可以）。
+    pub fn can_read_calendar(&self) -> bool {
+        self.has_scope(CALENDAR_SCOPE) || self.has_scope(CALENDAR_WRITE_SCOPE)
+    }
+
+    /// 能否在日历中新建日程。
+    pub fn can_write_calendar(&self) -> bool {
+        self.has_scope(CALENDAR_WRITE_SCOPE)
     }
 
     pub fn is_expired(&self) -> bool {
@@ -336,14 +349,30 @@ fn read_request((stream, buf): &mut (TcpStream, Vec<u8>)) -> Request {
 }
 
 /// 用刷新令牌换取新的令牌（刷新令牌只能用一次，需保存新的）。
-/// 只请求这份令牌已经授予过的日历权限，以免旧账号因未同意的新权限而无法刷新、连邮件也同步不了。
+/// 日历权限只请求这份令牌已经授予过的那一级（读写、只读或不请求），
+/// 以免旧账号因未同意的新权限而无法刷新、连邮件也同步不了。
 pub fn refresh(config: &OutlookConfig, tokens: &Tokens) -> Result<Tokens, SyncError> {
-    let scopes: Vec<&str> = config
+    let is_calendar = |s: &str| {
+        s.eq_ignore_ascii_case(CALENDAR_SCOPE) || s.eq_ignore_ascii_case(CALENDAR_WRITE_SCOPE)
+    };
+    let granted_calendar = if tokens.can_write_calendar() {
+        Some(CALENDAR_WRITE_SCOPE)
+    } else if tokens.has_scope(CALENDAR_SCOPE) {
+        Some(CALENDAR_SCOPE)
+    } else {
+        None
+    };
+    let mut scopes: Vec<&str> = config
         .scopes
         .iter()
         .map(String::as_str)
-        .filter(|s| !s.eq_ignore_ascii_case(CALENDAR_SCOPE) || tokens.has_scope(CALENDAR_SCOPE))
+        .filter(|s| !is_calendar(s))
         .collect();
+    if config.scopes.iter().any(|s| is_calendar(s))
+        && let Some(calendar) = granted_calendar
+    {
+        scopes.push(calendar);
+    }
     let requested = scopes.join(" ");
     let mut fresh = exchange(
         config,

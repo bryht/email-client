@@ -1,9 +1,10 @@
-//! Outlook 日历（只读）：读取、分页、全天事件、缓存，以及较早登录（没有日历权限）的账号照常同步邮件。
+//! Outlook 日历：读取、分页、全天事件、缓存、从邮件加日程，
+//! 以及较早登录（没有日历权限或只有只读权限）的账号照常同步邮件。
 
 use mail_sync::account::{AccountConfig, LoginMode};
-use mail_sync::calendar::{self, CalendarEvent};
+use mail_sync::calendar::{self, CalendarEvent, NewEvent};
 use mail_sync::credentials::{MemoryStore, load_outlook_tokens, save_outlook_tokens};
-use mail_sync::oauth::{CALENDAR_SCOPE, OutlookConfig, Tokens, begin_login};
+use mail_sync::oauth::{CALENDAR_SCOPE, CALENDAR_WRITE_SCOPE, OutlookConfig, Tokens, begin_login};
 use mail_sync::outlook::OutlookClient;
 use mock_servers::{CLIENT_ID, Mailbox, graph};
 use std::time::Duration;
@@ -58,7 +59,7 @@ fn reads_pages_of_events_and_caches_the_default_window() {
 
     let config = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
     let tokens = login(&config);
-    assert!(tokens.has_scope(CALENDAR_SCOPE));
+    assert!(tokens.can_read_calendar() && tokens.can_write_calendar());
     let mut client = OutlookClient::new(config, tokens).with_page_size(2);
     let events = client.calendar_view(today, today + 30 * DAY).unwrap();
     let subjects: Vec<_> = events.iter().map(|e| e.subject.as_str()).collect();
@@ -105,9 +106,9 @@ fn an_earlier_login_keeps_syncing_mail_and_asks_to_reconnect_for_the_calendar() 
     )
     .unwrap();
     let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
-    // 模拟加入日历前登录的账号：当时没有请求 Calendars.Read，保存的令牌也没有记录权限。
+    // 模拟加入日历前登录的账号：当时没有请求日历权限，保存的令牌也没有记录权限。
     let mut legacy = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
-    legacy.scopes.retain(|s| s != CALENDAR_SCOPE);
+    legacy.scopes.retain(|s| s != CALENDAR_WRITE_SCOPE);
     let mut tokens = login(&legacy);
     tokens.scope = None;
     let store = MemoryStore::default();
@@ -129,7 +130,7 @@ fn an_earlier_login_keeps_syncing_mail_and_asks_to_reconnect_for_the_calendar() 
     drop(connection);
     let refreshed = load_outlook_tokens(&store, ADDRESS).unwrap().unwrap();
     assert_ne!(refreshed.refresh_token, tokens.refresh_token);
-    assert!(!refreshed.has_scope(CALENDAR_SCOPE));
+    assert!(!refreshed.can_read_calendar());
     assert!(calendar::load_cache(dir.path(), ADDRESS).unwrap().is_none());
 
     // 重新连接（新登录请求全部权限）后可以读取日历。
@@ -147,6 +148,130 @@ fn an_earlier_login_keeps_syncing_mail_and_asks_to_reconnect_for_the_calendar() 
         load_outlook_tokens(&store, ADDRESS)
             .unwrap()
             .unwrap()
-            .has_scope(CALENDAR_SCOPE)
+            .can_write_calendar()
     );
+}
+
+fn account(base: &str) -> AccountConfig {
+    AccountConfig::Outlook {
+        aliases: Vec::new(),
+        address: ADDRESS.into(),
+        client_id: CLIENT_ID.into(),
+        base: Some(base.to_owned()),
+        days: Some(0),
+    }
+}
+
+fn meeting(start: i64) -> NewEvent {
+    NewEvent {
+        uid: "pilot-call@letterdesk".into(),
+        subject: "Pilot call".into(),
+        start,
+        end: start + 1800,
+        all_day: false,
+        location: "Teams".into(),
+        description: "来自邮件：Re: Pilot meeting".into(),
+    }
+}
+
+#[test]
+fn adds_an_event_from_mail_and_updates_the_cache() {
+    let mb = Mailbox::new(ADDRESS, "Lin Chen");
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let config = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
+    let store = MemoryStore::default();
+    save_outlook_tokens(&store, ADDRESS, &login(&config)).unwrap();
+    let account = account(&mock.base_url);
+    let dir = tempfile::tempdir().unwrap();
+    let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
+    assert!(
+        connection
+            .sync_calendar(dir.path())
+            .unwrap()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+
+    let today = calendar::now().div_euclid(DAY) * DAY;
+    let start = today + 3 * DAY + 15 * 3600;
+    let created = connection
+        .add_event(dir.path(), &meeting(start))
+        .unwrap()
+        .unwrap();
+    assert_eq!((created.start, created.end), (start, start + 1800));
+    assert_eq!(created.location, "Teams");
+    let stored = mb.events();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].body, "来自邮件：Re: Pilot meeting");
+    // 同一日程重试时不重复创建。
+    let again = connection
+        .add_event(dir.path(), &meeting(start))
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.id, created.id);
+    assert_eq!(mb.events().len(), 1);
+    // 离线缓存立即包含新日程，日历页不必等下次同步。
+    let cache = calendar::load_cache(dir.path(), ADDRESS).unwrap().unwrap();
+    assert_eq!(cache.events, vec![created.clone()]);
+
+    // 全天日程。
+    let mut trip = meeting(today + 10 * DAY);
+    trip.uid = "trip@letterdesk".into();
+    trip.all_day = true;
+    trip.end = today + 12 * DAY;
+    let trip = connection.add_event(dir.path(), &trip).unwrap().unwrap();
+    assert!(trip.all_day);
+    assert_eq!(trip.end - trip.start, 2 * DAY);
+    drop(connection);
+
+    // 再次读取服务器时也能看到。
+    let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
+    let cache = connection.sync_calendar(dir.path()).unwrap().unwrap();
+    assert_eq!(cache.events.len(), 2);
+}
+
+#[test]
+fn a_read_only_login_keeps_reading_and_asks_to_reconnect_before_adding() {
+    let mb = Mailbox::new(ADDRESS, "Lin Chen");
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    mb.add_event(
+        "Standup",
+        calendar::now() + DAY,
+        calendar::now() + DAY + 900,
+        false,
+    );
+    // 模拟改为读写之前登录的账号：只同意了 Calendars.Read。
+    let mut read_only = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
+    for s in &mut read_only.scopes {
+        if s == CALENDAR_WRITE_SCOPE {
+            *s = CALENDAR_SCOPE.into();
+        }
+    }
+    let tokens = login(&read_only);
+    assert!(tokens.can_read_calendar() && !tokens.can_write_calendar());
+    let store = MemoryStore::default();
+    save_outlook_tokens(&store, ADDRESS, &tokens).unwrap();
+    let account = account(&mock.base_url);
+    let dir = tempfile::tempdir().unwrap();
+    // 刷新时只请求已同意的只读权限，不会因读写权限被拒而连邮件也同步不了。
+    expire(&mock.base_url);
+    let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
+    assert_eq!(
+        connection
+            .sync_calendar(dir.path())
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        1
+    );
+    let err = connection
+        .add_event(dir.path(), &meeting(calendar::now() + 2 * DAY))
+        .unwrap_err();
+    assert!(err.to_string().contains("Reconnect"), "{err}");
+    assert_eq!(mb.events().len(), 1);
+    drop(connection);
+    let refreshed = load_outlook_tokens(&store, ADDRESS).unwrap().unwrap();
+    assert!(refreshed.can_read_calendar() && !refreshed.can_write_calendar());
 }

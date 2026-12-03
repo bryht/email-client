@@ -71,6 +71,77 @@ fn analyze_validates_and_drops_invented_quotes() {
 }
 
 #[test]
+fn analyze_extracts_and_validates_events() {
+    let mut reply = analysis_reply();
+    reply["events"] = json!([
+        {"title": "与 Maya 开会", "start": "2026-03-05T15:00", "end": "", "all_day": false,
+         "utc_offset": "", "location": " ", "quote": "Could we meet this Thursday at 3 pm?"},
+        // 标成全天却给了时刻：只保留日期；结束早于开始：当作没写。
+        {"title": "试点启动", "start": "2026-03-10T09:00", "end": "2026-03-09T00:00", "all_day": true,
+         "utc_offset": "-05:00", "location": "Boston", "quote": "invented"},
+        // 时区写法无法识别：丢掉，不建在错误的时间。
+        {"title": "通话", "start": "2026-03-06T10:00", "end": "2026-03-06T10:30", "all_day": false,
+         "utc_offset": "Pacific", "location": "", "quote": ""},
+        // 日期不存在：丢掉。
+        {"title": "错误日期", "start": "2026-02-30T10:00", "end": "", "all_day": false,
+         "utc_offset": "", "location": "", "quote": ""},
+        {"title": " ", "start": "2026-03-06", "end": "", "all_day": true,
+         "utc_offset": "", "location": "", "quote": ""},
+        {"title": "带时区", "start": "2026-03-06T10:00", "end": "2026-03-06T10:30", "all_day": false,
+         "utc_offset": "UTC+8", "location": "", "quote": ""}
+    ]);
+    let assistant = Assistant::new(FakeBackend::new(vec![reply]), "zh-CN");
+    let analysis = assistant.analyze(&email()).unwrap();
+    assert_eq!(
+        analysis.events,
+        vec![
+            EventProposal {
+                title: "与 Maya 开会".into(),
+                start: "2026-03-05T15:00".into(),
+                end: None,
+                all_day: false,
+                utc_offset: None,
+                location: String::new(),
+                quote: Some("Could we meet this Thursday at 3 pm?".into()),
+            },
+            EventProposal {
+                title: "试点启动".into(),
+                start: "2026-03-10".into(),
+                end: None,
+                all_day: true,
+                utc_offset: None,
+                location: "Boston".into(),
+                quote: None,
+            },
+            EventProposal {
+                title: "带时区".into(),
+                start: "2026-03-06T10:00".into(),
+                end: Some("2026-03-06T10:30".into()),
+                all_day: false,
+                utc_offset: Some("+08:00".into()),
+                location: String::new(),
+                quote: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn analyze_accepts_output_without_events() {
+    // 较早的提示词没有 events 一项。
+    let assistant = Assistant::new(FakeBackend::new(vec![analysis_reply()]), "zh-CN");
+    assert!(assistant.analyze(&email()).unwrap().events.is_empty());
+    let prompt = &assistant.backend().prompts.borrow()[0];
+    assert!(prompt.system.contains("`events`"));
+    assert!(
+        prompt.schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("events"))
+    );
+}
+
+#[test]
 fn analyze_rejects_duplicate_ids() {
     let mut reply = analysis_reply();
     reply["questions"][1]["id"] = json!("q1");

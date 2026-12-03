@@ -31,6 +31,7 @@ mod calendar;
 mod collection;
 mod composer;
 mod dates;
+mod event;
 mod folders;
 mod html;
 mod icon;
@@ -39,6 +40,7 @@ mod identity;
 mod inbox;
 mod instance;
 mod lang;
+mod links;
 mod mailbox;
 mod newmsg;
 mod notify;
@@ -439,7 +441,7 @@ fn main() {
         .with_window(window)
         .with_menu(None)
         .with_disable_context_menu(false)
-        .with_navigation_handler(newmsg::intercept_navigation);
+        .with_navigation_handler(links::route);
     if selftest {
         config = config.with_custom_head(selftest::HEAD_PROBE.to_string());
     } else if tray::SUPPORTED {
@@ -465,6 +467,8 @@ fn App() -> Element {
     });
     let mut generation = use_signal(|| 0u64);
     let mut dialog = use_signal(|| None::<OpenSettings>);
+    // 来信 iframe 中点击的链接在系统浏览器中打开（Windows 需要单独接管 iframe 的导航）。
+    use_hook(|| links::watch_frames(&dioxus::desktop::window().webview));
     // 来信中被点击的 mailto: 链接，由当前邮箱界面打开新邮件。
     let mut mailto = use_signal(|| None::<mail_store::compose::NewDraft>);
     use_future(move || async move {
@@ -1980,6 +1984,9 @@ fn MailboxView(
                             settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
                             on_settings: move |_| open_settings(Some(SettingsTab::Ai)),
                             content,
+                            account: session.peek().account.clone(),
+                            mailbox_dir: session.peek().directory.clone(),
+                            managed,
                         }
                     }
                     div { inert: sending().then_some(""), style: "display:contents", Composer { content } }

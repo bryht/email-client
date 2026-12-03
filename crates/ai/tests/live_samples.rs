@@ -67,6 +67,14 @@ fn samples_match_expectations() {
         if !analysis.language.to_lowercase().starts_with(lang) {
             failures.push(format!("{file}: 语言为 {}，预期 {lang}", analysis.language));
         }
+        if let Some(range) = expect["events"].as_array() {
+            let (lo, hi) = (range[0].as_u64().unwrap(), range[1].as_u64().unwrap());
+            let m = analysis.events.len() as u64;
+            println!("{file}: events={:?}", analysis.events);
+            if m < lo || m > hi {
+                failures.push(format!("{file}: 日程数 {m} 不在 {lo}..={hi}"));
+            }
+        }
         if quotes < analysis.questions.len() {
             failures.push(format!(
                 "{file}: {} 个问题的原句未能在来信中核对到",
