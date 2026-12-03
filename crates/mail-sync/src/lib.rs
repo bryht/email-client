@@ -33,13 +33,13 @@ pub const SERVER_SEARCH_LIMIT: usize = 50;
 pub enum SyncError {
     #[error(transparent)]
     Store(#[from] mail_store::Error),
-    #[error("登录失败：{0}")]
+    #[error("{}", mail_core::t!("登录失败：{}", "Sign-in failed: {}", .0))]
     Auth(String),
-    #[error("网络错误：{0}")]
+    #[error("{}", mail_core::t!("网络错误：{}", "Network error: {}", .0))]
     Network(String),
-    #[error("系统凭据管理器不可用：{0}")]
+    #[error("{}", mail_core::t!("系统凭据管理器不可用：{}", "The system credential store is unavailable: {}", .0))]
     Credential(String),
-    #[error("服务返回了意外的内容：{0}")]
+    #[error("{}", mail_core::t!("服务返回了意外的内容：{}", "The service returned something unexpected: {}", .0))]
     Protocol(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),

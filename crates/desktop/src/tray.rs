@@ -15,6 +15,7 @@ pub mod autostart {
     use windows_registry::CURRENT_USER;
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    // 注册表中的项名沿用旧名称，更新后托盘菜单仍能识别以前登记的开机启动。
     const NAME: &str = "Letterdesk";
 
     fn command() -> std::io::Result<String> {
@@ -67,6 +68,10 @@ mod menu {
     /// 托盘图标和菜单中需要读取或更改状态的几项。图标被释放时会从托盘消失，所以一直持有。
     pub struct Tray {
         pub _icon: TrayIcon,
+        pub open: MenuItem,
+        pub sync: MenuItem,
+        pub check_update: MenuItem,
+        pub quit: MenuItem,
         pub notify: CheckMenuItem,
         pub autostart: CheckMenuItem,
         pub auto_update: CheckMenuItem,
@@ -74,38 +79,55 @@ mod menu {
         pub update: MenuItem,
     }
 
+    impl Tray {
+        /// 按界面语言（以及下载好的更新）设置各项文字。
+        pub fn set_labels(&self, ready: Option<&crate::update::Ready>) {
+            use crate::lang::tr;
+            use mail_core::APP_NAME;
+            self.open
+                .set_text(mail_core::t!("打开 {APP_NAME}", "Open {APP_NAME}"));
+            self.sync.set_text(tr("立即同步", "Sync now"));
+            self.notify
+                .set_text(tr("新邮件通知", "New mail notifications"));
+            self.autostart
+                .set_text(tr("开机时启动", "Start when I sign in"));
+            self.auto_update
+                .set_text(tr("自动更新", "Update automatically"));
+            self.check_update
+                .set_text(tr("检查更新", "Check for updates"));
+            self.quit.set_text(tr("退出", "Quit"));
+            match ready {
+                Some(ready) => {
+                    self.update.set_text(mail_core::t!(
+                        "重启并更新到 {}",
+                        "Restart and update to {}",
+                        ready.version
+                    ));
+                    self.update.set_enabled(true);
+                }
+                None => self
+                    .update
+                    .set_text(format!("{APP_NAME} {}", crate::update::current())),
+            }
+        }
+    }
+
     pub fn build(settings: &crate::settings::Settings) -> Result<Tray, String> {
-        let notify = CheckMenuItem::with_id(
-            NOTIFY,
-            "新邮件通知",
-            true,
-            !settings.mute_notifications,
-            None,
-        );
-        let autostart = CheckMenuItem::with_id(
-            AUTOSTART,
-            "开机时启动",
-            true,
-            super::autostart::enabled(),
-            None,
-        );
-        let auto_update = CheckMenuItem::with_id(
-            AUTO_UPDATE,
-            "自动更新",
-            true,
-            !settings.no_auto_update,
-            None,
-        );
-        let update = MenuItem::with_id(
-            UPDATE,
-            format!("Letterdesk {}", crate::update::current()),
-            false,
-            None,
-        );
+        // 文字由 `Tray::set_labels` 按界面语言设置。
+        let notify = CheckMenuItem::with_id(NOTIFY, "", true, !settings.mute_notifications, None);
+        let autostart =
+            CheckMenuItem::with_id(AUTOSTART, "", true, super::autostart::enabled(), None);
+        let auto_update =
+            CheckMenuItem::with_id(AUTO_UPDATE, "", true, !settings.no_auto_update, None);
+        let update = MenuItem::with_id(UPDATE, "", false, None);
+        let open = MenuItem::with_id(OPEN, "", true, None);
+        let sync = MenuItem::with_id(SYNC, "", true, None);
+        let check_update = MenuItem::with_id(CHECK_UPDATE, "", true, None);
+        let quit = MenuItem::with_id(QUIT, "", true, None);
         let menu = Menu::new();
         menu.append_items(&[
-            &MenuItem::with_id(OPEN, "打开 Letterdesk", true, None),
-            &MenuItem::with_id(SYNC, "立即同步", true, None),
+            &open,
+            &sync,
             &PredefinedMenuItem::separator(),
             &notify,
             &autostart,
@@ -117,32 +139,35 @@ mod menu {
                 &auto_update,
                 &PredefinedMenuItem::separator(),
                 &update,
-                &MenuItem::with_id(CHECK_UPDATE, "检查更新", true, None),
+                &check_update,
             ])
             .map_err(|e| e.to_string())?;
         }
-        menu.append_items(&[
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "退出", true, None),
-        ])
-        .map_err(|e| e.to_string())?;
+        menu.append_items(&[&PredefinedMenuItem::separator(), &quit])
+            .map_err(|e| e.to_string())?;
         let size = 32;
         let rgba = crate::icon::rgba(size);
         let icon = Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())?;
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("Letterdesk")
+            .with_tooltip(mail_core::APP_NAME)
             .with_icon(icon)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Tray {
+        let tray = Tray {
             _icon: icon,
+            open,
+            sync,
+            check_update,
+            quit,
             notify,
             autostart,
             auto_update,
             update,
-        })
+        };
+        tray.set_labels(None);
+        Ok(tray)
     }
 }
 
@@ -186,19 +211,22 @@ pub fn use_tray(
             Ok(tray) => Some(Rc::new(tray)),
             Err(e) => {
                 // 没有托盘时恢复“关闭即退出”，以免窗口隐藏后无法回来。
-                eprintln!("无法创建托盘图标：{e}");
+                eprintln!(
+                    "{}",
+                    mail_core::t!("无法创建托盘图标：{e}", "Cannot create the tray icon: {e}")
+                );
                 dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowCloses);
                 None
             }
         }
     });
     let shown = tray.clone();
+    // 下载好更新或更改界面语言时更新菜单文字。
     use_effect(move || {
         let ready = update.read();
-        if let (Some(tray), Some(ready)) = (&shown, ready.as_ref()) {
-            tray.update
-                .set_text(format!("重启并更新到 {}", ready.version));
-            tray.update.set_enabled(true);
+        crate::lang::subscribe();
+        if let Some(tray) = &shown {
+            tray.set_labels(ready.as_ref());
         }
     });
     use_tray_icon_event_handler(move |event| match event {
@@ -219,14 +247,26 @@ pub fn use_tray(
                 let mut settings = crate::settings::Settings::load();
                 settings.mute_notifications = !tray.notify.is_checked();
                 if let Err(e) = settings.save() {
-                    eprintln!("无法保存通知设置：{e}");
+                    eprintln!(
+                        "{}",
+                        mail_core::t!(
+                            "无法保存通知设置：{e}",
+                            "Cannot save the notification setting: {e}"
+                        )
+                    );
                     tray.notify.set_checked(!settings.mute_notifications);
                 }
             }
             menu::AUTOSTART => {
                 let wanted = tray.autostart.is_checked();
                 if let Err(e) = autostart::set(wanted) {
-                    eprintln!("无法更改开机启动：{e}");
+                    eprintln!(
+                        "{}",
+                        mail_core::t!(
+                            "无法更改开机启动：{e}",
+                            "Cannot change start at sign-in: {e}"
+                        )
+                    );
                 }
                 tray.autostart.set_checked(autostart::enabled());
             }
@@ -234,7 +274,13 @@ pub fn use_tray(
                 let mut settings = crate::settings::Settings::load();
                 settings.no_auto_update = !tray.auto_update.is_checked();
                 if let Err(e) = settings.save() {
-                    eprintln!("无法保存自动更新设置：{e}");
+                    eprintln!(
+                        "{}",
+                        mail_core::t!(
+                            "无法保存自动更新设置：{e}",
+                            "Cannot save the automatic update setting: {e}"
+                        )
+                    );
                     tray.auto_update.set_checked(!settings.no_auto_update);
                 }
             }

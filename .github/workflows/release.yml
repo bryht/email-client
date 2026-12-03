@@ -161,7 +161,7 @@ jobs:
           foreach ($f in 'letterdesk-desktop.exe', 'letterdesk.exe', 'LICENSE.txt', 'unins000.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "缺少 $f" }
           }
-          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Letterdesk.lnk'
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Parley.lnk'
           if (-not (Test-Path $lnk)) { throw "缺少开始菜单快捷方式" }
           $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk
           if ($run -ne "`"$dir\letterdesk-desktop.exe`" --hidden") { throw "开机启动项不正确：$run" }
@@ -253,11 +253,13 @@ jobs:
             fi
             echo "安装：下载 \`$INSTALLER\` 并运行，按当前用户安装，不需要管理员权限。可用 \`SHA256SUMS.txt\` 核对文件。"
             echo
-            echo '已安装的 Letterdesk 会在后台下载此版本，重启时（或下次启动时）自动安装。'
+            echo 'Installed copies of Parley (formerly Letterdesk) download this version in the background and install it on restart or next launch.'
+            echo
+            echo '已安装的 Parley（原名 Letterdesk）会在后台下载此版本，重启时（或下次启动时）自动安装。'
           } > notes.md
           # 几次合并接连发布时可能乱序完成：只有比当前“最新”更高的版本才设为最新，客户端按它更新。
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || true
           [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || latest=v0.0.0
           if printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V -C; then make_latest=true; else make_latest=false; fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest="$make_latest" \
-            --title "Letterdesk $VERSION" --notes-file notes.md --generate-notes
+            --title "Parley $VERSION" --notes-file notes.md --generate-notes

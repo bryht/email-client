@@ -1,6 +1,6 @@
 [package]
 name = "mail-sync"
-description = "Letterdesk 收信同步：Outlook（微软登录 + Microsoft Graph）与 Gmail（IMAP）"
+description = "Parley 收信同步：Outlook（微软登录 + Microsoft Graph）与 Gmail（IMAP）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

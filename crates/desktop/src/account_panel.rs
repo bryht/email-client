@@ -1,4 +1,5 @@
 use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
+use crate::lang::tr;
 use dioxus::prelude::*;
 use mail_sync::account::AccountConfig;
 use mail_sync::credentials::KeyringStore;
@@ -19,13 +20,13 @@ pub fn AccountPanel(
     rsx! {
                 if accounts.profiles.len() >= 2 {
                     div { class:"account-item",
-                        span { "全部邮箱" }
+                        span { {tr("全部邮箱", "All mailboxes")} }
                         if active.as_deref()==Some(ALL_MAILBOXES) {
-                            span { class:"ai-note", "当前视图" }
+                            span { class:"ai-note", {tr("当前视图", "Current view")} }
                         } else {
                             button { class:"ghost small", disabled:busy(), onclick:move |_| {
                                 match Accounts::activate(ALL_MAILBOXES) {Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
-                            }, "查看全部邮箱" }
+                            }, {tr("查看全部邮箱", "View all mailboxes")} }
                         }
                     }
                 }
@@ -36,12 +37,12 @@ pub fn AccountPanel(
                             small {class:"account-provider", "{profile.provider()}"}
                         }
                         if active.as_ref()==Some(&profile.key()) {
-                            span { class:"ai-note", "当前邮箱" }
+                            span { class:"ai-note", {tr("当前邮箱", "Current mailbox")} }
                         } else {
                             button { class:"ghost small", disabled:busy(), onclick:{
                                 let p=profile.clone();
                                 move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
-                            },"切换" }
+                            },{tr("切换", "Switch")} }
                         }
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
@@ -49,7 +50,7 @@ pub fn AccountPanel(
                             source.set(Some(profile.clone()));
                             form_version+=1;
                             error.set(None);
-                        }, "重新连接" }
+                        }, {tr("重新连接", "Reconnect")} }
                     }
                 }
                 {form}
@@ -67,39 +68,53 @@ fn ProfileSetting(
     let key = profile.key();
     let (label, field, initial) = if aliases {
         (
-            "别名",
-            "已有邮箱别名（每行一个地址）",
+            tr("别名", "Aliases"),
+            tr(
+                "已有邮箱别名（每行一个地址）",
+                "Existing address aliases (one per line)",
+            ),
             profile.aliases.join("\n"),
         )
     } else {
-        ("签名", "邮件签名", profile.signature.clone())
+        (
+            tr("签名", "Signature"),
+            tr("邮件签名", "Email signature"),
+            profile.signature.clone(),
+        )
     };
-    let save = move |event: FormEvent| {
-        event.prevent_default();
-        let Some(FormValue::Text(value)) = event.get_first("value") else {
-            error.set(Some(format!("读取{label}失败，请重试")));
-            return;
-        };
-        match Accounts::edit_profile(&key, |profile| {
-            if aliases {
-                profile.set_aliases(&value)
-            } else {
-                profile.signature = value.trim().to_owned();
-                Ok(())
+    let lower = label.to_lowercase();
+    let save = {
+        let lower = lower.clone();
+        move |event: FormEvent| {
+            event.prevent_default();
+            let Some(FormValue::Text(value)) = event.get_first("value") else {
+                error.set(Some(t!(
+                    "读取{label}失败，请重试",
+                    "Could not read the {lower}. Please try again"
+                )));
+                return;
+            };
+            match Accounts::edit_profile(&key, |profile| {
+                if aliases {
+                    profile.set_aliases(&value)
+                } else {
+                    profile.signature = value.trim().to_owned();
+                    Ok(())
+                }
+            }) {
+                Ok(all) => on_selected.call(all),
+                Err(message) => error.set(Some(message)),
             }
-        }) {
-            Ok(all) => on_selected.call(all),
-            Err(message) => error.set(Some(message)),
         }
     };
     rsx! {
         details {
-            summary { aria_label: "编辑 {profile.account.address()} 的{label}", "{label}" }
+            summary { aria_label: t!("编辑 {} 的{label}", "Edit {lower} for {}", profile.account.address()), "{label}" }
             form { onsubmit: save,
                 label { "{field}"
                     textarea { name: "value", disabled: busy(), initial_value: initial }
                 }
-                button { r#type: "submit", class: "ghost small", disabled: busy(), "保存{label}" }
+                button { r#type: "submit", class: "ghost small", disabled: busy(), {t!("保存{label}", "Save {lower}")} }
             }
         }
     }
@@ -194,7 +209,9 @@ fn AccountForm(
         let secret = field("password");
         password_version += 1;
         if !outlook() && secret.trim().is_empty() {
-            error.set(Some("请输入 Gmail 应用专用密码".into()));
+            error.set(Some(
+                tr("请输入 Gmail 应用专用密码", "Enter a Gmail app password").into(),
+            ));
             return;
         }
         downloaded.set(None);
@@ -227,42 +244,48 @@ fn AccountForm(
             match result {
                 Ok(Ok(all)) => on_selected.call(all),
                 Ok(Err(e)) => error.set(Some(e)),
-                Err(_) => error.set(Some("连接账号的后台任务意外结束".into())),
+                Err(_) => error.set(Some(
+                    tr(
+                        "连接账号的后台任务意外结束",
+                        "Connecting the account stopped unexpectedly",
+                    )
+                    .into(),
+                )),
             }
         });
     };
     rsx! {
                 form { onsubmit:connect,
                     fieldset { disabled:busy(),
-                        legend { "连接邮箱" }
-                        label { "邮箱服务"
+                        legend { {tr("连接邮箱", "Connect a mailbox")} }
+                        label { {tr("邮箱服务", "Provider")}
                             select { value:if outlook() {"outlook"} else {"gmail"}, onchange:move |e| {outlook.set(e.value()=="outlook");error.set(None);},
                                 option {value:"gmail","Gmail"} option {value:"outlook","Outlook / Microsoft 365"}
                             }
                         }
-                        label { "邮箱地址"
+                        label { {tr("邮箱地址", "Email address")}
                             input { name:"address", r#type:"email", required:true, initial_value:address, oninput:move|e|address.set(e.value()) }
                         }
                         if outlook() {
-                            label { "微软应用客户端 ID"
+                            label { {tr("微软应用客户端 ID", "Microsoft application (client) ID")}
                                 input {name:"client_id",required:true, initial_value:client_id}
                             }
-                            p { class:"ai-note","连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。" }
+                            p { class:"ai-note",{tr("连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。", "Connecting opens the Microsoft sign-in page in your browser. Work or school accounts may need an administrator's approval.")} }
                         } else {
-                            label { "应用专用密码"
+                            label { {tr("应用专用密码", "App password")}
                                 input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}
                             }
-                            p { class:"ai-note","开启 Google 两步验证后可创建应用专用密码。部分单位账号和高级保护账号不支持此方式。" }
+                            p { class:"ai-note",{tr("开启 Google 两步验证后可创建应用专用密码。部分单位账号和高级保护账号不支持此方式。", "You can create an app password once Google 2-Step Verification is on. Some work accounts and Advanced Protection accounts don't support this.")} }
                         }
                         if let Some(endpoint)=source.read().as_ref().filter(|p|p.account.address().eq_ignore_ascii_case(address().trim())).and_then(|p|match &p.account {
                             AccountConfig::Gmail{mock,..} if !outlook()=>mock.as_ref(),
                             AccountConfig::Outlook{base,..} if outlook()=>base.as_ref(),
                             _=>None
-                        }) { p {class:"ai-note","使用账号文件指定的模拟服务 {endpoint}"} }
-                        label { "本地邮箱目录（可选）"
-                            input { name:"directory", initial_value:directory, placeholder:"默认使用此账号独立的数据目录" }
+                        }) { p {class:"ai-note",{t!("使用账号文件指定的模拟服务 {endpoint}", "Using the mock service from the account file: {endpoint}")}} }
+                        label { {tr("本地邮箱目录（可选）", "Local mail folder (optional)")}
+                            input { name:"directory", initial_value:directory, placeholder: tr("默认使用此账号独立的数据目录", "Defaults to a separate data folder for this account") }
                         }
-                        button { r#type:"submit", class:"primary", if busy() { if let Some(count) = downloaded() {"本次已下载 {count} 封…"} else {"正在连接并同步…"} } else {"连接邮箱"} }
+                        button { r#type:"submit", class:"primary", if busy() { if let Some(count) = downloaded() {{t!("本次已下载 {count} 封…", "Downloaded {count} messages…")}} else {{tr("正在连接并同步…", "Connecting and syncing…")}} } else {{tr("连接邮箱", "Connect")}} }
                     }
                     if let Some(message)=error() { p {class:"send-status error",role:"alert","{message}"} }
                 }

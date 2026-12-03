@@ -107,7 +107,7 @@ fn chunked_get(raw: &dyn RawStore, key: &str) -> Result<Option<String>, SyncErro
     let mut value = String::new();
     for index in 0..count {
         let part = raw.read(&part_key(key, index))?.ok_or_else(|| {
-            SyncError::Credential("系统凭据管理器中的凭据不完整，请重新连接账号".into())
+            SyncError::Credential(mail_core::i18n::tr("系统凭据管理器中的凭据不完整，请重新连接账号", "The credentials in the system credential store are incomplete. Please reconnect the account").into())
         })?;
         value.push_str(&part);
     }

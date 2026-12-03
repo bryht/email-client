@@ -7,21 +7,24 @@ use crate::account_panel::AccountPanel;
 use crate::accounts::{Accounts, Profile};
 use crate::ai_settings::AiSettingsPanel;
 use crate::icons::{Glyph, Icon};
+use crate::lang::{Lang, tr};
 use dioxus::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsTab {
     Accounts,
     Ai,
+    General,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 2] = [SettingsTab::Accounts, SettingsTab::Ai];
+    const ALL: [SettingsTab; 3] = [SettingsTab::Accounts, SettingsTab::Ai, SettingsTab::General];
 
     fn label(self) -> &'static str {
         match self {
-            SettingsTab::Accounts => "邮箱账号",
-            SettingsTab::Ai => "AI 设置",
+            SettingsTab::Accounts => tr("邮箱账号", "Mail accounts"),
+            SettingsTab::Ai => tr("AI 设置", "AI"),
+            SettingsTab::General => tr("通用", "General"),
         }
     }
 
@@ -29,6 +32,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Accounts => Icon::Account,
             SettingsTab::Ai => Icon::Sparkle,
+            SettingsTab::General => Icon::Settings,
         }
     }
 }
@@ -75,21 +79,25 @@ pub fn SettingsWindow(
             Some(e) => rsx! { p { class: "send-status error", role: "alert", "{e}" } },
             None if !current.accounts => rsx! {
                 p { class: "ai-note",
-                    "打开设置时正在同步、发送或分析邮件，或者未能保存正在写的邮件，暂时不能更改邮箱账号。请关闭设置，稍后再打开。"
+                    {tr(
+                        "打开设置时正在同步、发送或分析邮件，或者未能保存正在写的邮件，暂时不能更改邮箱账号。请关闭设置，稍后再打开。",
+                        "Mail accounts can't be changed right now: settings were opened while mail was syncing, sending or being analyzed, or the message you were writing could not be saved. Close settings and open them again later.",
+                    )}
                 }
             },
             None => rsx! { AccountPanel { accounts, active, suggested, busy, on_selected } },
         },
         SettingsTab::Ai => rsx! { AiSettingsPanel { busy } },
+        SettingsTab::General => rsx! { GeneralPanel {} },
     };
     rsx! {
         div { class: "account-backdrop",
             section { class: "settings-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "settings-title",
                 onkeydown: move |e| if e.key() == Key::Escape { close() },
-                nav { class: "settings-nav", aria_label: "设置项",
-                    h2 { id: "settings-title", "设置" }
+                nav { class: "settings-nav", aria_label: tr("设置项", "Settings sections"),
+                    h2 { id: "settings-title", {tr("设置", "Settings")} }
                     for tab in SettingsTab::ALL {
-                        button { key: "{tab.label()}",
+                        button { key: "{tab:?}",
                             class: if tab == current.tab { "settings-tab active" } else { "settings-tab" },
                             aria_current: (tab == current.tab).then_some("page"),
                             disabled: busy() && tab != current.tab,
@@ -102,10 +110,44 @@ pub fn SettingsWindow(
                 div { class: "settings-body",
                     header {
                         h3 { "{current.tab.label()}" }
-                        button { class: "ghost", autofocus: true, disabled: busy(), onclick: move |_| close(), "关闭" }
+                        button { class: "ghost", autofocus: true, disabled: busy(), onclick: move |_| close(), {tr("关闭", "Close")} }
                     }
                     {body}
                 }
+            }
+        }
+    }
+}
+
+/// “通用”：界面语言。更改后立即生效并保存。
+#[component]
+fn GeneralPanel() -> Element {
+    let mut error = use_signal(|| None::<String>);
+    let current = crate::lang::current();
+    crate::lang::subscribe();
+    rsx! {
+        fieldset {
+            legend { {tr("语言", "Language")} }
+            label {
+                {tr("界面语言", "Display language")}
+                select {
+                    onchange: move |e| {
+                        let lang = Lang::from_code(&e.value());
+                        error.set(crate::lang::change(lang).err().map(|e| e.to_string()));
+                    },
+                    for lang in Lang::ALL {
+                        option { key: "{lang.code()}", value: lang.code(), selected: lang == current, "{lang.native_name()}" }
+                    }
+                }
+            }
+            p { class: "ai-note",
+                {tr(
+                    "菜单、按钮和提示使用这种语言；没有另外设置时，AI 也用它写摘要和回译。",
+                    "Used for menus, buttons and messages. Unless set otherwise, AI summaries and back-translations use it too.",
+                )}
+            }
+            if let Some(e) = error() {
+                p { class: "send-status error", role: "alert", {crate::lang::tr("语言已切换，但未能保存：", "Language changed, but could not be saved: ")} "{e}" }
             }
         }
     }

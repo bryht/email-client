@@ -183,7 +183,16 @@ pub fn begin_login(config: &OutlookConfig) -> Result<PendingLogin, SyncError> {
     })
 }
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Letterdesk</title><p style=\"font-family:sans-serif\">登录完成，可以关闭这个页面，回到 Letterdesk。</p>";
+fn done_page() -> String {
+    let name = mail_core::APP_NAME;
+    let text = mail_core::t!(
+        "登录完成，可以关闭这个页面，回到 {name}。",
+        "Signed in. You can close this page and go back to {name}."
+    );
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{name}</title><p style=\"font-family:sans-serif\">{text}</p>"
+    )
+}
 
 impl PendingLogin {
     /// 等待浏览器带着授权码跳回（最长 `timeout`），再换取令牌。
@@ -238,7 +247,13 @@ impl PendingLogin {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(SyncError::Auth("等待浏览器登录超时".into()));
+                return Err(SyncError::Auth(
+                    mail_core::i18n::tr(
+                        "等待浏览器登录超时",
+                        "Timed out waiting for the browser sign-in",
+                    )
+                    .into(),
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -259,18 +274,30 @@ impl PendingLogin {
             );
         };
         if let Some(error) = params.get("error") {
-            respond("登录未完成，请回到 Letterdesk 重试。");
+            respond(&mail_core::t!(
+                "登录未完成，请回到 {} 重试。",
+                "Sign-in didn't finish. Go back to {} and try again.",
+                mail_core::APP_NAME
+            ));
             let detail = params.get("error_description").cloned().unwrap_or_default();
             return Some(Err(SyncError::Auth(format!("{error}: {detail}"))));
         }
         let code = params.get("code")?;
         if params.get("state") != Some(&self.state) {
-            respond("登录状态不匹配，请回到 Letterdesk 重试。");
+            respond(&mail_core::t!(
+                "登录状态不匹配，请回到 {} 重试。",
+                "The sign-in state didn't match. Go back to {} and try again.",
+                mail_core::APP_NAME
+            ));
             return Some(Err(SyncError::Auth(
-                "state 不匹配，可能是伪造的回调".into(),
+                mail_core::i18n::tr(
+                    "state 不匹配，可能是伪造的回调",
+                    "state mismatch; the callback may be forged",
+                )
+                .into(),
             )));
         }
-        respond(DONE_PAGE);
+        respond(&done_page());
         Some(Ok(code.clone()))
     }
 }
@@ -352,17 +379,23 @@ fn exchange(config: &OutlookConfig, form: &[(&str, &str)]) -> Result<Tokens, Syn
         .send_form(form.iter().copied())
         .map_err(|e| SyncError::Network(e.to_string()))?;
     let status = res.status().as_u16();
-    let body: serde_json::Value = res
-        .body_mut()
-        .read_json()
-        .map_err(|e| SyncError::Protocol(format!("令牌响应无法解析：{e}")))?;
+    let body: serde_json::Value = res.body_mut().read_json().map_err(|e| {
+        SyncError::Protocol(mail_core::t!(
+            "令牌响应无法解析：{e}",
+            "Cannot parse the token response: {e}"
+        ))
+    })?;
     if status != 200 {
         let error = body["error"].as_str().unwrap_or("unknown");
         let detail = body["error_description"].as_str().unwrap_or_default();
         return Err(SyncError::Auth(format!("{error}: {detail}")));
     }
-    let t: TokenResponse = serde_json::from_value(body)
-        .map_err(|e| SyncError::Protocol(format!("令牌响应缺少字段：{e}")))?;
+    let t: TokenResponse = serde_json::from_value(body).map_err(|e| {
+        SyncError::Protocol(mail_core::t!(
+            "令牌响应缺少字段：{e}",
+            "The token response is missing a field: {e}"
+        ))
+    })?;
     Ok(Tokens {
         access_token: t.access_token,
         refresh_token: t.refresh_token,
@@ -424,6 +457,6 @@ mod tests {
         });
         let code = login.wait_for_code(Duration::from_secs(5)).unwrap();
         assert_eq!(code, "abc");
-        assert!(browser.join().unwrap().contains("登录完成"));
+        assert!(browser.join().unwrap().contains("Signed in"));
     }
 }

@@ -139,7 +139,12 @@ async fn login(config: &GmailConfig) -> Result<GmailSession, SyncError> {
     client
         .login(&config.user, &config.app_password)
         .await
-        .map_err(|(e, _)| SyncError::Auth(format!("请检查 Gmail 地址和应用专用密码（{e}）")))
+        .map_err(|(e, _)| {
+            SyncError::Auth(mail_core::t!(
+                "请检查 Gmail 地址和应用专用密码（{e}）",
+                "Check the Gmail address and app password ({e})"
+            ))
+        })
 }
 
 async fn tls_connect(
@@ -160,7 +165,12 @@ async fn tls_connect(
     tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
-        .map_err(|e| SyncError::Network(format!("TLS 握手失败：{e}")))
+        .map_err(|e| {
+            SyncError::Network(mail_core::t!(
+                "TLS 握手失败：{e}",
+                "TLS handshake failed: {e}"
+            ))
+        })
 }
 
 /// 按 SPECIAL-USE 找到的文件夹。
@@ -347,7 +357,11 @@ async fn sync_session(
                 update = store.begin_folder()?;
                 if update.state.imap.remove(folder).as_ref() != Some(&fstate) {
                     return Err(SyncError::Protocol(
-                        "邮箱同步进度已由另一窗口更新，请重试".into(),
+                        mail_core::i18n::tr(
+                            "邮箱同步进度已由另一窗口更新，请重试",
+                            "Sync progress was updated by another window. Please try again",
+                        )
+                        .into(),
                     ));
                 }
             }
@@ -423,7 +437,13 @@ pub fn search_server_gmail(
         return Ok(Default::default());
     }
     if query.chars().any(char::is_control) {
-        return Err(SyncError::Protocol("搜索词不能包含控制字符".into()));
+        return Err(SyncError::Protocol(
+            mail_core::i18n::tr(
+                "搜索词不能包含控制字符",
+                "The search can't contain control characters",
+            )
+            .into(),
+        ));
     }
     runtime()?.block_on(async {
         let mut session = login(config).await?;
@@ -441,7 +461,12 @@ pub fn search_server_gmail(
                 }
             }
         }
-        let all = all.ok_or_else(|| SyncError::Protocol("找不到“所有邮件”文件夹".into()))?;
+        let all = all.ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr("找不到“所有邮件”文件夹", "Cannot find the All Mail folder")
+                    .into(),
+            )
+        })?;
         if !query.is_ascii() {
             // 非 ASCII 的搜索词需要 UTF8=ACCEPT（RFC 6855）才能放进带引号的字符串。
             session
@@ -527,13 +552,25 @@ pub(crate) fn mark_inbox_read(
         .files
         .iter()
         .find_map(|(uid, file)| (file == key).then_some(*uid))
-        .ok_or_else(|| SyncError::Protocol("邮件已移出收件箱，请同步后重试".into()))?;
+        .ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "邮件已移出收件箱，请同步后重试",
+                    "The message was moved out of the inbox. Sync and try again",
+                )
+                .into(),
+            )
+        })?;
     runtime()?.block_on(async {
         let mut session = login(config).await?;
         let mailbox = session.select("INBOX").await.map_err(imap_err)?;
         if state.uid_validity == 0 || mailbox.uid_validity != Some(state.uid_validity) {
             return Err(SyncError::Protocol(
-                "收件箱 UIDVALIDITY 已变，请同步后重试".into(),
+                mail_core::i18n::tr(
+                    "收件箱 UIDVALIDITY 已变，请同步后重试",
+                    "The inbox UIDVALIDITY changed. Sync and try again",
+                )
+                .into(),
             ));
         }
         let uid_set = uid.to_string();
@@ -557,7 +594,13 @@ pub(crate) fn mark_inbox_read(
         }) {
             Ok(())
         } else {
-            Err(SyncError::Protocol("无法确认邮件已读，请同步后重试".into()))
+            Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "无法确认邮件已读，请同步后重试",
+                    "Cannot confirm the message was marked read. Sync and try again",
+                )
+                .into(),
+            ))
         }
     })
 }
@@ -571,13 +614,25 @@ pub(crate) fn restore_to_inbox(
     folder: SpecialFolder,
     key: &str,
 ) -> Result<(), SyncError> {
-    let stale = || SyncError::Protocol(format!("邮件已不在“{}”中，请同步后重试", folder.label()));
+    let stale = || {
+        SyncError::Protocol(mail_core::t!(
+            "邮件已不在“{}”中，请同步后重试",
+            "The message is no longer in {}. Sync and try again",
+            folder.label()
+        ))
+    };
     runtime()?.block_on(async {
         let mut session = login(config).await?;
         let found = folders(&mut session).await?;
         let name = found
             .special(folder)
-            .ok_or_else(|| SyncError::Protocol(format!("找不到“{}”文件夹", folder.label())))?
+            .ok_or_else(|| {
+                SyncError::Protocol(mail_core::t!(
+                    "找不到“{}”文件夹",
+                    "Cannot find the {} folder",
+                    folder.label()
+                ))
+            })?
             .to_owned();
         let state = imap.get(&name).ok_or_else(stale)?;
         let uid = state
@@ -627,8 +682,12 @@ pub fn send_gmail(
     use lettre::{Address, SmtpTransport, Transport};
 
     let parse = |a: &str| {
-        a.parse::<Address>()
-            .map_err(|e| SyncError::Protocol(format!("地址无效 {a}：{e}")))
+        a.parse::<Address>().map_err(|e| {
+            SyncError::Protocol(mail_core::t!(
+                "地址无效 {a}：{e}",
+                "Invalid address {a}: {e}"
+            ))
+        })
     };
     let to = recipients
         .iter()
@@ -651,9 +710,12 @@ pub fn send_gmail(
     };
     transport.send_raw(&envelope, raw).map_err(|e| {
         if e.is_permanent() {
-            SyncError::Auth(format!("Gmail 拒绝发信：{e}"))
+            SyncError::Auth(mail_core::t!(
+                "Gmail 拒绝发信：{e}",
+                "Gmail refused to send: {e}"
+            ))
         } else {
-            SyncError::Network(format!("发信失败：{e}"))
+            SyncError::Network(mail_core::t!("发信失败：{e}", "Sending failed: {e}"))
         }
     })?;
     Ok(())
@@ -663,7 +725,9 @@ async fn find_in_sent(config: &GmailConfig, message_id: &str) -> Result<bool, Sy
     let mut session = login(config).await?;
     let sent = folders(&mut session).await?.sent;
     let Some(sent) = sent else {
-        return Err(SyncError::Protocol("找不到“已发送”文件夹".into()));
+        return Err(SyncError::Protocol(
+            mail_core::i18n::tr("找不到“已发送”文件夹", "Cannot find the Sent folder").into(),
+        ));
     };
     session.select(&sent).await.map_err(imap_err)?;
     let hits = session
@@ -740,7 +804,13 @@ async fn recover_replacements(
                     .map_err(imap_err)?
                     .has_str("UIDPLUS")
                 {
-                    return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+                    return Err(SyncError::Protocol(
+                        mail_core::i18n::tr(
+                            "服务器不支持按 UID 清理草稿",
+                            "The server can't clean up drafts by UID",
+                        )
+                        .into(),
+                    ));
                 }
                 delete_uid(session, intent.old_uid).await?;
             }
@@ -770,13 +840,21 @@ pub fn write_reply_draft(
         .any(|c| c.is_control() || matches!(c, '"' | '\\' | '<' | '>'))
     {
         return Err(SyncError::Protocol(
-            "原信 Message-ID 无法用于草稿同步".into(),
+            mail_core::i18n::tr(
+                "原信 Message-ID 无法用于草稿同步",
+                "The original message's Message-ID can't be used for draft sync",
+            )
+            .into(),
         ));
     }
     runtime()?.block_on(async {
         let mut session = login(config).await?;
         let drafts = folders(&mut session).await?.drafts;
-        let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
+        let folder = drafts.ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr("找不到邮箱草稿箱", "Cannot find the Drafts folder").into(),
+            )
+        })?;
         let selected = session.select(&folder).await.map_err(imap_err)?;
         let hits = session
             .uid_search(format!("HEADER In-Reply-To \"<{parent}>\""))
@@ -788,7 +866,13 @@ pub fn write_reply_draft(
                 name != folder || validity == 0 || selected.uid_validity != Some(validity)
             })
         {
-            return Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "邮箱草稿已改变，请重新同步",
+                    "The draft changed in the mailbox. Please sync again",
+                )
+                .into(),
+            ));
         }
         if existing.is_some()
             && !session
@@ -797,7 +881,13 @@ pub fn write_reply_draft(
                 .map_err(imap_err)?
                 .has_str("UIDPLUS")
         {
-            return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "服务器不支持按 UID 清理草稿",
+                    "The server can't clean up drafts by UID",
+                )
+                .into(),
+            ));
         }
         let intent = existing
             .zip(upload)
@@ -846,13 +936,21 @@ pub fn write_new_draft(
 ) -> Result<(), SyncError> {
     if existing.is_some_and(|(_, _, _, id)| !safe_message_id(id)) {
         return Err(SyncError::Protocol(
-            "邮箱草稿的 Message-ID 无法用于同步".into(),
+            mail_core::i18n::tr(
+                "邮箱草稿的 Message-ID 无法用于同步",
+                "The draft's Message-ID can't be used for sync",
+            )
+            .into(),
         ));
     }
     runtime()?.block_on(async {
         let mut session = login(config).await?;
         let drafts = folders(&mut session).await?.drafts;
-        let folder = drafts.ok_or_else(|| SyncError::Protocol("找不到邮箱草稿箱".into()))?;
+        let folder = drafts.ok_or_else(|| {
+            SyncError::Protocol(
+                mail_core::i18n::tr("找不到邮箱草稿箱", "Cannot find the Drafts folder").into(),
+            )
+        })?;
         let selected = session.select(&folder).await.map_err(imap_err)?;
         if let Some((name, validity, uid, old)) = existing {
             let hits = session
@@ -864,7 +962,13 @@ pub fn write_new_draft(
                 || validity == 0
                 || selected.uid_validity != Some(validity)
             {
-                return Err(SyncError::Protocol("邮箱草稿已改变，请重新同步".into()));
+                return Err(SyncError::Protocol(
+                    mail_core::i18n::tr(
+                        "邮箱草稿已改变，请重新同步",
+                        "The draft changed in the mailbox. Please sync again",
+                    )
+                    .into(),
+                ));
             }
             if !session
                 .capabilities()
@@ -872,7 +976,13 @@ pub fn write_new_draft(
                 .map_err(imap_err)?
                 .has_str("UIDPLUS")
             {
-                return Err(SyncError::Protocol("服务器不支持按 UID 清理草稿".into()));
+                return Err(SyncError::Protocol(
+                    mail_core::i18n::tr(
+                        "服务器不支持按 UID 清理草稿",
+                        "The server can't clean up drafts by UID",
+                    )
+                    .into(),
+                ));
             }
         }
         let intent =
@@ -961,7 +1071,10 @@ fn send_built(
             match find_sent_gmail(config, &built.message_id) {
                 Ok(true) => SendStatus::SentConfirmedAfterError,
                 Ok(false) => SendStatus::NotSent(error.to_string()),
-                Err(e) => SendStatus::MaybeSent(format!("{error}；核对“已发送”也失败：{e}")),
+                Err(e) => SendStatus::MaybeSent(mail_core::t!(
+                    "{error}；核对“已发送”也失败：{e}",
+                    "{error}; checking Sent Items also failed: {e}"
+                )),
             }
         }
     };

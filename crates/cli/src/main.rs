@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "letterdesk", version, about = "Letterdesk AI 命令行原型")]
+#[command(name = "letterdesk", version, about = "Parley AI 命令行原型")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -237,8 +237,9 @@ impl Connection {
         if self.login_notice_needed() {
             eprintln!(
                 "提示：{} 按订阅套餐登录处理。订阅套餐面向个人正常使用，使用受服务商条款约束。\
-Letterdesk 只调用原样安装的官方 CLI，不读取任何登录凭据。用 API 密钥登录时请加 --login api-key。",
-                backend.config().kind.display_name()
+{} 只调用原样安装的官方 CLI，不读取任何登录凭据。用 API 密钥登录时请加 --login api-key。",
+                backend.config().kind.display_name(),
+                mail_core::APP_NAME
             );
         }
         Ok(backend)
@@ -357,6 +358,8 @@ fn search(dir: &Path, query: &str, limit: usize) -> Result<()> {
 }
 
 fn main() {
+    // 命令行原型的输出仍为简体中文；各 crate 的错误信息随之用中文，不与英文混排。
+    mail_core::i18n::set(mail_core::i18n::Lang::Zh);
     if let Err(err) = run(Cli::parse()) {
         eprintln!("错误：{err:#}");
         std::process::exit(1);

@@ -13,17 +13,29 @@ const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("草稿已在另一个窗口更改，请保留当前文字并重新打开对话")]
+    #[error(
+        "{}",
+        mail_core::i18n::tr(
+            "草稿已在另一个窗口更改，请保留当前文字并重新打开对话",
+            "The draft was changed in another window. Keep your current text and reopen the conversation"
+        )
+    )]
     DraftConflict,
-    #[error("此邮箱目录已用于其他账号，请为每个账号分别指定邮箱目录")]
+    #[error(
+        "{}",
+        mail_core::i18n::tr(
+            "此邮箱目录已用于其他账号，请为每个账号分别指定邮箱目录",
+            "This mail folder is already used by another account. Give each account its own mail folder"
+        )
+    )]
     AccountMismatch,
-    #[error("本地邮箱数据库：{0}")]
+    #[error("{}", mail_core::t!("本地邮箱数据库：{}", "Local mail database: {}", .0))]
     Database(#[from] rusqlite::Error),
-    #[error("同步状态：{0}")]
+    #[error("{}", mail_core::t!("同步状态：{}", "Sync state: {}", .0))]
     State(#[from] serde_json::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("不支持的邮箱数据库版本 {0}")]
+    #[error("{}", mail_core::t!("不支持的邮箱数据库版本 {}", "Unsupported mail database version {}", .0))]
     Version(i64),
 }
 
@@ -61,9 +73,9 @@ impl SpecialFolder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Archive => "归档",
-            Self::Junk => "垃圾邮件",
-            Self::Trash => "已删除",
+            Self::Archive => mail_core::i18n::tr("归档", "Archive"),
+            Self::Junk => mail_core::i18n::tr("垃圾邮件", "Junk"),
+            Self::Trash => mail_core::i18n::tr("已删除", "Deleted"),
         }
     }
 }

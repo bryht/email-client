@@ -1,6 +1,8 @@
 //! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 账号的日历事件，只读。
 //! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
 use crate::collection::Source;
+use crate::dates;
+use crate::lang::tr;
 use dioxus::prelude::*;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -83,13 +85,13 @@ fn local(ts: i64) -> Zoned {
 /// 定时事件的时间段；跨天时写明日期。
 fn span(event: &CalendarEvent, date: Date) -> String {
     if event.all_day {
-        return "全天".into();
+        return tr("全天", "All day").into();
     }
     let part = |t: Zoned| {
         if t.date() == date {
             t.strftime("%H:%M").to_string()
         } else {
-            t.strftime("%-m月%-d日 %H:%M").to_string()
+            dates::month_day_time(&t)
         }
     };
     format!("{}–{}", part(local(event.start)), part(local(event.end)))
@@ -98,13 +100,13 @@ fn span(event: &CalendarEvent, date: Date) -> String {
 /// 月表格里事件前的简短时间：全天、当天开始的时刻，或从前一天延续。
 fn short_time(event: &CalendarEvent, date: Date) -> String {
     if event.all_day {
-        "全天".into()
+        tr("全天", "All day").into()
     } else {
         let start = local(event.start);
         if start.date() == date {
             start.strftime("%H:%M").to_string()
         } else {
-            "续".into()
+            tr("续", "cont.").into()
         }
     }
 }
@@ -114,15 +116,13 @@ const CELL_EVENTS: usize = 3;
 
 fn show_as(value: &str) -> Option<&'static str> {
     match value {
-        "tentative" => Some("暂定"),
-        "oof" => Some("外出"),
-        "free" => Some("空闲"),
-        "workingElsewhere" => Some("在别处办公"),
+        "tentative" => Some(tr("暂定", "Tentative")),
+        "oof" => Some(tr("外出", "Away")),
+        "free" => Some(tr("空闲", "Free")),
+        "workingElsewhere" => Some(tr("在别处办公", "Working elsewhere")),
         _ => None,
     }
 }
-
-const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 /// 一个 Outlook 邮箱在这个月表格范围内的事件，或读取失败的原因。
 type Loaded = Result<Vec<CalendarEvent>, String>;
@@ -256,10 +256,15 @@ pub fn CalendarView(
                         .collect();
                     let _ = tx.send(errors);
                 });
-                refresh_errors.set(
-                    rx.await
-                        .unwrap_or_else(|_| vec!["刷新日历的后台任务意外结束".into()]),
-                );
+                refresh_errors.set(rx.await.unwrap_or_else(|_| {
+                    vec![
+                        tr(
+                            "刷新日历的后台任务意外结束",
+                            "Refreshing the calendar stopped unexpectedly",
+                        )
+                        .into(),
+                    ]
+                }));
                 busy.set(false);
                 reload += 1;
             });
@@ -270,7 +275,7 @@ pub fn CalendarView(
     let mut events: Vec<(usize, CalendarEvent)> = Vec::new();
     let mut errors: Vec<String> = refresh_errors()
         .into_iter()
-        .map(|e| format!("刷新失败 · {e}"))
+        .map(|e| t!("刷新失败 · {e}", "Refresh failed · {e}"))
         .collect();
     let mut fetched_at: Option<i64> = None;
     if let Some(state) = &state {
@@ -287,37 +292,37 @@ pub fn CalendarView(
             }
         }
     }
-    let title = format!("{}年{}月", month.first.year(), month.first.month());
+    let title = dates::month_title(month.first);
     let detail = on_day(&tz, selected, &events);
     rsx! {
-        section { class: "calendar", aria_label: "日历",
+        section { class: "calendar", aria_label: tr("日历", "Calendar"),
             header { class: "mail-header calendar-header",
                 div {
-                    h1 { "日历" }
+                    h1 { {tr("日历", "Calendar")} }
                     div { class: "meta", "{title}" }
                 }
                 div { class: "calendar-nav",
-                    button { class: "ghost small", onclick: move |_| { offset -= 1; picked.set(None); }, "上个月" }
-                    button { class: "ghost small", disabled: offset() == 0, onclick: move |_| { offset.set(0); picked.set(None); }, "本月" }
-                    button { class: "ghost small", onclick: move |_| { offset += 1; picked.set(None); }, "下个月" }
+                    button { class: "ghost small", onclick: move |_| { offset -= 1; picked.set(None); }, {tr("上个月", "Previous month")} }
+                    button { class: "ghost small", disabled: offset() == 0, onclick: move |_| { offset.set(0); picked.set(None); }, {tr("本月", "This month")} }
+                    button { class: "ghost small", onclick: move |_| { offset += 1; picked.set(None); }, {tr("下个月", "Next month")} }
                     if !calendars.is_empty() {
                         button { class: "ghost small", disabled: busy(), onclick: on_refresh,
-                            if busy() { "正在刷新…" } else { "刷新" } }
+                            if busy() { {tr("正在刷新…", "Refreshing…")} } else { {tr("刷新", "Refresh")} } }
                     }
                 }
             }
             div { class: "calendar-body",
                 if calendars.is_empty() {
-                    p { class: "search-empty", "Calendar 显示 Outlook.com 和 Microsoft 365 账号的日历。请在“设置 › 邮箱账号”中连接 Outlook 账号。" }
+                    p { class: "search-empty", {tr("日历显示 Outlook.com 和 Microsoft 365 账号的日程。请在“设置 › 邮箱账号”中连接 Outlook 账号。", "The calendar shows events from Outlook.com and Microsoft 365 accounts. Connect an Outlook account in Settings › Mail accounts.")} }
                 } else {
-                    if has_gmail { p { class: "ai-note", "Gmail 账号的日历暂不显示。" } }
+                    if has_gmail { p { class: "ai-note", {tr("Gmail 账号的日历暂不显示。", "Calendars from Gmail accounts are not shown yet.")} } }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
-                        p { class: "ai-note", "正在读取日程……" }
+                        p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
                     } else {
-                        if let Some(at) = fetched_at { p { class: "ai-note", {format!("日程更新于 {}", local(at).strftime("%-m月%-d日 %H:%M"))} } }
+                        if let Some(at) = fetched_at { p { class: "ai-note", {t!("日程更新于 {}", "Calendar updated {}", dates::month_day_time(&local(at)))} } }
                         div { class: "calendar-month", role: "grid", aria_label: "{title}",
-                            for name in WEEKDAYS {
+                            for name in (0..7).map(dates::weekday_name) {
                                 div { key: "{name}", class: "calendar-weekday", role: "columnheader", "{name}" }
                             }
                             for n in 0..month.weeks * 7 {
@@ -329,7 +334,7 @@ pub fn CalendarView(
                                     if !month.contains(date) { class.push_str(" outside"); }
                                     if date == today { class.push_str(" today"); }
                                     if date == selected { class.push_str(" selected"); }
-                                    let label = format!("{}月{}日，{} 项安排", date.month(), date.day(), list.len());
+                                    let label = t!("{}，{} 项安排", "{}, {} events", dates::month_day(date), list.len());
                                     rsx! {
                                         button { key: "{date}", class: "{class}", role: "gridcell", aria_label: "{label}", aria_selected: date == selected,
                                             onclick: move |_| {
@@ -346,7 +351,7 @@ pub fn CalendarView(
                                                     "{event.subject}"
                                                 }
                                             }
-                                            if more > 0 { span { class: "calendar-more", "还有 {more} 项" } }
+                                            if more > 0 { span { class: "calendar-more", {t!("还有 {more} 项", "{more} more")} } }
                                         }
                                     }
                                 }
@@ -354,12 +359,12 @@ pub fn CalendarView(
                         }
                         div { class: if selected == today { "calendar-day today" } else { "calendar-day" },
                             div { class: "calendar-date",
-                                span { class: "calendar-weekday", "{WEEKDAYS[selected.weekday().to_monday_zero_offset() as usize]}" }
-                                span { "{selected.month()}月{selected.day()}日" }
-                                if selected == today { span { class: "tag", "今天" } }
+                                span { class: "calendar-weekday", {dates::weekday(selected)} }
+                                span { {dates::month_day(selected)} }
+                                if selected == today { span { class: "tag", {tr("今天", "Today")} } }
                             }
                             if detail.is_empty() {
-                                div { class: "calendar-empty", "没有安排" }
+                                div { class: "calendar-empty", {tr("没有安排", "No events")} }
                             }
                             for (index, event) in detail {
                                 div { key: "{index}:{event.id}", class: if event.cancelled { "calendar-event cancelled" } else { "calendar-event" },
@@ -367,11 +372,11 @@ pub fn CalendarView(
                                     div { class: "calendar-text",
                                         div { class: "calendar-subject",
                                             "{event.subject}"
-                                            if event.cancelled { span { class: "tag", "已取消" } }
+                                            if event.cancelled { span { class: "tag", {tr("已取消", "Cancelled")} } }
                                             if let Some(tag) = show_as(&event.show_as) { span { class: "tag", "{tag}" } }
                                         }
-                                        if !event.location.is_empty() { div { class: "meta", "地点：{event.location}" } }
-                                        if !event.organizer.is_empty() { div { class: "meta", "组织者：{event.organizer}" } }
+                                        if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
+                                        if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
                                         if let Some(label) = labels.get(*index) { div { class: "ai-note", "{label}" } }
                                     }
                                 }

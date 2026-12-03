@@ -21,6 +21,7 @@
 //!
 //! 只在安装版中启用（开发时直接运行的程序不检查）；托盘菜单可以关闭“自动更新”。
 
+use crate::lang::tr;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use semver::Version;
 use serde::Deserialize;
@@ -185,15 +186,19 @@ fn scan(dir: &Path, current: &Version) -> Option<Ready> {
 
 /// 运行安装包（不等待）。调用方随后应退出程序，安装包会等它退出再安装。
 pub fn launch(ready: &Ready, how: How) -> Result<(), String> {
-    std::fs::write(marker(&ready.installer), ready.version.to_string())
-        .map_err(|e| format!("无法写入更新标记：{e}"))?;
+    std::fs::write(marker(&ready.installer), ready.version.to_string()).map_err(|e| {
+        t!(
+            "无法写入更新标记：{e}",
+            "Cannot write the update marker: {e}"
+        )
+    })?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let log = ready.installer.with_extension("log");
     std::process::Command::new(&ready.installer)
         .args(installer_args(how, &exe, &log))
         .spawn()
         .map(drop)
-        .map_err(|e| format!("无法启动安装程序：{e}"))
+        .map_err(|e| t!("无法启动安装程序：{e}", "Cannot start the installer: {e}"))
 }
 
 fn installer_args(how: How, exe: &Path, log: &Path) -> Vec<String> {
@@ -222,7 +227,13 @@ fn installer_args(how: How, exe: &Path, log: &Path) -> Vec<String> {
 
 /// 运行安装程序，然后退出（“重启并更新”，或窗口在托盘中时自动安装）。
 pub fn restart_now(ready: &Ready, how: How) -> Result<(), String> {
-    launch(ready, how).map_err(|e| format!("无法安装更新 {}：{e}", ready.version))?;
+    launch(ready, how).map_err(|e| {
+        t!(
+            "无法安装更新 {}：{e}",
+            "Cannot install update {}: {e}",
+            ready.version
+        )
+    })?;
     crate::tray::quit();
     Ok(())
 }
@@ -234,7 +245,13 @@ pub fn install_on_quit() {
     if let Some(ready) = pending.filter(|_| enabled())
         && let Err(e) = launch(&ready, How::Quit)
     {
-        eprintln!("退出时安装更新失败：{e}");
+        eprintln!(
+            "{}",
+            t!(
+                "退出时安装更新失败：{e}",
+                "Installing the update on quit failed: {e}"
+            )
+        );
     }
 }
 
@@ -274,7 +291,9 @@ pub fn start() {
             if !manual && !enabled() {
                 continue;
             }
-            let outcome = match dir().ok_or_else(|| "找不到本地数据目录".to_owned()) {
+            let outcome = match dir().ok_or_else(|| {
+                tr("找不到本地数据目录", "Cannot find the local data folder").to_owned()
+            }) {
                 Ok(dir) => match check(&dir, &current()) {
                     Ok(Some(ready)) => {
                         if let Ok(mut latest) = latest().lock() {
@@ -288,7 +307,10 @@ pub fn start() {
                 Err(e) => Outcome::Failed(e),
             };
             if let Outcome::Failed(e) = &outcome {
-                eprintln!("检查更新失败：{e}");
+                eprintln!(
+                    "{}",
+                    t!("检查更新失败：{e}", "Could not check for updates: {e}")
+                );
             }
             let _ = channel().0.unbounded_send(Checked { outcome, manual });
         }
@@ -327,8 +349,13 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
         return Ok(None);
     }
     let tag = release.tag_name.trim_start_matches('v');
-    let version =
-        Version::parse(tag).map_err(|e| format!("无法识别版本号 {}：{e}", release.tag_name))?;
+    let version = Version::parse(tag).map_err(|e| {
+        t!(
+            "无法识别版本号 {}：{e}",
+            "Unrecognized version {}: {e}",
+            release.tag_name
+        )
+    })?;
     if version <= *current || !version.pre.is_empty() {
         return Ok(None);
     }
@@ -337,10 +364,11 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
             .assets
             .iter()
             .find(|a| a.name == name)
-            .ok_or_else(|| format!("{} 中没有 {name}", release.tag_name))?;
+            .ok_or_else(|| t!("{} 中没有 {name}", "{} has no {name}", release.tag_name))?;
         if !asset.browser_download_url.starts_with(DOWNLOAD_PREFIX) {
-            return Err(format!(
+            return Err(t!(
                 "{name} 的下载地址不在本仓库：{}",
+                "The download address for {name} is outside this repository: {}",
                 asset.browser_download_url
             ));
         }
@@ -348,7 +376,11 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
     };
     let installer = find(&installer_name(&version))?;
     if installer.size > MAX_INSTALLER {
-        return Err(format!("安装包过大：{} 字节", installer.size));
+        return Err(t!(
+            "安装包过大：{} 字节",
+            "The installer is too large: {} bytes",
+            installer.size
+        ));
     }
     Ok(Some(Offer {
         sums: find(SUMS)?,
@@ -457,18 +489,26 @@ fn check(dir: &Path, current: &Version) -> Result<Option<Ready>, String> {
         .header("Accept", "application/vnd.github+json")
         .call()
     {
-        Ok(response) => response
-            .into_body()
-            .read_json()
-            .map_err(|e| format!("无法读取 Release 信息：{e}"))?,
+        Ok(response) => response.into_body().read_json().map_err(|e| {
+            t!(
+                "无法读取 Release 信息：{e}",
+                "Cannot read the release information: {e}"
+            )
+        })?,
         // 还没有正式 Release。
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        Err(e) => return Err(format!("无法查询最新版本：{e}")),
+        Err(e) => {
+            return Err(t!(
+                "无法查询最新版本：{e}",
+                "Cannot look up the latest version: {e}"
+            ));
+        }
     };
     let Some(offer) = offer(&release, current)? else {
         return Ok(None);
     };
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建 {}：{e}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| t!("无法创建 {}：{e}", "Cannot create {}: {e}", dir.display()))?;
     let path = dir.join(&offer.installer.name);
     let ready = Ready {
         version: offer.version.clone(),
@@ -486,13 +526,18 @@ fn check(dir: &Path, current: &Version) -> Result<Option<Ready>, String> {
                 .limit(64 * 1024)
                 .read_to_string()
         })
-        .map_err(|e| format!("无法下载 {SUMS}：{e}"))?;
-    let expected = expected_sha256(&sums, &offer.installer.name)
-        .ok_or_else(|| format!("{SUMS} 中没有 {} 的校验和", offer.installer.name))?;
+        .map_err(|e| t!("无法下载 {SUMS}：{e}", "Cannot download {SUMS}: {e}"))?;
+    let expected = expected_sha256(&sums, &offer.installer.name).ok_or_else(|| {
+        t!(
+            "{SUMS} 中没有 {} 的校验和",
+            "{SUMS} has no checksum for {}",
+            offer.installer.name
+        )
+    })?;
     let body = agent
         .get(&offer.installer.browser_download_url)
         .call()
-        .map_err(|e| format!("无法下载安装包：{e}"))?
+        .map_err(|e| t!("无法下载安装包：{e}", "Cannot download the installer: {e}"))?
         .into_body()
         .into_with_config()
         .limit(MAX_INSTALLER)
@@ -500,7 +545,8 @@ fn check(dir: &Path, current: &Version) -> Result<Option<Ready>, String> {
     let part = path.with_extension("part");
     let result = save_verified(body, &part, &expected).and_then(|()| {
         let _ = std::fs::remove_file(marker(&path));
-        std::fs::rename(&part, &path).map_err(|e| format!("无法保存安装包：{e}"))
+        std::fs::rename(&part, &path)
+            .map_err(|e| t!("无法保存安装包：{e}", "Cannot save the installer: {e}"))
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -524,24 +570,32 @@ fn remove_others(dir: &Path, keep: &Path) {
 
 /// 边写入边计算 SHA-256，与预期不符时报错。
 fn save_verified(mut body: impl Read, path: &Path, expected: &[u8; 32]) -> Result<(), String> {
-    let mut file = std::fs::File::create(path).map_err(|e| format!("无法写入安装包：{e}"))?;
+    let mut file = std::fs::File::create(path)
+        .map_err(|e| t!("无法写入安装包：{e}", "Cannot write the installer: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = body
-            .read(&mut buf)
-            .map_err(|e| format!("下载安装包中断：{e}"))?;
+        let n = body.read(&mut buf).map_err(|e| {
+            t!(
+                "下载安装包中断：{e}",
+                "The installer download was interrupted: {e}"
+            )
+        })?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
-            .map_err(|e| format!("无法写入安装包：{e}"))?;
+            .map_err(|e| t!("无法写入安装包：{e}", "Cannot write the installer: {e}"))?;
     }
     file.sync_all()
-        .map_err(|e| format!("无法写入安装包：{e}"))?;
+        .map_err(|e| t!("无法写入安装包：{e}", "Cannot write the installer: {e}"))?;
     if hasher.finalize().as_slice() != expected {
-        return Err("安装包的 SHA-256 与 SHA256SUMS.txt 不符".into());
+        return Err(tr(
+            "安装包的 SHA-256 与 SHA256SUMS.txt 不符",
+            "The installer's SHA-256 does not match SHA256SUMS.txt",
+        )
+        .into());
     }
     Ok(())
 }

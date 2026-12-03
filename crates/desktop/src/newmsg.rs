@@ -5,6 +5,7 @@
 use crate::collection::Source;
 use crate::composer::{Composer, EDITOR_ID, js_string, read_dom};
 use crate::html::{clean_composer_html, escape, html_to_text, text_to_html};
+use crate::lang::tr;
 use crate::reply::parse_list;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -302,7 +303,11 @@ pub async fn save_open(
         return if only_idle {
             Ok(false)
         } else {
-            Err("无法读取当前草稿，请重试。".into())
+            Err(tr(
+                "无法读取当前草稿，请重试。",
+                "Could not read the current draft. Please try again.",
+            )
+            .into())
         };
     };
     let mut open = compose.write();
@@ -312,15 +317,15 @@ pub async fn save_open(
     state.apply(&live);
     state
         .store(sources)
-        .map_err(|e| format!("保存草稿失败：{e}"))?;
+        .map_err(|e| t!("保存草稿失败：{e}", "Could not save the draft: {e}"))?;
     Ok(true)
 }
 
 fn sender_label(source: &Source) -> String {
-    source
-        .account
-        .as_ref()
-        .map_or_else(|| "未配置账号".to_owned(), |a| a.address().to_owned())
+    source.account.as_ref().map_or_else(
+        || tr("未配置账号", "No account set up").to_owned(),
+        |a| a.address().to_owned(),
+    )
 }
 
 /// 转发的初始内容：主题加 `Fwd:`，正文为转发分隔行、原信抬头和原信正文（按写信框规则清洗）。
@@ -368,20 +373,23 @@ fn forwarded(
     let dir = sources
         .get(source)
         .and_then(|s| s.directory.as_deref())
-        .ok_or("没有本地邮箱，无法转发")?;
+        .ok_or(tr(
+            "没有本地邮箱，无法转发",
+            "There is no local mailbox to forward from",
+        ))?;
     crate::mailbox::forward_source(dir, id)
 }
 
 fn summary(draft: &NewDraft) -> String {
     let subject = if draft.subject.trim().is_empty() {
-        "（无主题）"
+        tr("（无主题）", "(no subject)")
     } else {
         draft.subject.trim()
     };
     let to = if draft.to.trim().is_empty() {
-        "尚未填写收件人".to_owned()
+        tr("尚未填写收件人", "No recipients yet").to_owned()
     } else {
-        format!("致 {}", draft.to.trim())
+        t!("致 {}", "to {}", draft.to.trim())
     };
     format!("{subject} · {to}")
 }
@@ -396,13 +404,13 @@ fn SavedMessages(
     rsx! {
         if !list.is_empty() {
             div { class: "new-saved",
-                div { class: "ai-note", "未发草稿（{list.len()}）" }
+                div { class: "ai-note", {t!("未发草稿（{}）", "Unsent drafts ({})", list.len())} }
                 for (source, id, draft) in list {
                     div { key: "{source}:{id}", class: "new-saved-row",
                         span { "{summary(&draft)}" }
                         if sources.len() > 1 { span { class: "ai-note", "{sender_label(&sources[source])}" } }
-                        button { class: "ghost small", disabled: busy, aria_label: "继续编辑 {summary(&draft)}",
-                            onclick: move |_| on_open.call((source, id.clone(), draft.clone())), "继续编辑" }
+                        button { class: "ghost small", disabled: busy, aria_label: t!("继续编辑 {}", "Continue editing {}", summary(&draft)),
+                            onclick: move |_| on_open.call((source, id.clone(), draft.clone())), {tr("继续编辑", "Continue editing")} }
                     }
                 }
             }
@@ -426,12 +434,12 @@ pub fn EmptyInbox(
     rsx! {
         section { class:"empty-welcome",
             span { class: "welcome-mark", crate::icons::Glyph { icon: crate::icons::Icon::Mail } }
-            h1 { "还没有邮件对话" }
-            p { "收到的来信和已发送的邮件会按联系人显示在这里。" }
-            button { class:"primary", disabled:busy, onclick:move |_|on_new.call(()), "写新邮件" }
+            h1 { {tr("还没有邮件对话", "No conversations yet")} }
+            p { {tr("收到的来信和已发送的邮件会按联系人显示在这里。", "Mail you receive and send shows up here, grouped by person.")} }
+            button { class:"primary", disabled:busy, onclick:move |_|on_new.call(()), {tr("写新邮件", "New message")} }
             match saved() {
                 Ok(list) => rsx! { SavedMessages { list, sources, busy, on_open:on_resume } },
-                Err(e) => rsx! { p { class:"send-status error", role:"alert", "读取未发草稿失败：{e}" } },
+                Err(e) => rsx! { p { class:"send-status error", role:"alert", {t!("读取未发草稿失败：{e}", "Could not read unsent drafts: {e}")} } },
             }
         }
     }
@@ -468,15 +476,28 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                     .parse(&raw)
                     .map_or(0, |m| m.attachment_count());
                 if count == 0 {
-                    ("ai-note", "从收到原信的邮箱转发。".to_owned())
+                    (
+                        "ai-note",
+                        tr(
+                            "从收到原信的邮箱转发。",
+                            "Forwarded from the mailbox that received the original.",
+                        )
+                        .to_owned(),
+                    )
                 } else {
                     (
                         "ai-note",
-                        format!("从收到原信的邮箱转发，原信的 {count} 个附件会一并发出。"),
+                        t!(
+                            "从收到原信的邮箱转发，原信的 {count} 个附件会一并发出。",
+                            "Forwarded from the mailbox that received the original. Its {count} attachment(s) will be sent too."
+                        ),
                     )
                 }
             }
-            Err(e) => ("send-status error", format!("无法转发：{e}")),
+            Err(e) => (
+                "send-status error",
+                t!("无法转发：{e}", "Cannot forward: {e}"),
+            ),
         })
     });
     let mut error = use_signal(|| None::<String>);
@@ -488,7 +509,10 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         change(state);
         match state.store(&sources.peek()) {
             Ok(()) => error.set(None),
-            Err(e) => error.set(Some(format!("本地草稿保存失败：{e}"))),
+            Err(e) => error.set(Some(t!(
+                "本地草稿保存失败：{e}",
+                "Could not save the local draft: {e}"
+            ))),
         }
     };
     // 空白新邮件先填收件人；预填了正文时编辑器会自行取得焦点。
@@ -551,12 +575,14 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             let html = state.draft.html.clone();
             let text = html_to_text(&html);
             let checked = match (parse_list(&state.draft.to), parse_list(&state.draft.cc)) {
-                (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => Err("请填写收件人。".into()),
+                (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => {
+                    Err(tr("请填写收件人。", "Add at least one recipient.").into())
+                }
                 _ if html_to_text(crate::html::split_signature(&html).0)
                     .trim()
                     .is_empty() =>
                 {
-                    Err("正文是空的。".into())
+                    Err(tr("正文是空的。", "The message body is empty.").into())
                 }
                 (Ok(to), Ok(cc)) => Ok(ReplyDraft {
                     sender: state.draft.sender.clone(),
@@ -575,7 +601,11 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                     return;
                 }
             };
-            status.set(Some(("pending", "正在发送……".into(), false)));
+            status.set(Some((
+                "pending",
+                tr("正在发送……", "Sending…").into(),
+                false,
+            )));
             let subject = state.draft.subject.clone();
             let retry = state.pending.clone();
             let forward = state
@@ -591,7 +621,11 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             let forward = match forward.transpose() {
                 Ok(forward) => forward,
                 Err(e) => {
-                    status.set(Some(("error", format!("无法转发：{e}"), false)));
+                    status.set(Some((
+                        "error",
+                        t!("无法转发：{e}", "Cannot forward: {e}"),
+                        false,
+                    )));
                     busy.set(false);
                     return;
                 }
@@ -614,25 +648,46 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             let (shown, report) = match rx.await {
                 Ok(Ok(report)) => (
                     match &report.status {
-                        SendStatus::Sent => ("ok", "已发送。".to_owned(), false),
+                        SendStatus::Sent => ("ok", tr("已发送。", "Sent.").to_owned(), false),
                         SendStatus::SentConfirmedAfterError => (
                             "ok",
-                            "已发送（连接中断后在“已发送”中核对确认）。".to_owned(),
+                            tr(
+                                "已发送（连接中断后在“已发送”中核对确认）。",
+                                "Sent (confirmed in Sent Items after the connection dropped).",
+                            )
+                            .to_owned(),
                             false,
                         ),
-                        SendStatus::NotSent(e) => ("error", format!("未发送：{e}"), true),
+                        SendStatus::NotSent(e) => {
+                            ("error", t!("未发送：{e}", "Not sent: {e}"), true)
+                        }
                         SendStatus::MaybeSent(e) => (
                             "warn",
-                            format!(
-                                "可能已发送：{e}。重试前请先在其他设备上查看“已发送”，以免重复发送。"
+                            t!(
+                                "可能已发送：{e}。重试前请先在其他设备上查看“已发送”，以免重复发送。",
+                                "May have been sent: {e}. Check Sent Items on another device before retrying so it isn't sent twice."
                             ),
                             true,
                         ),
                     },
                     Some(report),
                 ),
-                Ok(Err(e)) => (("error", format!("发送失败：{e}"), true), None),
-                Err(_) => (("error", "后台任务意外结束".to_owned(), true), None),
+                Ok(Err(e)) => (
+                    ("error", t!("发送失败：{e}", "Sending failed: {e}"), true),
+                    None,
+                ),
+                Err(_) => (
+                    (
+                        "error",
+                        tr(
+                            "后台任务意外结束",
+                            "The background task stopped unexpectedly",
+                        )
+                        .to_owned(),
+                        true,
+                    ),
+                    None,
+                ),
             };
             busy.set(false);
             if shown.0 == "ok" {
@@ -640,7 +695,10 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 if let Some(state) = state.as_mut()
                     && let Err(e) = state.discard(&sources.peek())
                 {
-                    error.set(Some(format!("已发送，但删除本地草稿失败：{e}")));
+                    error.set(Some(t!(
+                        "已发送，但删除本地草稿失败：{e}",
+                        "Sent, but the local draft could not be deleted: {e}"
+                    )));
                     status.set(Some(shown));
                     return;
                 }
@@ -680,7 +738,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     };
     rsx! {
         div { class: "new-head",
-            h2 { if current.draft.forward.is_some() { "转发" } else { "新邮件" } }
+            h2 { if current.draft.forward.is_some() { {tr("转发", "Forward")} } else { {tr("新邮件", "New message")} } }
             button { class: "ghost small", disabled: busy(), onclick: move |_| {
                 spawn(async move {
                     let sources = sources.peek().clone();
@@ -695,23 +753,23 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                         _ => {}
                     }
                 });
-            }, if has_directory && has_content { "保存并关闭" } else { "关闭" } }
+            }, if has_directory && has_content { {tr("保存并关闭", "Save and close")} } else { {tr("关闭", "Close")} } }
             if has_content && has_directory {
-                button { class:"ghost small delete-trigger", disabled:busy(), onclick:move |_|ask_to_delete(), "删除草稿" }
+                button { class:"ghost small delete-trigger", disabled:busy(), onclick:move |_|ask_to_delete(), {tr("删除草稿", "Delete draft")} }
             }
         }
         dialog { id:"delete-new-draft", class:"delete-draft-dialog", aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
-            h2 { id:"delete-draft-title", "删除这份草稿？" }
+            h2 { id:"delete-draft-title", {tr("删除这份草稿？", "Delete this draft?")} }
             div { id:"delete-draft-summary",
                 p { "{summary(&current.draft)}" }
                 if has_directory && account.is_some() {
-                    p { "如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。" }
+                    p { {tr("如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。", "If this draft was synced, it is also removed from the mailbox Drafts folder on the next sync.")} }
                 } else if !has_directory {
-                    p { "这份草稿只保存在当前窗口，关闭后无法恢复。" }
+                    p { {tr("这份草稿只保存在当前窗口，关闭后无法恢复。", "This draft exists only in this window and can't be recovered once closed.")} }
                 }
             }
             form { method:"dialog", class:"dialog-actions",
-                button { class:"ghost", autofocus:true, "继续编辑" }
+                button { class:"ghost", autofocus:true, {tr("继续编辑", "Continue editing")} }
                 button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing, onclick:move |_| {
                     let mut state = compose.write();
                     if let Some(c) = state.as_mut() {
@@ -719,20 +777,20 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                             Ok(()) => *state = None,
                             Err(e) => {
                                 document::eval("document.getElementById('delete-new-draft')?.close()");
-                                error.set(Some(format!("删除草稿失败：{e}")));
+                                error.set(Some(t!("删除草稿失败：{e}", "Could not delete the draft: {e}")));
                             }
                         }
                     }
-                }, "确认删除" }
+                }, {tr("确认删除", "Delete")} }
             }
         }
-        if let Err(e) = &*others.read() { div { class: "send-status error", "读取未发送的新邮件失败：{e}" } }
+        if let Err(e) = &*others.read() { div { class: "send-status error", {t!("读取未发送的新邮件失败：{e}", "Could not read unsent messages: {e}")} } }
         SavedMessages { list, sources: props.sources.clone(), busy:busy(), on_open:open_other }
         if let Some((class, note)) = forward_note.clone() { div { class: "{class}", "{note}" } }
         if let Some(e) = error() { div { class: "send-status error", "{e}" } }
         div { class: "reply-bar",
             label { class: "field",
-                span { "发件人" }
+                span { {tr("发件人", "From")} }
                 if senders.len() > 1 && current.draft.forward.is_none() {
                     select {
                         id: "new-from", disabled: busy(),
@@ -746,7 +804,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                                         content.set(c.draft.html.clone());
                                     }
                                     Ok(()) => (),
-                                    Err(e) => error.set(Some(format!("切换发件邮箱失败：{e}"))),
+                                    Err(e) => error.set(Some(t!("切换发件邮箱失败：{e}", "Could not switch the sending mailbox: {e}"))),
                                 }
                             }
                             drop(state);
@@ -766,17 +824,17 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 onchange: move |value: Option<String>| update(&|c| c.draft.sender.clone_from(&value)),
             }
             label { class: "field",
-                span { "收件人" }
+                span { {tr("收件人", "To")} }
                 input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); } }
             }
             label { class: "field",
-                span { "抄送" }
+                span { {tr("抄送", "Cc")} }
                 input { id: "new-cc", disabled: busy(), initial_value: "{initial.draft.cc}",
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); } }
             }
             label { class: "field",
-                span { "主题" }
+                span { {tr("主题", "Subject")} }
                 input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
             }

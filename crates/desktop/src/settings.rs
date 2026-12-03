@@ -24,6 +24,9 @@ pub struct Settings {
     /// 关闭自动更新（默认开启，只用于 Windows 安装版）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_update: bool,
+    /// 界面语言（`en` 或 `zh-CN`）；没有记录时使用英文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
@@ -38,6 +41,14 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// 保存的界面语言，没有记录时为英文。
+    pub fn language(&self) -> crate::lang::Lang {
+        self.language
+            .as_deref()
+            .map(crate::lang::Lang::from_code)
+            .unwrap_or_default()
+    }
+
     /// 读取设置；文件不存在或无法解析时返回默认值。
     pub fn load() -> Self {
         settings_path()
@@ -48,7 +59,10 @@ impl Settings {
 
     pub fn save(&self) -> std::io::Result<()> {
         let Some(path) = settings_path() else {
-            return Err(std::io::Error::other("找不到配置目录"));
+            return Err(std::io::Error::other(crate::lang::tr(
+                "找不到配置目录",
+                "Cannot find the settings folder",
+            )));
         };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

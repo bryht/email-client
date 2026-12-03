@@ -37,7 +37,7 @@ fn outlook_login_and_incremental_sync() {
     let tokens = login.finish(&config, Duration::from_secs(10)).unwrap();
     let (status, page) = browser.join().unwrap();
     assert_eq!(status, 200);
-    assert!(page.contains("登录完成"));
+    assert!(page.contains("Signed in"));
 
     // 没有“存档”文件夹的邮箱照常同步其余文件夹。
     agent()

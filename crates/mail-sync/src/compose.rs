@@ -76,9 +76,10 @@ pub fn original_attachments(raw: &[u8]) -> Vec<Attachment> {
                 },
             );
             Attachment {
-                name: part
-                    .attachment_name()
-                    .map_or_else(|| format!("附件 {}", i + 1), str::to_owned),
+                name: part.attachment_name().map_or_else(
+                    || mail_core::t!("附件 {}", "Attachment {}", i + 1),
+                    str::to_owned,
+                ),
                 content_type,
                 data: part.contents().to_vec(),
             }
@@ -113,10 +114,13 @@ pub fn reply_subject(subject: &str) -> String {
 }
 
 fn mailbox(m: &Mailbox) -> Result<LMailbox, SyncError> {
-    let address: Address = m
-        .address
-        .parse()
-        .map_err(|e| SyncError::Protocol(format!("地址无效 {}：{e}", m.address)))?;
+    let address: Address = m.address.parse().map_err(|e| {
+        SyncError::Protocol(mail_core::t!(
+            "地址无效 {}：{e}",
+            "Invalid address {}: {e}",
+            m.address
+        ))
+    })?;
     Ok(LMailbox::new(m.name.clone(), address))
 }
 
@@ -137,7 +141,9 @@ pub fn build_reply(
     draft: &ReplyDraft,
 ) -> Result<BuiltMessage, SyncError> {
     if draft.to.is_empty() && draft.cc.is_empty() {
-        return Err(SyncError::Protocol("回信没有收件人".into()));
+        return Err(SyncError::Protocol(
+            mail_core::i18n::tr("回信没有收件人", "The reply has no recipients").into(),
+        ));
     }
     build(
         from,
@@ -160,7 +166,9 @@ pub fn build_forward(
     anchor: Option<&str>,
 ) -> Result<BuiltMessage, SyncError> {
     if draft.to.is_empty() && draft.cc.is_empty() {
-        return Err(SyncError::Protocol("转发没有收件人".into()));
+        return Err(SyncError::Protocol(
+            mail_core::i18n::tr("转发没有收件人", "The forward has no recipients").into(),
+        ));
     }
     build(
         from,
@@ -180,7 +188,9 @@ pub fn build_new(
     anchor: Option<&str>,
 ) -> Result<BuiltMessage, SyncError> {
     if draft.to.is_empty() && draft.cc.is_empty() {
-        return Err(SyncError::Protocol("新邮件没有收件人".into()));
+        return Err(SyncError::Protocol(
+            mail_core::i18n::tr("新邮件没有收件人", "The new message has no recipients").into(),
+        ));
     }
     build(from, subject.trim().to_owned(), None, draft, &[], anchor)
 }
@@ -236,9 +246,12 @@ fn build(
         }
         mixed
     };
-    let message = builder
-        .multipart(body)
-        .map_err(|e| SyncError::Protocol(format!("无法生成邮件：{e}")))?;
+    let message = builder.multipart(body).map_err(|e| {
+        SyncError::Protocol(mail_core::t!(
+            "无法生成邮件：{e}",
+            "Cannot build the message: {e}"
+        ))
+    })?;
     let recipients = draft
         .to
         .iter()

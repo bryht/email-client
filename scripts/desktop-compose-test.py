@@ -183,7 +183,7 @@ def run(root):
         else:
             args.extend(["--mailbox", mailbox or mail, "--account", account])
         with process(args, root / "desktop.log") as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
             def painted():
                 if app.poll() is not None:
                     raise RuntimeError((root / "desktop.log").read_text())
@@ -215,20 +215,20 @@ def run(root):
         with desktop():
             # 最新的对话是 Dana 的来信，原文在 iframe 中显示。
             click_node(control("link", "Write to Casey"))
-            control("landmark|section|panel", "新邮件")
-            field_value("收件人", "casey@example.com")
-            field_value("抄送", "dana@example.com")
-            field_value("主题", "Budget question")
-            type_into("entry|text", "回复正文", " the Q2 numbers are attached.")
+            control("landmark|section|panel", "New message")
+            field_value("To", "casey@example.com")
+            field_value("Cc", "dana@example.com")
+            field_value("Subject", "Budget question")
+            type_into("entry|text", "Message body", " the Q2 numbers are attached.")
             wait_for("新邮件草稿保存到本地", lambda: any(
                 "the Q2 numbers are attached." in html and subject == "Budget question" for _, _, subject, html in new_drafts(mail)))
 
         with desktop():
             # 重启后回信区照常显示；从“写信”入口找回上次的新邮件。
-            press("写信")
-            press("继续编辑 Budget question · 致 casey@example.com")
-            field_value("主题", "Budget question")
-            press("发送")
+            press("Compose")
+            press("Continue editing Budget question · to casey@example.com")
+            field_value("Subject", "Budget question")
+            press("Send")
             wait_for("从“已发送”中找到新邮件", lambda: sent("Budget question") is not None)
             message = sent("Budget question")
             assert message["To"].addresses[0].addr_spec == "casey@example.com", message["To"]
@@ -237,30 +237,30 @@ def run(root):
             body = message.get_body(preferencelist=("plain",)).get_content()
             assert "Hi Casey, the Q2 numbers are attached." in body, body
             wait_for("发出后删除本地新邮件草稿", lambda: all(s != "Budget question" for _, _, s, _ in new_drafts(mail)))
-            control("heading|static", "回复 Dana Wu")
+            control("heading|static", "Reply to Dana Wu")
 
             # 写信按钮在邮件栏里：从日历切回邮件再写信。
-            press("日历")
-            press("邮件")
-            press("写信")
-            type_into("entry", "收件人", "erin@example.com")
-            type_into("entry", "主题", "Kickoff")
-            type_into("entry|text", "回复正文", "See you Monday.")
-            press("发送")
+            press("Calendar")
+            press("Mail")
+            press("Compose")
+            type_into("entry", "To", "erin@example.com")
+            type_into("entry", "Subject", "Kickoff")
+            type_into("entry|text", "Message body", "See you Monday.")
+            press("Send")
             wait_for("第二封新邮件发出", lambda: sent("Kickoff") is not None)
             assert "See you Monday." in sent("Kickoff").get_body(preferencelist=("plain",)).get_content()
             wait_for("草稿全部清理", lambda: not new_drafts(mail))
 
             # 转发 Dana 的来信：从收到它的邮箱发出，附上原信附件，并引用原信。
-            press("打开与 Dana Wu 的对话")
-            press("转发 Contacts")
-            control("heading", "转发")
-            field_value("主题", "Fwd: Contacts")
-            type_into("entry", "收件人", "frank@example.com")
-            type_into("entry|text", "回复正文", "Please review.")
+            press("Open conversation with Dana Wu")
+            press("Forward Contacts")
+            control("heading", "Forward")
+            field_value("Subject", "Fwd: Contacts")
+            type_into("entry", "To", "frank@example.com")
+            type_into("entry|text", "Message body", "Please review.")
             wait_for("转发草稿保存到本地", lambda: any(
                 s == "Fwd: Contacts" and "Please review." in h for _, _, s, h in new_drafts(mail)))
-            press("发送")
+            press("Send")
             wait_for("转发发出", lambda: sent("Fwd: Contacts") is not None)
             message = sent("Fwd: Contacts")
             assert message["To"].addresses[0].addr_spec == "frank@example.com", message["To"]
@@ -276,15 +276,15 @@ def run(root):
             # 不只能回复最新一封：在 Maya 的对话里选中较早的那封回复。
             # 发出转发后会同步，同步期间点击对话不生效，所以点到对话真正打开为止。
             def open_maya():
-                if not any(r == "heading" and n == "回复 Maya Patel" for _, r, n in nodes()):
-                    press("打开与 Maya Patel 的对话")
+                if not any(r == "heading" and n == "Reply to Maya Patel" for _, r, n in nodes()):
+                    press("Open conversation with Maya Patel")
                     return False
                 return True
             wait_for("打开 Maya 的对话", open_maya)
-            press("回复 Re: Pilot meeting")
-            control("button|push button", "回复 Pilot rollout plan (HTML)")
-            type_into("entry|text", "回复正文", "Replying to the earlier note.")
-            press("发送")
+            press("Reply to Re: Pilot meeting")
+            control("button|push button", "Reply to Pilot rollout plan (HTML)")
+            type_into("entry|text", "Message body", "Replying to the earlier note.")
+            press("Send")
             wait_for("回复较早的邮件", lambda: sent("Re: Pilot meeting") is not None)
             message = sent("Re: Pilot meeting")
             assert message["In-Reply-To"] == "<maya-2@example.com>", message["In-Reply-To"]
@@ -293,27 +293,27 @@ def run(root):
             assert "Replying to the earlier note." in message.get_body(preferencelist=("plain",)).get_content()
 
             # 新邮件草稿写入邮箱草稿箱，另一台设备同步后可以继续编辑并发出。
-            press("写信")
-            type_into("entry", "收件人", "gina@example.com")
-            type_into("entry", "主题", "Roadmap")
-            type_into("entry|text", "回复正文", "Drafted on the desktop.")
+            press("Compose")
+            type_into("entry", "To", "gina@example.com")
+            type_into("entry", "Subject", "Roadmap")
+            type_into("entry|text", "Message body", "Drafted on the desktop.")
             wait_for("新邮件草稿保存到本地", lambda: any(
                 "Drafted on the desktop." in h for _, _, _, h in new_drafts(mail)))
-            press("同步")
+            press("Sync")
             wait_for("草稿写入邮箱草稿箱", lambda: "Roadmap" in drafts_folder())
 
         laptop = root / "laptop"
         subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
                         f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", laptop], check=True)
         with desktop(laptop):
-            press("同步")
+            press("Sync")
             wait_for("另一台设备取回新邮件草稿", lambda: any(
                 s == "Roadmap" for _, _, s, _ in new_drafts(laptop)))
-            press("写信")
-            press("继续编辑 Roadmap · 致 gina@example.com")
-            field_value("主题", "Roadmap")
-            type_into("entry|text", "回复正文", " Sent from the laptop.")
-            press("发送")
+            press("Compose")
+            press("Continue editing Roadmap · to gina@example.com")
+            field_value("Subject", "Roadmap")
+            type_into("entry|text", "Message body", " Sent from the laptop.")
+            press("Send")
             wait_for("另一台设备发出草稿", lambda: sent("Roadmap") is not None)
             body = sent("Roadmap").get_body(preferencelist=("plain",)).get_content()
             assert "Drafted on the desktop. Sent from the laptop." in body, body
@@ -323,55 +323,55 @@ def run(root):
         empty = root / "empty"
         empty.mkdir()
         with desktop(empty):
-            control("button|push button", "写新邮件")
-            press("日历")
-            press("邮件")
-            press("写信")
-            type_into("entry", "收件人", "pat@example.com")
-            type_into("entry", "主题", "First letter")
-            type_into("entry|text", "回复正文", "Hello from an empty mailbox.")
-            press("删除草稿")
-            control("dialog", "删除这份草稿？")
+            control("button|push button", "New message")
+            press("Calendar")
+            press("Mail")
+            press("Compose")
+            type_into("entry", "To", "pat@example.com")
+            type_into("entry", "Subject", "First letter")
+            type_into("entry|text", "Message body", "Hello from an empty mailbox.")
+            press("Delete draft")
+            control("dialog", "Delete this draft?")
             command("xdotool", "key", "Escape")
-            field_value("主题", "First letter")
-            press("删除草稿")
-            press("继续编辑")
+            field_value("Subject", "First letter")
+            press("Delete draft")
+            press("Continue editing")
             # 去日历再切回邮件，写到一半的邮件仍在。
-            press("日历")
-            press("邮件")
-            field_value("主题", "First letter")
-            press("保存并关闭")
-            control("button|push button", "写新邮件")
+            press("Calendar")
+            press("Mail")
+            field_value("Subject", "First letter")
+            press("Save and close")
+            control("button|push button", "New message")
             assert any(s == "First letter" and "empty mailbox." in h for _, _, s, h in new_drafts(empty))
 
         with desktop(empty):
-            press("继续编辑 First letter · 致 pat@example.com")
-            press("发送")
+            press("Continue editing First letter · to pat@example.com")
+            press("Send")
             wait_for("空邮箱的第一封邮件发出", lambda: sent("First letter") is not None)
             assert "Hello from an empty mailbox." in sent("First letter").get_body(preferencelist=("plain",)).get_content()
             wait_for("空邮箱发信后清理草稿", lambda: not new_drafts(empty))
-            control("button|push button", "打开与 pat@example.com 的对话")
+            control("button|push button", "Open conversation with pat@example.com")
 
-            press("写信")
-            press("关闭")
-            press("写信")
-            type_into("entry", "主题", "Discard this draft")
-            press("删除草稿")
-            press("确认删除")
+            press("Compose")
+            press("Close")
+            press("Compose")
+            type_into("entry", "Subject", "Discard this draft")
+            press("Delete draft")
+            press("Delete")
             wait_for("明确删除后移除本地草稿", lambda: not new_drafts(empty))
             assert sent("Discard this draft") is None
 
         # 样例模式没有邮箱缓存目录，关闭有内容的草稿前也需要确认。
         with desktop(sample=True):
-            press("写信")
-            type_into("entry", "主题", "Sample draft")
-            press("关闭")
-            control("dialog", "删除这份草稿？")
+            press("Compose")
+            type_into("entry", "Subject", "Sample draft")
+            press("Close")
+            control("dialog", "Delete this draft?")
             command("xdotool", "key", "Return")
-            field_value("主题", "Sample draft")
-            press("关闭")
-            press("确认删除")
-            control("button|push button", "写信")
+            field_value("Subject", "Sample draft")
+            press("Close")
+            press("Delete")
+            control("button|push button", "Compose")
 
 
 def main():

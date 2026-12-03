@@ -125,7 +125,7 @@ fn an_earlier_login_keeps_syncing_mail_and_asks_to_reconnect_for_the_calendar() 
     let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
     assert_eq!(connection.sync(dir.path(), false).unwrap().downloaded, 1);
     let err = connection.sync_calendar(dir.path()).unwrap_err();
-    assert!(err.to_string().contains("重新连接"), "{err}");
+    assert!(err.to_string().contains("Reconnect"), "{err}");
     drop(connection);
     let refreshed = load_outlook_tokens(&store, ADDRESS).unwrap().unwrap();
     assert_ne!(refreshed.refresh_token, tokens.refresh_token);

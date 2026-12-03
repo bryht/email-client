@@ -3,6 +3,7 @@
 
 use crate::composer::{EDITOR_ID, js_string, read_dom};
 use crate::html::{clean_composer_html, html_to_text};
+use crate::lang::tr;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use mail_core::{Email, Mailbox};
@@ -22,8 +23,7 @@ pub async fn idle_draft() -> Option<LocalDraft> {
 }
 
 async fn snapshot(only_idle: bool) -> Option<LocalDraft> {
-    let values = read_dom(&format!(
-        "if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true], .ai-panel')) return null; const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [document.getElementById('reply-sender')?.value || '', to.value, cc.value, editor.innerHTML] : null;",
+    let values = read_dom(&format!("if ({only_idle} && document.activeElement?.closest('input, textarea, select, [contenteditable=true], .ai-panel')) return null; const to = document.getElementById('reply-to'), cc = document.getElementById('reply-cc'), editor = document.getElementById({}); return to && cc && editor ? [document.getElementById('reply-sender')?.value || '', to.value, cc.value, editor.innerHTML] : null;",
         js_string(EDITOR_ID)
     )).await.ok()?;
     let [sender, to, cc, raw]: [String; 4] = serde_json::from_value(values).ok()?;
@@ -61,7 +61,7 @@ pub fn parse_list(s: &str) -> Result<Vec<Mailbox>, String> {
             if valid {
                 Ok(Mailbox::new(name.filter(|n| !n.is_empty()), addr))
             } else {
-                Err(format!("地址无效：{p}"))
+                Err(t!("地址无效：{p}", "Invalid address: {p}"))
             }
         })
         .collect()
@@ -95,21 +95,23 @@ pub fn SenderField(
     if aliases.is_empty() && selected.is_none() {
         return rsx! {};
     }
-    let primary = account.as_ref().map_or("主地址", AccountConfig::address);
+    let primary = account
+        .as_ref()
+        .map_or(tr("主地址", "Primary address"), AccountConfig::address);
     let unavailable = selected
         .as_ref()
         .filter(|s| !aliases.iter().any(|a| a.eq_ignore_ascii_case(s)));
     rsx! {
         label { class: "field",
-            span { "发件地址" }
-            select { id, aria_label: "发件地址", disabled: busy || account.is_none(),
+            span { {tr("发件地址", "From")} }
+            select { id, aria_label: tr("发件地址", "From"), disabled: busy || account.is_none(),
                 onchange: move |e| { let value = e.value(); onchange.call((!value.is_empty()).then_some(value)); },
                 option { value: "", selected: selected.is_none(), "{primary}" }
                 for alias in aliases {
                     option { key: "{alias}", value: "{alias}", selected: selected.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(alias)), "{alias}" }
                 }
                 if let Some(address) = unavailable {
-                    option { value: "{address}", selected: true, "{address}（此账号尚未配置）" }
+                    option { value: "{address}", selected: true, {t!("{address}（此账号尚未配置）", "{address} (account not set up)")} }
                 }
             }
         }
@@ -189,10 +191,12 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                 .trim()
                 .is_empty()
             {
-                fail("写信框是空的。".into())
+                fail(tr("写信框是空的。", "The message is empty.").into())
             } else {
                 match (parse_list(&to.read()), parse_list(&cc.read())) {
-                    (Ok(t), Ok(c)) if t.is_empty() && c.is_empty() => fail("请填写收件人。".into()),
+                    (Ok(t), Ok(c)) if t.is_empty() && c.is_empty() => {
+                        fail(tr("请填写收件人。", "Add at least one recipient.").into())
+                    }
                     (Ok(t), Ok(c)) => (
                         None,
                         Some(ReplyDraft {
@@ -214,7 +218,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                     return;
                 }
             };
-            status.set(Some(("pending", "正在发送……".into(), false)));
+            status.set(Some((
+                "pending",
+                tr("正在发送……", "Sending…").into(),
+                false,
+            )));
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
                 let result = crate::mailbox::send(
@@ -236,23 +244,38 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
                 .and_then(|(_, remote)| remote.clone());
             let shown = match result {
                 Ok(Ok((report, _))) => match report.status {
-                    SendStatus::Sent => Some(("ok", "已发送。".to_string(), false)),
+                    SendStatus::Sent => Some(("ok", tr("已发送。", "Sent.").to_string(), false)),
                     SendStatus::SentConfirmedAfterError => Some((
                         "ok",
-                        "已发送（连接中断后在“已发送”中核对确认）。".to_string(),
+                        tr(
+                            "已发送（连接中断后在“已发送”中核对确认）。",
+                            "Sent (confirmed in Sent Items after the connection dropped).",
+                        )
+                        .to_string(),
                         false,
                     )),
-                    SendStatus::NotSent(e) => Some(("error", format!("未发送：{e}"), true)),
+                    SendStatus::NotSent(e) => {
+                        Some(("error", t!("未发送：{e}", "Not sent: {e}"), true))
+                    }
                     SendStatus::MaybeSent(e) => Some((
                         "warn",
-                        format!(
-                            "可能已发送：{e}。重试前请先在其他设备上查看“已发送”，以免重复发送。"
+                        t!(
+                            "可能已发送：{e}。重试前请先在其他设备上查看“已发送”，以免重复发送。",
+                            "May have been sent: {e}. Check Sent Items on another device before retrying so it isn't sent twice."
                         ),
                         true,
                     )),
                 },
-                Ok(Err(e)) => Some(("error", format!("发送失败：{e}"), true)),
-                Err(_) => Some(("error", "后台任务意外结束".to_string(), true)),
+                Ok(Err(e)) => Some(("error", t!("发送失败：{e}", "Sending failed: {e}"), true)),
+                Err(_) => Some((
+                    "error",
+                    tr(
+                        "后台任务意外结束",
+                        "The background task stopped unexpectedly",
+                    )
+                    .to_string(),
+                    true,
+                )),
             };
             let sent = shown.as_ref().is_some_and(|(kind, _, _)| *kind == "ok");
             status.set(shown);
@@ -272,11 +295,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         div { class: "reply-bar",
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
             label { class: "field",
-                span { "收件人" }
+                span { {tr("收件人", "To")} }
                 input { id: "reply-to", disabled: busy(), initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
             }
             label { class: "field",
-                span { "抄送" }
+                span { {tr("抄送", "Cc")} }
                 input { id: "reply-cc", disabled: busy(), initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
             }
         }
@@ -308,22 +331,22 @@ pub fn SendRow(
                 class: "primary",
                 "data-send": "",
                 disabled,
-                title: if has_account { format!("发送（{SEND_SHORTCUT}）") } else { "未连接邮箱账号，无法发送".to_owned() },
+                title: if has_account { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") } else { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() },
                 onclick: move |_| on_send.call(()),
                 Glyph { icon: Icon::Send }
-                if busy { "发送中…" } else { "发送" }
+                if busy { {tr("发送中…", "Sending…")} } else { {tr("发送", "Send")} }
             }
             if !has_account {
-                span { class: "ai-note", "未连接邮箱账号，可以撰写，但不能发送。" }
+                span { class: "ai-note", {tr("未连接邮箱账号，可以撰写，但不能发送。", "No mail account connected. You can write, but not send.")} }
             }
             if let Some((kind, text, retry)) = status {
                 span { class: "send-status {kind}", role: "status", "{text}" }
                 if retry && !busy {
-                    button { class: "ghost", onclick: move |_| on_send.call(()), "重试" }
+                    button { class: "ghost", onclick: move |_| on_send.call(()), {tr("重试", "Retry")} }
                 }
             }
             if has_account && !busy {
-                span { class: "send-hint", kbd { "{SEND_SHORTCUT}" } " 发送" }
+                span { class: "send-hint", kbd { "{SEND_SHORTCUT}" } {tr(" 发送", " to send")} }
             }
         }
     }

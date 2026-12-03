@@ -99,7 +99,7 @@ def run(root):
 
     def search(text):
         def focus():
-            field = control("entry|text", "搜索本机邮件")
+            field = control("entry|text", "Search mail on this computer")
             click_node(field)
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
         wait_for("搜索框接收焦点", focus)
@@ -116,16 +116,16 @@ def run(root):
         wait_for(name + "可点击", enabled)
 
     def open_result(sender, subject, heading):
-        click_node(control("button|push button", f"打开 {sender} 的邮件：{subject}"))
+        click_node(control("button|push button", f"Open message from {sender}: {subject}"))
         # 时间线标题是对话参与人，从结果打开的那封邮件展开原文并带有“搜索结果”标记。
         control("heading", heading)
-        found = control("article", f"搜索结果：{subject}")
+        found = control("article", f"Search result: {subject}")
         assert found.get_extents(Atspi.CoordType.SCREEN).height > 200, "从结果打开的原信应展开原文"
 
     @contextlib.contextmanager
     def desktop(*args):
         with process([BIN / "letterdesk-desktop", *args], root / "desktop.log") as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
             def painted():
                 if app.poll() is not None:
                     raise RuntimeError((root / "desktop.log").read_text())
@@ -146,12 +146,12 @@ def run(root):
         search("合同")
         open_result("王磊", "合同第三条修改意见", "王磊")
         search("thursday PILOT")
-        control("button|push button", "打开 Maya Patel 的邮件：Pilot rollout plan (HTML)")
+        control("button|push button", "Open message from Maya Patel: Pilot rollout plan (HTML)")
         open_result("Maya Patel", "Re: Pilot meeting", "Maya Patel")
         search("no-such-words")
-        control("landmark", "搜索结果 · 0 封")
+        control("landmark", "Search results · 0")
         command("xdotool", "key", "Escape")
-        control("button|push button", "打开与 王磊 的对话")
+        control("button|push button", "Open conversation with 王磊")
 
     # 长联系人列表：滚轮到底后点选末行，时间线切换，联系人仍在原处。
     contacts = root / "contacts"
@@ -163,7 +163,7 @@ def run(root):
             f"Subject: Mail {i}\n\nHello\n")
     with desktop("--mailbox", contacts, "--me", "lin@example.com"):
         def row(i):
-            return control("button|push button", f"打开与 Contact {i} 的对话")
+            return control("button|push button", f"Open conversation with Contact {i}")
 
         control("heading", "Contact 39")
         first = row(39).get_extents(Atspi.CoordType.SCREEN)
@@ -204,12 +204,12 @@ def run(root):
         os.environ["LETTERDESK_GMAIL_APP_PASSWORD"] = PASSWORD
         with desktop("--mailbox", recent, "--account", account):
             search("合同")
-            control("landmark", "搜索结果 · 0 封")
-            press_button("在服务器上搜索更早邮件")
-            control("status bar|status|static|label", "服务器搜索：合同")
+            control("landmark", "Search results · 0")
+            press_button("Search older mail on the server")
+            control("status bar|status|static|label", "Server search: 合同")
             open_result("王磊", "合同第三条修改意见", "王磊")
             search("合同")
-            control("landmark", "搜索结果 · 1 封")
+            control("landmark", "Search results · 1")
 
 
 def main():

@@ -108,7 +108,7 @@ def run(root):
         if not args:
             env["LETTERDESK_GMAIL_APP_PASSWORD"] = "unused-command-line-override"
         with process([BIN / "letterdesk-desktop", *args], root / "desktop.log", env) as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Letterdesk$").splitlines()[-1]
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
             def painted():
                 if app.poll() is not None:
                     raise RuntimeError((root / "desktop.log").read_text())
@@ -158,6 +158,12 @@ def run(root):
         return found[0]
 
     def click_node(node):
+        # 设置窗口内容较长时（例如英文界面下 Outlook 的连接表单）按钮可能在可见区域之外，先滚动到可见处。
+        try:
+            if node.scroll_to(Atspi.ScrollType.ANYWHERE):
+                time.sleep(0.3)
+        except (GLib.Error, AttributeError):
+            pass
         rect = node.get_extents(Atspi.CoordType.SCREEN)
         command("xdotool", "mousemove", str(rect.x + rect.width//2), str(rect.y + rect.height//2), "click", "1")
 
@@ -178,7 +184,7 @@ def run(root):
         wait_for(name + "接收焦点", focus)
 
     def write_reply(text):
-        focus_entry("entry|text", "回复正文")
+        focus_entry("entry|text", "Message body")
         command("xdotool", "key", "ctrl+Home")
         command("xdotool", "type", "--delay", "30", text)
 
@@ -202,9 +208,9 @@ def run(root):
             return b"\\Seen" in inbox.uid("FETCH", uid, "(FLAGS)")[1][0]
 
     def open_panel():
-        press("设置")
-        press("邮箱账号")
-        control("button|push button", "关闭")
+        press("Settings")
+        press("Mail accounts")
+        control("button|push button", "Close")
 
     addresses = ["first@example.com", "second@example.com"]
     alias = "project@example.com"
@@ -225,24 +231,24 @@ def run(root):
                            env=dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD), check=True)
             with desktop("--account", config, "--mailbox", directory):
                 open_panel()
-                focus_entry("password text", "应用专用密码")
+                focus_entry("password text", "App password")
                 command("xdotool", "type", "--delay", "15", PASSWORD)
-                press("连接邮箱")
+                press("Connect")
                 wait_for("在桌面保存 " + address, lambda: active(address))
                 assert PASSWORD not in registry.read_text()
                 if i == 0:
                     open_panel()
-                    click_node(control(None, f"编辑 {address} 的签名"))
-                    focus_entry("entry|text", "邮件签名")
+                    click_node(control(None, f"Edit signature for {address}"))
+                    focus_entry("entry|text", "Email signature")
                     command("xdotool", "type", "First account signature")
-                    press("保存签名")
+                    press("Save signature")
                     wait_for("签名已保存", lambda: json.loads(registry.read_text())["profiles"][0]
                              .get("signature") == "First account signature")
                     open_panel()
-                    click_node(control(None, f"编辑 {address} 的别名"))
-                    focus_entry("entry|text", "已有邮箱别名（每行一个地址）")
+                    click_node(control(None, f"Edit aliases for {address}"))
+                    focus_entry("entry|text", "Existing address aliases (one per line)")
                     command("xdotool", "type", alias)
-                    press("保存别名")
+                    press("Save aliases")
                     wait_for("别名已保存", lambda: json.loads(registry.read_text())["profiles"][0]
                              .get("aliases") == [alias])
 
@@ -255,7 +261,7 @@ def run(root):
             time.sleep(4)
             assert not contains(directories[1], "during-edit"), "输入期间触发了定时同步"
             open_panel()
-            press("切换")
+            press("Switch")
             wait_for("切换到第一邮箱", lambda: active(addresses[0]))
             deliver(29410, "first-account-only", addresses[0])
             wait_for("第一邮箱后台收信", lambda: contains(directories[0], "first-account-only"))
@@ -267,12 +273,12 @@ def run(root):
             def choose_alias():
                 if draft_sender(directories[0], "Reply from first.") == alias:
                     return True
-                click_node(control("combo box", "发件地址"))
+                click_node(control("combo box", "From"))
                 command("xdotool", "key", "End", "Return")
                 time.sleep(1)
                 return draft_sender(directories[0], "Reply from first.") == alias
             wait_for("草稿选用别名发件", choose_alias)
-            press("发送")
+            press("Send")
             wait_for("从当前账号发出回信", lambda: sent(21410, addresses[0]) is not None)
             message = sent(21410, addresses[0])
             assert message["From"].addresses[0].addr_spec == alias
@@ -286,30 +292,30 @@ def run(root):
             assert draft_contains(directories[1], "Keep this draft.")
         with desktop():
             open_panel()
-            press("查看全部邮箱")
+            press("View all mailboxes")
             wait_for("恢复全部邮箱视图", lambda: json.loads(registry.read_text())["active"] == "all")
             for i in range(2):
                 deliver(29410+i, "shared-message", ", ".join([*addresses, alias]),
                         "Nora Demo <nora@example.com>", "Both mailboxes")
-            press("同步")
+            press("Sync")
             wait_for("同步全部邮箱", lambda: all(contains(d, "shared-message") for d in directories))
 
         with desktop():
             # 两个账号都收到同一封信，重启后在同一条时间线中选择回信账号。
-            press("打开与 Nora Demo 的对话")
-            control("button|push button", "从 first@example.com 回复 Both mailboxes")
+            press("Open conversation with Nora Demo")
+            control("button|push button", "Reply to Both mailboxes from first@example.com")
             assert not shared_seen(21410, addresses[0]) and not shared_seen(21411, addresses[1])
-            press("标为已读 · first@example.com")
+            press("Mark as read · first@example.com")
             wait_for("仅标记第一邮箱收到的原信", lambda: shared_seen(21410, addresses[0]))
             assert not shared_seen(21411, addresses[1])
-            control("button|push button", "标为已读 · second@example.com")
+            control("button|push button", "Mark as read · second@example.com")
             write_reply("Keep second copy.")
             wait_for("第二邮箱保留回信", lambda: draft_contains(directories[1], "Keep second copy."))
-            press("从 first@example.com 回复 Both mailboxes")
-            control("button|push button", "从 second@example.com 回复 Both mailboxes")
+            press("Reply to Both mailboxes from first@example.com")
+            control("button|push button", "Reply to Both mailboxes from second@example.com")
             write_reply("Answer first copy.")
             wait_for("第一邮箱单独保存回信", lambda: draft_contains(directories[0], "Answer first copy."))
-            press("发送")
+            press("Send")
             def sent_shared():
                 message = sent(21410, addresses[0])
                 return message and message["In-Reply-To"] == "<shared-message@example.com>"
@@ -339,7 +345,7 @@ def run(root):
         outlook = root / "outlook"
         with desktop("--account", config, "--mailbox", outlook, "--email", "samples/maya-meeting.eml"):
             open_panel()
-            press("连接邮箱")
+            press("Connect")
             wait_for("在桌面授权 Outlook", lambda: active(addresses[0], "outlook"))
         with desktop(interval=3):
             deliver(29410, "outlook-after-restart", addresses[0])

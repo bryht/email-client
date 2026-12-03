@@ -1,6 +1,6 @@
 [package]
 name = "mail-core"
-description = "Letterdesk 邮件领域模型：解析邮件、确定回复对象"
+description = "Parley 邮件领域模型：解析邮件、确定回复对象"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

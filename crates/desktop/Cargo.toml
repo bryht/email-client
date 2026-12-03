@@ -1,6 +1,6 @@
 [package]
 name = "letterdesk-desktop"
-description = "Letterdesk 桌面界面原型（M1）：HTML 邮件隔离显示与 Rust 富文本写信框"
+description = "Parley 桌面界面原型（M1）：HTML 邮件隔离显示与 Rust 富文本写信框"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

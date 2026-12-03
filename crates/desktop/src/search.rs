@@ -1,5 +1,6 @@
 //! 本地全文搜索：在左栏输入，结果按时间排列，点一条结果即在对话时间线中打开该原信。
 use crate::collection::{MessageKey, Messages, Source};
+use crate::lang::tr;
 use dioxus::prelude::*;
 use mail_core::Email;
 use mail_store::search::{Document, MemoryIndex, Segment};
@@ -38,10 +39,10 @@ impl Request {
             loaded: Vec::new(),
         };
         for (i, source) in sources.iter().enumerate() {
-            let label = source
-                .account
-                .as_ref()
-                .map_or_else(|| "当前邮箱".to_owned(), |a| a.address().to_owned());
+            let label = source.account.as_ref().map_or_else(
+                || tr("当前邮箱", "This mailbox").to_owned(),
+                |a| a.address().to_owned(),
+            );
             let indexed = source
                 .directory
                 .as_deref()
@@ -160,7 +161,7 @@ pub struct ResultsProps {
 #[component]
 pub fn Results(props: ResultsProps) -> Element {
     let Some(outcome) = props.outcome else {
-        return rsx! { section { class:"conv-list", div { class:"conv-list-title", "正在搜索…" } } };
+        return rsx! { section { class:"conv-list", div { class:"conv-list-title", {tr("正在搜索…", "Searching…")} } } };
     };
     // 结果指向的邮件可能已在同步中删除，或是没有显示在时间线的草稿。
     let rows: Vec<(Hit, Found)> = outcome
@@ -174,13 +175,13 @@ pub fn Results(props: ResultsProps) -> Element {
             Some((hit, f))
         })
         .collect();
-    let title = format!("搜索结果 · {} 封", rows.len());
+    let title = t!("搜索结果 · {} 封", "Search results · {}", rows.len());
     rsx! {
         section { class: "conv-list", id:"ld-search-results", aria_label:"{title}",
             div { class: "conv-list-title", "{title}" }
-            for error in outcome.errors.iter() { p { class:"send-status error", "搜索失败：{error}" } }
+            for error in outcome.errors.iter() { p { class:"send-status error", {t!("搜索失败：{error}", "Search failed: {error}")} } }
             if rows.is_empty() {
-                p { class:"search-empty", "本机已同步的邮件中没有包含“{outcome.query}”的邮件。" }
+                p { class:"search-empty", {t!("本机已同步的邮件中没有包含“{}”的邮件。", "No synced message on this computer contains “{}”.", outcome.query)} }
             }
             for (hit, found) in rows {
                 {
@@ -207,13 +208,13 @@ pub fn Results(props: ResultsProps) -> Element {
                             key: "{found.key.source}:{found.key.id}",
                             class: if selected { "search-row selected" } else { "search-row" },
                             role: "button", tabindex: "0",
-                            aria_label: if sent { format!("打开我发给 {who} 的邮件：{}", email.subject) } else { format!("打开 {who} 的邮件：{}", email.subject) },
+                            aria_label: if sent { t!("打开我发给 {who} 的邮件：{}", "Open my message to {who}: {}", email.subject) } else { t!("打开 {who} 的邮件：{}", "Open message from {who}: {}", email.subject) },
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
                             },
                             onclick: move |_| open(),
                             div { class:"search-head",
-                                span { class:"conv-names", crate::inbox::DirectionMark { sent } if sent { "我 → {who}" } else { "{who}" } }
+                                span { class:"conv-names", crate::inbox::DirectionMark { sent } if sent { {t!("我 → {who}", "Me → {who}")} } else { "{who}" } }
                                 span { class:"conv-date", "{day(email)}" }
                             }
                             div { class:"search-subject", "{email.subject}" }
@@ -223,7 +224,7 @@ pub fn Results(props: ResultsProps) -> Element {
                                     if segment.hit { mark { key:"{n}", "{segment.text}" } } else { span { key:"{n}", "{segment.text}" } }
                                 }
                             }
-                            if let Some(origin) = origin { div { class:"ai-note", "来源邮箱 {origin}" } }
+                            if let Some(origin) = origin { div { class:"ai-note", {t!("来源邮箱 {origin}", "Received in {origin}")} } }
                         }
                     }
                 }
@@ -232,13 +233,13 @@ pub fn Results(props: ResultsProps) -> Element {
                 div { class: "search-server",
                     button { class: "ghost small", disabled: props.busy,
                         onclick: move |_| props.on_search_server.call(()),
-                        if props.busy { "正在服务器上搜索……" } else { "在服务器上搜索更早邮件" } }
+                        if props.busy { {tr("正在服务器上搜索……", "Searching the server…")} } else { {tr("在服务器上搜索更早邮件", "Search older mail on the server")} } }
                     if let Some((query, status)) = props.server_status.as_ref().filter(|(q, _)| *q == outcome.query) {
-                        p { class: "ai-note", role: "status", aria_label: "服务器搜索：{query}", "{status}" }
+                        p { class: "ai-note", role: "status", aria_label: t!("服务器搜索：{query}", "Server search: {query}"), "{status}" }
                     }
                 }
             } else {
-                p { class:"ai-note search-scope", "只搜索本机已同步的邮件。" }
+                p { class:"ai-note search-scope", {tr("只搜索本机已同步的邮件。", "Only mail synced to this computer is searched.")} }
             }
         }
     }

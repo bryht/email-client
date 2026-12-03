@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("无法解析邮件内容")]
+    #[error("{}", crate::i18n::tr("无法解析邮件内容", "Cannot parse the message"))]
     Unparseable,
-    #[error("邮件缺少发件人")]
+    #[error("{}", crate::i18n::tr("邮件缺少发件人", "The message has no sender"))]
     MissingFrom,
 }
 

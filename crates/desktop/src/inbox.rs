@@ -1,6 +1,7 @@
 //! 按人浏览：左栏对话列表与中间的对话时间线（PLAN 第 2 节）。
 
 use crate::html;
+use crate::lang::tr;
 use conversation::{Conversation, base_subject};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
@@ -18,7 +19,7 @@ pub fn counterpart(email: &Email, me: &[String]) -> (bool, String) {
     }
     let to: Vec<Mailbox> = email.to.iter().filter(|m| !is_me(m, me)).cloned().collect();
     let to = if to.is_empty() {
-        "我自己".to_string()
+        tr("我自己", "Me").to_string()
     } else {
         joined_names(&to)
     };
@@ -33,15 +34,15 @@ pub fn DirectionMark(sent: bool, #[props(default)] label: bool) -> Element {
         (
             crate::icons::Icon::Outgoing,
             "dir sent",
-            "我发出的邮件",
-            "发出",
+            { tr("我发出的邮件", "Sent by me") },
+            { tr("发出", "Sent") },
         )
     } else {
         (
             crate::icons::Icon::Incoming,
             "dir received",
-            "收到的邮件",
-            "收到",
+            { tr("收到的邮件", "Received") },
+            { tr("收到", "Received") },
         )
     };
     rsx! {
@@ -85,7 +86,7 @@ fn joined_names(people: &[Mailbox]) -> String {
         .iter()
         .map(|m| m.display_name().to_string())
         .collect::<Vec<_>>()
-        .join("、")
+        .join(tr("、", ", "))
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -115,7 +116,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                 }
             },
             div { class: "conv-list-title",
-                span { "联系人" }
+                span { {tr("联系人", "People")} }
                 span { class: "conv-list-count", "{props.conversations.len()}" }
             }
             for (i, c) in props.conversations.iter().enumerate() {
@@ -123,7 +124,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                     let latest = &props.emails[*c.messages.last().unwrap_or(&0)];
                     let latest_mine = is_me(&latest.from, &props.me);
                     let names = if c.participants.is_empty() {
-                        "我自己".to_string()
+                        tr("我自己", "Me").to_string()
                     } else {
                         joined_names(&c.participants)
                     };
@@ -149,7 +150,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                         div {
                             key: "{c.id}",
                             class: "{class}",
-                            role: "button", tabindex: "0", aria_label: "打开与 {names} 的对话",
+                            role: "button", tabindex: "0", aria_label: t!("打开与 {names} 的对话", "Open conversation with {names}"),
                             aria_current: (i == props.selected).then_some("true"),
                             title: "{names}",
                             onkeydown: move |event| {
@@ -165,7 +166,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                     }
                                 }
                                 if c.participants.is_empty() {
-                                    span { class: "avatar", style: "background:#6b6f76", "我" }
+                                    span { class: "avatar", style: "background:#6b6f76", {tr("我", "Me")} }
                                 }
                             }
                             div { class: "conv-text",
@@ -173,12 +174,12 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                     "{names}"
                                     if extra > 0 { span { class: "conv-list-count", " +{extra}" } }
                                     if c.forwarded_from.is_some() {
-                                        span { class: "tag", "转发" }
+                                        span { class: "tag", {tr("转发", "Forward")} }
                                     }
                                 }
                                 div { class: "conv-second",
                                     DirectionMark { sent: latest_mine }
-                                    if has_draft { span { class: "draft-flag", "草稿 · " } }
+                                    if has_draft { span { class: "draft-flag", {tr("草稿 · ", "Draft · ")} } }
                                     "{second}"
                                 }
                             }
@@ -186,7 +187,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                 span { class: "conv-date", title: "{crate::dates::exact(latest.date.as_deref())}",
                                     "{crate::dates::short(latest.date.as_deref())}" }
                                 if unread_count > 0 {
-                                    span { class: "unread-badge", aria_label: "{unread_count} 封未读", "{unread_count}" }
+                                    span { class: "unread-badge", aria_label: t!("{unread_count} 封未读", "{unread_count} unread"), "{unread_count}" }
                                 }
                             }
                         }
@@ -231,13 +232,13 @@ fn list(v: &[Mailbox]) -> String {
 pub fn RemoteImagesToggle(remote_images: Signal<bool>) -> Element {
     let mut remote_images = remote_images;
     rsx! {
-        label { class: "remote-toggle", title: "加载外部图片可能向发件人透露你的阅读时间",
+        label { class: "remote-toggle", title: tr("加载外部图片可能向发件人透露你的阅读时间", "Loading remote images can tell the sender when you read the message"),
             input {
                 r#type: "checkbox",
                 checked: remote_images(),
                 onchange: move |e| remote_images.set(e.checked()),
             }
-            "自动加载外部图片"
+            {tr("自动加载外部图片", "Load remote images automatically")}
         }
     }
 }
@@ -248,7 +249,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
     let conv = &props.conversation;
     let remote_images = props.remote_images;
     let title = if conv.participants.is_empty() {
-        "我自己".to_string()
+        tr("我自己", "Me").to_string()
     } else {
         joined_names(&conv.participants)
     };
@@ -264,13 +265,17 @@ pub fn Timeline(props: TimelineProps) -> Element {
         }
     }));
     let summary = if conv.threads.len() > 1 {
-        format!(
+        t!(
             "{} 封邮件 · {} 个话题",
+            "{} messages · {} topics",
             conv.messages.len(),
             conv.threads.len()
         )
     } else {
-        format!("{} 封邮件", conv.messages.len())
+        match conv.messages.len() {
+            1 => tr("1 封邮件", "1 message").to_owned(),
+            n => t!("{n} 封邮件", "{n} messages"),
+        }
     };
 
     rsx! {
@@ -299,10 +304,10 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let can_toggle = !text.is_empty() && (has_context || !(is_active || is_found));
                     let show_html = toggled || !can_toggle;
                     let toggle_label = match (has_context, toggled) {
-                        (true, false) => "查看上下文",
-                        (true, true) => "收起上下文",
-                        (false, false) => "查看原格式",
-                        (false, true) => "收起原格式",
+                        (true, false) => tr("查看上下文", "Show context"),
+                        (true, true) => tr("收起上下文", "Hide context"),
+                        (false, false) => tr("查看原格式", "Show original formatting"),
+                        (false, true) => tr("收起原格式", "Hide original formatting"),
                     };
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
                     let unread = props.unread.get(i).copied().unwrap_or(false);
@@ -312,25 +317,25 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     rsx! {
                         div { key: "{i}", style: "display:contents",
                             if new_topic {
-                                div { class: "topic", "话题：{subject}" }
+                                div { class: "topic", {t!("话题：{subject}", "Topic: {subject}")} }
                             }
                             div { class: "{class}",
                                 id: if is_found { "ld-found" } else { "" },
                                 role: if is_found { "article" } else { "" },
-                                aria_label: if is_found { format!("搜索结果：{}", e.subject) } else { String::new() },
-                                if is_found { div { class: "found-label", "搜索结果" } }
+                                aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else { String::new() },
+                                if is_found { div { class: "found-label", {tr("搜索结果", "Search result")} } }
                                 div { class: "msg-head",
                                     div { class: "msg-who",
                                         span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
                                         div { class: "msg-people",
                                             div { class: "msg-from",
-                                                b { if mine { "我" } else { "{e.from.display_name()}" } }
+                                                b { if mine { {tr("我", "Me")} } else { "{e.from.display_name()}" } }
                                                 span { class: "msg-address", "{e.from.address}" }
                                             }
                                             if !e.to.is_empty() || !e.cc.is_empty() {
                                                 div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
-                                                    if !e.to.is_empty() { span { class: "k", "致" } span { "{joined_names(&e.to)}" } }
-                                                    if !e.cc.is_empty() { span { class: "k", "抄送" } span { "{joined_names(&e.cc)}" } }
+                                                    if !e.to.is_empty() { span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
+                                                    if !e.cc.is_empty() { span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
                                                 }
                                             }
                                         }
@@ -342,27 +347,27 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         }
                                         div { class: "msg-actions",
                                             if unread {
-                                                span { class: "unread-pill", "未读" }
+                                                span { class: "unread-pill", {tr("未读", "Unread")} }
                                                 if props.can_mark_read {
-                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|format!("标为已读 · {addr}")), onclick: move |_| props.on_read.call(i), "标为已读" }
+                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|t!("标为已读 · {addr}", "Mark as read · {addr}")), onclick: move |_| props.on_read.call(i), {tr("标为已读", "Mark as read")} }
                                                 }
                                             }
                                             // 任何一封都能回复：点击后回信栏改为回复这封。
                                             if !is_active {
                                                 button { class: "ghost small msg-reply", disabled: props.disabled,
-                                                    aria_label: match props.origins.get(i) { Some(address) => format!("从 {address} 回复 {}", e.subject), None => format!("回复 {}", e.subject) },
+                                                    aria_label: match props.origins.get(i) { Some(address) => t!("从 {address} 回复 {}", "Reply to {} from {address}", e.subject), None => t!("回复 {}", "Reply to {}", e.subject) },
                                                     onclick: move |_| props.on_message.call(i),
-                                                    crate::icons::Glyph { icon: crate::icons::Icon::Reply } "回复" }
+                                                    crate::icons::Glyph { icon: crate::icons::Icon::Reply } {tr("回复", "Reply")} }
                                             }
                                             button { class: "ghost small msg-forward", disabled: props.disabled,
-                                                aria_label: "转发 {e.subject}", onclick: move |_| props.on_forward.call(i),
-                                                crate::icons::Glyph { icon: crate::icons::Icon::Forward } "转发" }
+                                                aria_label: t!("转发 {}", "Forward {}", e.subject), onclick: move |_| props.on_forward.call(i),
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Forward } {tr("转发", "Forward")} }
                                         }
                                     }
                                 }
                                 if let Some(address) = props.origins.get(i) {
                                     div { class: "msg-origin",
-                                        span { "来源邮箱 {address}" }
+                                        span { {t!("来源邮箱 {address}", "Received in {address}")} }
                                     }
                                 }
                                 if show_html {
@@ -370,7 +375,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         iframe {
                                             id: if is_active { "ld-email-frame" } else { "" },
                                             class: "msg-frame",
-                                            title: "邮件正文：{e.subject}",
+                                            title: t!("邮件正文：{}", "Message body: {}", e.subject),
                                             // 不给任何许可：不能运行脚本、不能访问父页面、不能弹窗或提交表单。
                                             "sandbox": "",
                                             srcdoc: "{srcdoc}",
@@ -451,7 +456,7 @@ mod tests {
             "lin@example.com",
             "03 Mar 2026 09:00:00 +0000",
         );
-        assert_eq!(counterpart(&note, &me), (true, "我自己".into()));
+        assert_eq!(counterpart(&note, &me), (true, "Me".into()));
     }
 
     #[test]

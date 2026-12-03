@@ -1,6 +1,14 @@
 # email-client
 
-Letterdesk（暂名）：用 Rust 编写的开源桌面邮件客户端，按人浏览往来，并用 AI 辅助阅读和回复邮件。产品与设计方案见 [docs/PLAN.md](docs/PLAN.md)。
+<p align="center"><img src="docs/images/logo.svg" width="96" height="96" alt="Parley logo"></p>
+
+**Parley**（原名 Letterdesk）：用 Rust 编写的开源桌面邮件客户端，按人浏览往来，并用 AI 辅助阅读和回复邮件。产品与设计方案见 [docs/PLAN.md](docs/PLAN.md)。
+
+*Parley is an open-source desktop email client written in Rust. It shows your mail as conversations with people and uses AI to help you read and reply. The interface is in English by default; Simplified Chinese can be chosen in Settings › General.*
+
+**名称与标识**：界面、窗口标题、托盘、通知、安装包显示名都已改为 Parley；为了让已安装的版本照常自动更新并保留账号，以下标识仍沿用 Letterdesk：程序文件名（`letterdesk-desktop`、`letterdesk`）、配置与数据目录、系统凭据管理器中的条目名、安装包文件名（`Letterdesk-<版本>-x64-setup.exe`）、winget 包标识 `Letterdesk.Letterdesk`、AppUserModelID、`X-Letterdesk-Draft` 信头和 `LETTERDESK_*` 环境变量。
+
+**界面语言**：默认英文。左栏“设置 › 通用（General）”中可切换为简体中文，立即生效并保存；AI 的摘要、问题和回译默认跟随界面语言（`--ui-lang` 可单独指定）。命令行原型 `letterdesk` 的输出仍为中文。
 
 **当前状态（2026-12-01）**：桌面端可以连接 Gmail 和 Outlook 账号，按人浏览、搜索邮件，写新邮件、回信和转发，用 AI 分析来信并起草回信，草稿与邮箱草稿箱双向同步。全部功能已通过本地模拟服务验收；个人 Outlook.com 账号已在 Windows 上完成真实的登录、首次同步和凭据保存，Gmail 和 Microsoft 365 的真实账号验收仍待完成。
 
@@ -38,7 +46,7 @@ cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
 
 启动时加 `--backend claude|ollama|codex`、`--model`、`--login` 时只在本次运行中使用指定的 CLI 连接，不改动保存的选择。
 
-Letterdesk 只调用原样安装的官方 CLI，不读取、不保存其登录凭据。CLI 用 API 密钥登录时按量计费；用 Pro、Max 等订阅套餐登录时，受服务商条款约束（订阅套餐面向个人正常使用）。详见 [PLAN.md 第 4 节](docs/PLAN.md#4-邮件模型与费用)。
+Parley 只调用原样安装的官方 CLI，不读取、不保存其登录凭据。CLI 用 API 密钥登录时按量计费；用 Pro、Max 等订阅套餐登录时，受服务商条款约束（订阅套餐面向个人正常使用）。详见 [PLAN.md 第 4 节](docs/PLAN.md#4-邮件模型与费用)。
 
 ### 桌面应用
 
@@ -57,7 +65,7 @@ letterdesk-desktop --email samples/maya-meeting.eml --autopilot   # 自动走一
 
 **连接邮箱**：在“设置 › 邮箱账号”中选择服务商并填写邮箱地址。
 
-- **Outlook / Microsoft 365**：已预填 Letterdesk 的应用（客户端）ID，点“连接邮箱”后在系统浏览器完成微软授权。使用自己的应用注册时可以改成自己的 ID。
+- **Outlook / Microsoft 365**：已预填 Parley 的应用（客户端）ID，点“连接邮箱”后在系统浏览器完成微软授权。使用自己的应用注册时可以改成自己的 ID。
 - **Gmail**：填写开启两步验证后生成的应用专用密码。
 
 首次连接会先完成一次同步，成功后账号才出现在清单中。Outlook 首次只同步最近 7 天，Gmail 首次只同步最近 90 天；更早的邮件可以用“在服务器上搜索更早邮件”取回。开始下载后，账号窗口显示本次已下载的封数。中断后重新连接同一账号并使用原缓存目录，可以接着已提交的批次同步。
@@ -196,11 +204,11 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 **发布**（`.github/workflows/release.yml`）。每次合并或推送到 main 时自动发布一个版本：Windows 构建与 CI 同时进行，等这次提交的 CI 通过后才发布，CI 失败则不发布。版本号为工作区版本的“主.次”加上 main 的提交数（如 `0.1.123`），写入构建机上的 `Cargo.toml` 和 `Cargo.lock`（不提交）；构建 release，按配置签名，编译安装包，再静默安装、检查文件、快捷方式和开机启动项，以自动更新模式覆盖安装一次（确认不会重新登记已关闭的开机启动），静默卸载并确认已清除。随后生成 `SHA256SUMS.txt` 和填好安装包地址与哈希的 winget 清单，创建标签 `v<版本>` 并直接发布 GitHub Release（设为最新版本）。同一版本已发布时（例如重新运行）跳过。未签名时发布说明注明 SmartScreen 会提示未知发布者。也可手动运行，只构建并上传构件、不发布。代码签名通过 SignPath（仓库机密 `SIGNPATH_API_TOKEN` 及三个仓库变量），未配置时跳过。`.github/workflows/winget.yml` 用 `wingetcreate submit` 向 winget-pkgs 提交 `packaging/winget/` 的清单：自动发布的 Release 由 `GITHUB_TOKEN` 创建，不会触发它（以免每次合并都向 winget 提交），需要时手动运行并指定版本。只提交正式版本，且需要有效签名和机密 `WINGET_TOKEN`，否则记录原因并跳过。清单已用 `winget validate` 校验。
 
-**自动更新**（`crates/desktop/src/update.rs`）。只在安装版中启用。启动 1 分钟后及之后每小时查询 GitHub 上最新的正式 Release（草稿和预发布不算），托盘菜单的“检查更新”可以立即检查并在窗口中显示结果（已是最新或失败原因）。版本比当前高时下载安装包，用同一 Release 的 `SHA256SUMS.txt` 核对（下载地址必须是本仓库的 Release），存到 `%LOCALAPPDATA%\Letterdesk\updates`。联网使用系统证书库；没有设置 `HTTPS_PROXY` 等环境变量时使用 Windows 的系统代理（手动代理，不支持 PAC）。下载好后窗口左下角和托盘菜单出现“重启并更新”。安装时机：点“重启并更新”（显示安装进度，装完重新打开窗口）；窗口关在托盘中超过 2 分钟（静默安装，装完在托盘中重新运行；草稿每次编辑都已保存）；从托盘退出（静默安装）；下次启动或开机自启（先安装，再按原方式启动）。安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出，不重新选择安装任务，结束后（失败时也一样）按 `/LDRELAUNCH` 重新打开程序。每个下载好的安装包只自动尝试一次，失败后等下一次检查重新下载。托盘菜单的“自动更新”可以关闭，设置保存在 `settings.json` 的 `no_auto_update`。
+**自动更新**（`crates/desktop/src/update.rs`）。只在安装版中启用。启动 1 分钟后及之后每小时查询 GitHub 上最新的正式 Release（草稿和预发布不算），托盘菜单的“检查更新”可以立即检查并在窗口中显示结果（已是最新或失败原因）。版本比当前高时下载安装包，用同一 Release 的 `SHA256SUMS.txt` 核对（下载地址必须是本仓库的 Release），存到 `%LOCALAPPDATA%\Parley\updates`。联网使用系统证书库；没有设置 `HTTPS_PROXY` 等环境变量时使用 Windows 的系统代理（手动代理，不支持 PAC）。下载好后窗口左下角和托盘菜单出现“重启并更新”。安装时机：点“重启并更新”（显示安装进度，装完重新打开窗口）；窗口关在托盘中超过 2 分钟（静默安装，装完在托盘中重新运行；草稿每次编辑都已保存）；从托盘退出（静默安装）；下次启动或开机自启（先安装，再按原方式启动）。安装包以 `/LDUPDATE` 运行，先等 Parley 退出，不重新选择安装任务，结束后（失败时也一样）按 `/LDRELAUNCH` 重新打开程序。每个下载好的安装包只自动尝试一次，失败后等下一次检查重新下载。托盘菜单的“自动更新”可以关闭，设置保存在 `settings.json` 的 `no_auto_update`。
 
 **修复：同步删掉邮件后程序崩溃。** 用安装版测试时发现：服务器上删除邮件后，下一次同步使邮件变少，按人归组（单独的 memo）仍是旧的，回信定位按旧序号读取邮件而越界崩溃。现在邮件和归组在同一个 memo 中计算；回信定位还记下所选邮件的标识，与当前列表不一致时立即重新定位；未读标记按序号读取时不再越界。已在调试版和安装版上重现并确认修复。
 
-**在 Windows 11 上实测**：静默安装、文件、快捷方式的 AppUserModelID、开机启动项、卸载注册信息；覆盖安装升级；安装版的通知显示为 Letterdesk（带图标），任务栏显示 Letterdesk 图标；交互卸载的确认和“是否删除本地数据”提问（选“否”，本机已有的账号数据保留），卸载后程序、快捷方式、启动项和注册信息均已清除。
+**在 Windows 11 上实测**：静默安装、文件、快捷方式的 AppUserModelID、开机启动项、卸载注册信息；覆盖安装升级；安装版的通知显示为 Parley（带图标），任务栏显示 Parley 图标；交互卸载的确认和“是否删除本地数据”提问（选“否”，本机已有的账号数据保留），卸载后程序、快捷方式、启动项和注册信息均已清除。
 
 **尚未验证或已知限制**：发布和 winget 工作流还没在 GitHub 上运行过；SignPath 签名步骤要等审批后才能实际验证；Windows 10 上补装 WebView2；交互安装向导的界面。安装程序界面目前只有英文（Inno Setup 不自带简体中文），只有卸载时的提问为中英文。从通知中心点通知仍不会打开对应邮件：这需要注册 COM 激活器，现在点击只会关闭通知。命令行 `letterdesk.exe` 没有加入 PATH。
 
@@ -212,15 +220,15 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 - 登录时多申请 `Calendars.Read`。令牌记录服务端授予的权限（`Tokens.scope`）。刷新令牌时只请求已授予的日历权限：较早登录的账号如果请求未同意的权限，微软会拒绝刷新，连邮件也无法同步。所以这些账号照常同步邮件，日历提示“请在‘邮箱账号’中重新连接”，重新连接后即可读取。
 - 模拟 Graph 服务新增 `calendarView`（UTC、分页），按访问令牌的权限返回 403；刷新时请求未同意的权限返回 `invalid_grant`（AADSTS65001），与微软一致。`crates/mail-sync/tests/calendar.rs` 覆盖分页、全天事件、已取消事件、缓存，以及“旧登录照常同步邮件、重新连接后读取日历”。
 
-**新邮件通知。** 同步后，收件箱中新出现、未读、且不是自己发出的邮件弹出系统通知：一封时写发件人和主题，多封时合并为“N 封新邮件”。窗口在前台时不弹；某个邮箱首次同步（同步前为空）时不弹。可在托盘菜单关闭，设置保存在 `settings.json` 的 `mute_notifications`。Windows 上用 Toast；其他平台暂不显示。安装包注册 Letterdesk 自己的 AppUserModelID 之前，通知借用 PowerShell 的身份，显示为“Windows PowerShell”。
+**新邮件通知。** 同步后，收件箱中新出现、未读、且不是自己发出的邮件弹出系统通知：一封时写发件人和主题，多封时合并为“N 封新邮件”。窗口在前台时不弹；某个邮箱首次同步（同步前为空）时不弹。可在托盘菜单关闭，设置保存在 `settings.json` 的 `mute_notifications`。Windows 上用 Toast；其他平台暂不显示。安装包注册 Parley 自己的 AppUserModelID 之前，通知借用 PowerShell 的身份，显示为“Windows PowerShell”。
 
-**托盘与开机自启（Windows）。** 关闭窗口后缩到托盘（`WindowCloseBehaviour::WindowHides`），继续定时收信；左键点托盘图标回到窗口。托盘菜单：打开 Letterdesk、立即同步、新邮件通知、开机时启动、退出。开机自启在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中登记当前程序加 `--hidden`，启动后只在托盘中运行。托盘图标创建失败时恢复“关闭即退出”。macOS 和 Linux 保持关闭即退出。
+**托盘与开机自启（Windows）。** 关闭窗口后缩到托盘（`WindowCloseBehaviour::WindowHides`），继续定时收信；左键点托盘图标回到窗口。托盘菜单：打开 Parley、立即同步、新邮件通知、开机时启动、退出。开机自启在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中登记当前程序加 `--hidden`，启动后只在托盘中运行。托盘图标创建失败时恢复“关闭即退出”。macOS 和 Linux 保持关闭即退出。
 
 **单实例。** 正常启动（不带开发用参数，可带 `--hidden`）时，同一配置目录只运行一份。第一份持有配置目录中 `instance.lock` 的文件锁，并在回环地址的随机端口（写在 `instance.port`）等待。再次启动时拿不到锁，就发送 `show` 请已有窗口显示出来，然后退出；如果再次启动的也是 `--hidden`（开机自启），只退出、不打扰。只接受这一条请求，其他内容忽略。带 `--mailbox`、`--account` 等开发参数启动时不受限制，桌面验收脚本照常运行。按人列表为空时的界面也有“日历”入口。
 
 在 Windows 上用模拟服务实际确认过：再次启动唤出缩在托盘中的窗口，且只保留一个进程；空邮箱界面打开日历；日历周视图（本地时区、全天、取消、标记）；范围外的周读取失败时显示原因；关闭窗口后进程仍在、点托盘图标回到原界面；`--hidden` 启动只显示托盘图标；同步到新邮件后通知中心出现该通知（当时开着“勿扰”，没有弹出横幅）。
 
-**尚未验证或已知限制**：托盘右键菜单和“开机时启动”的注册表写入未实机点过；从通知中心点击借用 PowerShell 身份的通知不会回到 Letterdesk（横幅点击未测）；真实 Outlook.com / Microsoft 365 的日历授权（组织账号可能需要管理员同意）。
+**尚未验证或已知限制**：托盘右键菜单和“开机时启动”的注册表写入未实机点过；从通知中心点击借用 PowerShell 身份的通知不会回到 Parley（横幅点击未测）；真实 Outlook.com / Microsoft 365 的日历授权（组织账号可能需要管理员同意）。
 
 ### 文件夹区：归档、垃圾邮件、已删除（2026-12-01）
 
@@ -266,7 +274,7 @@ Gmail 和 Outlook 模拟测试覆盖了两台设备恢复草稿、用别名回�
 5. 用真实 Gmail 和 Microsoft 365 账号验收首次授权、续期、草稿（含 Gmail 网页版是否保留 `X-Letterdesk-Draft` 信头）和回信。
 6. 用真实邮箱的已授权别名各发一封测试邮件，在收件端核对 From，并检查网页草稿箱。
 7. 实机检查托盘右键菜单（立即同步、通知开关、开机时启动、退出）和重启后的开机自启。
-8. 在真实 Gmail 和 Outlook 上验收文件夹区：网页版归档、标为垃圾邮件、删除后同步，再从 Letterdesk 移回收件箱；确认 Gmail 的 `X-GM-RAW` 归档查询与网页版一致。
+8. 在真实 Gmail 和 Outlook 上验收文件夹区：网页版归档、标为垃圾邮件、删除后同步，再从 Parley 移回收件箱；确认 Gmail 的 `X-GM-RAW` 归档查询与网页版一致。
 
 M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可在具备条件的环境中随时补做。
 
@@ -289,7 +297,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 3. 密送、自己添加附件。
 
 **M4**：
-1. 通知点击回到对应邮件：安装版已使用 Letterdesk 自己的身份显示通知；从通知中心点击仍需注册 COM 激活器（快捷方式的 ToastActivatorCLSID）。
+1. 通知点击回到对应邮件：安装版已使用 Parley 自己的身份显示通知；从通知中心点击仍需注册 COM 激活器（快捷方式的 ToastActivatorCLSID）。
 2. 为文件夹区和日历补 Linux 桌面验收脚本（参照 `scripts/desktop-search-test.py`，用 `/mock/file` 和模拟日历事件），加入 CI。
 
 **M5**：

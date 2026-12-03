@@ -89,7 +89,9 @@ fn ask_to_show(dir: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .trim()
         .parse()
-        .map_err(|_| "instance.port 内容无效".to_owned())?;
+        .map_err(|_| {
+            crate::lang::tr("instance.port 内容无效", "instance.port is invalid").to_owned()
+        })?;
     let mut stream =
         TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2))
             .map_err(|e| e.to_string())?;

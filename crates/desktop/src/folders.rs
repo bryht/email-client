@@ -3,6 +3,7 @@
 use crate::collection::{FiledBatch, MessageKey};
 use crate::html;
 use crate::icons::{Glyph, Icon};
+use crate::lang::tr;
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use mail_store::SpecialFolder;
@@ -37,9 +38,9 @@ pub fn collect(batches: &[FiledBatch]) -> Vec<Item> {
 /// 恢复按钮的文字。
 pub fn restore_label(folder: SpecialFolder) -> &'static str {
     match folder {
-        SpecialFolder::Archive => "移回收件箱",
-        SpecialFolder::Junk => "不是垃圾邮件，移回收件箱",
-        SpecialFolder::Trash => "恢复到收件箱",
+        SpecialFolder::Archive => tr("移回收件箱", "Move to inbox"),
+        SpecialFolder::Junk => tr("不是垃圾邮件，移回收件箱", "Not junk, move to inbox"),
+        SpecialFolder::Trash => tr("恢复到收件箱", "Restore to inbox"),
     }
 }
 
@@ -71,7 +72,7 @@ pub fn FolderNav(
     on_open: EventHandler<Option<SpecialFolder>>,
 ) -> Element {
     rsx! {
-        nav { class: "folder-area", aria_label: "文件夹",
+        nav { class: "folder-area", aria_label: tr("文件夹", "Folders"),
             for folder in SpecialFolder::ALL {
                 {
                     let count = items.iter().filter(|i| i.folder == folder).count();
@@ -81,7 +82,7 @@ pub fn FolderNav(
                             key: "{folder.label()}",
                             class: if current { "folder-entry active" } else { "folder-entry" },
                             aria_pressed: "{current}",
-                            aria_label: "{folder.label()}，{count} 封",
+                            aria_label: t!("{}，{count} 封", "{}, {count} messages", folder.label()),
                             disabled,
                             onclick: move |_| on_open.call(if current { None } else { Some(folder) }),
                             Glyph { icon: folder_icon(folder) }
@@ -108,15 +109,15 @@ pub fn FolderList(
     on_close: EventHandler<()>,
 ) -> Element {
     let rows: Vec<Item> = items.into_iter().filter(|i| i.folder == folder).collect();
-    let title = format!("{} · {} 封", folder.label(), rows.len());
+    let title = t!("{} · {} 封", "{} · {}", folder.label(), rows.len());
     rsx! {
         section { class: "conv-list", id: "ld-folder-list", aria_label: "{title}",
             div { class: "conv-list-title folder-title",
                 span { "{title}" }
-                button { class: "ghost small", onclick: move |_| on_close.call(()), "返回按人列表" }
+                button { class: "ghost small", onclick: move |_| on_close.call(()), {tr("返回按人列表", "Back to people")} }
             }
             if rows.is_empty() {
-                p { class: "search-empty", "“{folder.label()}”中没有已同步的邮件。" }
+                p { class: "search-empty", {t!("“{}”中没有已同步的邮件。", "No synced messages in {}.", folder.label())} }
             }
             for item in rows {
                 {
@@ -130,7 +131,7 @@ pub fn FolderList(
                             key: "{key.source}:{key.id}",
                             class: if selected { "search-row selected" } else { "search-row" },
                             role: "button", tabindex: "0",
-                            aria_label: if sent { format!("打开我发给 {who} 的邮件：{}", email.subject) } else { format!("打开 {who} 的邮件：{}", email.subject) },
+                            aria_label: if sent { t!("打开我发给 {who} 的邮件：{}", "Open my message to {who}: {}", email.subject) } else { t!("打开 {who} 的邮件：{}", "Open message from {who}: {}", email.subject) },
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
                                     event.prevent_default();
@@ -139,16 +140,16 @@ pub fn FolderList(
                             },
                             onclick: move |_| on_pick.call(open.clone()),
                             div { class: "search-head",
-                                span { class: "conv-names", crate::inbox::DirectionMark { sent } if sent { "我 → {who}" } else { "{who}" } }
+                                span { class: "conv-names", crate::inbox::DirectionMark { sent } if sent { {t!("我 → {who}", "Me → {who}")} } else { "{who}" } }
                                 span { class: "conv-date", "{day(email)}" }
                             }
                             div { class: "search-subject", "{email.subject}" }
-                            if let Some(origin) = origins.get(item.key.source) { div { class: "ai-note", "来源邮箱 {origin}" } }
+                            if let Some(origin) = origins.get(item.key.source) { div { class: "ai-note", {t!("来源邮箱 {origin}", "Received in {origin}")} } }
                         }
                     }
                 }
             }
-            p { class: "ai-note search-scope", "只显示同步时间范围内的邮件。" }
+            p { class: "ai-note search-scope", {tr("只显示同步时间范围内的邮件。", "Only messages within the synced time range are shown.")} }
         }
     }
 }
@@ -167,8 +168,8 @@ pub fn FolderReader(
     let Some(item) = item else {
         return rsx! {
             header { class: "mail-header",
-                h1 { "文件夹" }
-                div { class: "meta", "在左栏选择一封邮件查看原文。" }
+                h1 { {tr("文件夹", "Folders")} }
+                div { class: "meta", {tr("在左栏选择一封邮件查看原文。", "Choose a message on the left to read it.")} }
             }
             if let Some(status) = status { p { class: "ai-note folder-status", role: "status", "{status}" } }
         };
@@ -180,7 +181,7 @@ pub fn FolderReader(
         header { class: "mail-header", id: "ld-folder-reader",
             div {
                 h1 { title: "{e.subject}", "{e.subject}" }
-                div { class: "meta", "位于“{item.folder.label()}”" }
+                div { class: "meta", {t!("位于“{}”", "In {}", item.folder.label())} }
             }
             crate::inbox::RemoteImagesToggle { remote_images }
         }
@@ -194,22 +195,22 @@ pub fn FolderReader(
                     }
                     div { class: "conv-date", "{day(e)}" }
                 }
-                if let Some(address) = origin { div { class: "meta", "来源邮箱 {address}" } }
+                if let Some(address) = origin { div { class: "meta", {t!("来源邮箱 {address}", "Received in {address}")} } }
                 div { class: "folder-actions",
                     if can_restore {
                         button { class: "primary", disabled: busy,
                             onclick: move |_| on_restore.call(key.clone()),
-                            if busy { "正在处理……" } else { "{restore_label(item.folder)}" }
+                            if busy { {tr("正在处理……", "Working…")} } else { {restore_label(item.folder)} }
                         }
                     } else {
-                        span { class: "ai-note", "连接邮箱账号后才能移回收件箱。" }
+                        span { class: "ai-note", {tr("连接邮箱账号后才能移回收件箱。", "Connect a mail account to move messages back to the inbox.")} }
                     }
                     if let Some(status) = status { span { class: "ai-note folder-status", role: "status", "{status}" } }
                 }
                 div { class: "frame-wrap",
                     iframe {
                         class: "msg-frame",
-                        title: "邮件正文：{e.subject}",
+                        title: t!("邮件正文：{}", "Message body: {}", e.subject),
                         // 与时间线相同：不给任何许可。
                         "sandbox": "",
                         srcdoc: "{srcdoc}",
