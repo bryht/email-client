@@ -49,6 +49,7 @@ mod search;
 mod selftest;
 mod settings;
 mod settings_window;
+mod sync_bar;
 mod tray;
 mod uninstall;
 mod update;
@@ -72,6 +73,7 @@ use reply::{ReplyBar, format_list};
 use settings_window::{OpenSettings, SettingsTab};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use sync_bar::SyncBar;
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
@@ -1321,18 +1323,17 @@ fn MailboxSession(
                     calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), revision: revision(), managed }
                 }
                 aside { class:"conv-col", hidden: calendar_open(), aria_label: tr("邮箱", "Mailbox"),
-                    div { class:"sync-bar",
-                        if can_sync {
-                            button { class:"ghost small", disabled:busy, onclick: move |_| empty_sync.call(LoginMode::Interactive),
-                                Glyph { icon: Icon::Sync }
-                                if syncing() { {tr("同步中…", "Syncing…")} } else { {tr("同步", "Sync")} } }
-                        }
-                        div { class:"sync-details",
-                            if let Some(label) = &account_label { span { class:"ai-note account-address", title:"{label}", "{label}" } }
-                            if let Some(status) = sync_status() { span { class:"ai-note", role:"status", "{status}" } }
-                        }
-                        ComposeButton { disabled: busy || panel.is_some(),
-                            on_compose: move |_| if compose.peek().is_none() { empty_compose(Default::default()); } }
+                    SyncBar {
+                        account: account_label.clone(),
+                        account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
+                        status: sync_status(),
+                        syncing: syncing(),
+                        can_sync,
+                        sync_disabled: busy,
+                        on_sync: move |_| empty_sync.call(LoginMode::Interactive),
+                        show_compose: true,
+                        compose_disabled: busy || panel.is_some(),
+                        on_compose: move |_| if compose.peek().is_none() { empty_compose(Default::default()); },
                     }
                     if let Some(folder) = folder_view() {
                         folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: collection.peek().me.clone(),
@@ -1434,16 +1435,6 @@ fn MailRail(
                     Glyph { icon: Icon::Settings } span { {tr("设置", "Settings")} } }
             }
         }
-    }
-}
-
-/// 邮件栏顶部的写信按钮；写信框已打开时停用。
-#[component]
-fn ComposeButton(disabled: bool, on_compose: EventHandler<()>) -> Element {
-    rsx! {
-        button { class: "primary small compose-button", disabled, title: tr("写新邮件（C）", "New message (C)"),
-            onclick: move |_| on_compose.call(()),
-            Glyph { icon: Icon::Compose } span { {tr("写信", "Compose")} } }
     }
 }
 
@@ -1732,6 +1723,15 @@ fn MailboxView(
                 }
             }
         });
+    let account_label = if !origins.is_empty() {
+        Some(tr("全部邮箱", "All mailboxes").to_owned())
+    } else {
+        session
+            .peek()
+            .account
+            .as_ref()
+            .map(|a| a.address().to_owned())
+    };
     rsx! {
         style { {STYLE} }
         div { class: "app",
@@ -1744,42 +1744,31 @@ fn MailboxView(
             }
             div { class: "conv-col", hidden: calendar_open(),
                 if can_sync || !args.selftest {
-                    div { class: "sync-bar",
-                        if can_sync { button {
-                            class: "ghost small",
-                            disabled: syncing || sending() || ai_busy() || new_busy(),
-                            onclick: move |_| {
-                                spawn(async move {
-                                    if save_editors(false).await {
-                                        on_sync.call(LoginMode::Interactive);
-                                    } else {
-                                        save_error.set(Some(tr("读取写信框失败，请重试同步", "Could not read the editor. Please try syncing again").into()));
-                                    }
-                                });
-                            },
-                            Glyph { icon: Icon::Sync }
-                            if syncing { {tr("同步中…", "Syncing…")} } else { {tr("同步", "Sync")} }
-                        } }
-                        div {class:"sync-details",
-                            if !origins.is_empty() { span { class:"ai-note account-address", {tr("全部邮箱", "All mailboxes")} } } else if let Some(account)=&session.peek().account {
-                                span { class:"ai-note account-address", title:account.address(), "{account.address()}" }
-                            }
-                            if let Some(s) = sync_status.as_ref() {
-                                span { class: "ai-note", "{s}" }
-                            }
-                        }
-                        if !args.selftest {
-                            ComposeButton {
-                                disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
-                                on_compose: move |_| {
-                                    if compose.peek().is_some() { return; }
-                                    spawn(async move {
-                                        if save_editors(false).await { open_new(Default::default(), None); }
-                                        else { save_error.set(Some(tr("保存当前回信失败，请重试", "Could not save the current reply. Please try again").into())); }
-                                    });
-                                },
-                            }
-                        }
+                    SyncBar {
+                        account: account_label.clone(),
+                        account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
+                        status: sync_status.clone(),
+                        syncing,
+                        can_sync,
+                        sync_disabled: syncing || sending() || ai_busy() || new_busy(),
+                        on_sync: move |_| {
+                            spawn(async move {
+                                if save_editors(false).await {
+                                    on_sync.call(LoginMode::Interactive);
+                                } else {
+                                    save_error.set(Some(tr("读取写信框失败，请重试同步", "Could not read the editor. Please try syncing again").into()));
+                                }
+                            });
+                        },
+                        show_compose: !args.selftest,
+                        compose_disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
+                        on_compose: move |_| {
+                            if compose.peek().is_some() { return; }
+                            spawn(async move {
+                                if save_editors(false).await { open_new(Default::default(), None); }
+                                else { save_error.set(Some(tr("保存当前回信失败，请重试", "Could not save the current reply. Please try again").into())); }
+                            });
+                        },
                     }
                 }
                 if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
