@@ -99,7 +99,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ghost.small .icon { width: 14px; height: 14px; }
 .danger-button { border: 1px solid transparent; color: #fff; background: var(--danger); }
 .primary:disabled, .ghost:disabled, .danger-button:disabled { opacity: .5; cursor: default; box-shadow: none; }
-.delete-trigger { color: var(--danger); }
+.delete-trigger, .disconnect-trigger { color: var(--danger); }
 
 /* ───────────── 总体布局 ───────────── */
 .app { display: grid; grid-template-columns: 76px 272px minmax(0, 1.3fr) minmax(0, 1fr); height: 100vh; }
@@ -372,7 +372,9 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .settings-body > header { margin-bottom: 6px; }
 .settings-body h3 { margin: 0; font-size: 17px; }
 .account-item { padding: 10px 0; border-bottom: 1px solid var(--line); }
-.account-item span:first-child { margin-right: auto; overflow-wrap: anywhere; }
+.account-item { flex-wrap: wrap; justify-content: flex-start; row-gap: 6px; }
+.account-item span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.account-item .ai-note { white-space: nowrap; }
 .account-item .ghost.small { align-self: center; }
 .settings-body fieldset { border: 0; padding: 0; margin: 18px 0 0; }
 .settings-body legend { font-weight: 600; }
@@ -380,6 +382,14 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .settings-body input, .settings-body select, .settings-body textarea { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
 .settings-body input:focus, .settings-body select:focus, .settings-body textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .account-provider { display: block; color: var(--muted); }
+.account-entry { border-bottom: 1px solid var(--line); }
+.account-entry > .account-item { border-bottom: 0; }
+.disconnect-confirm { margin: 0 0 12px; padding: 10px 12px; border-radius: var(--radius); background: var(--danger-soft); font-size: 13px; }
+.disconnect-confirm p { margin: 0 0 8px; line-height: 1.5; }
+.settings-body .disconnect-confirm label { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text); cursor: pointer; }
+.settings-body .disconnect-confirm input[type="checkbox"] { flex: none; margin: 0; padding: 0; accent-color: var(--accent); }
+.disconnect-confirm .dialog-actions { margin-top: 8px; }
+.disconnect-confirm .send-status { margin-top: 8px; }
 .settings-body fieldset > button[type="submit"] { margin-top: 14px; }
 @media (max-width: 640px) {
   .settings-dialog { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
