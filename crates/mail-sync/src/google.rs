@@ -1,0 +1,417 @@
+//! Google desktop authorization, Gmail identity and read-only primary calendar.
+use crate::SyncError;
+use crate::calendar::{CalendarEvent, iso};
+use crate::credentials::SecretStore;
+use crate::oauth::{Tokens, exchange_at, pending_login};
+use mail_core::i18n::tr;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+// A refresh and an explicit reconnect may both update a chunked keyring entry.
+static CREDENTIAL_UPDATE: Mutex<()> = Mutex::new(());
+
+const MAIL: &str = "https://mail.google.com/";
+const EVENTS: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN: &str = "https://oauth2.googleapis.com/token";
+const PROFILE: &str = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
+const PRIMARY_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+
+#[derive(Deserialize, Serialize)]
+struct DesktopClient {
+    client_id: String,
+    client_secret: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Grant {
+    client: DesktopClient,
+    pub tokens: Tokens,
+}
+
+pub(crate) fn credential_key(address: &str) -> String {
+    format!("google:{}", address.trim().to_ascii_lowercase())
+}
+
+fn granted(tokens: &Tokens, permission: &str) -> bool {
+    tokens
+        .scope
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .any(|s| s == permission)
+}
+
+impl Grant {
+    fn load(store: &dyn SecretStore, address: &str) -> Result<Self, SyncError> {
+        let json = store.get(&credential_key(address))?.ok_or_else(|| {
+            SyncError::Auth(
+                tr(
+                    "请在邮箱账号设置中选择桌面应用 JSON 并连接 Google",
+                    "Choose your Desktop app JSON and connect Google in Mail accounts",
+                )
+                .into(),
+            )
+        })?;
+        serde_json::from_str(&json).map_err(|e| SyncError::Credential(e.to_string()))
+    }
+
+    pub fn save(&self, store: &dyn SecretStore, address: &str) -> Result<(), SyncError> {
+        let _guard = CREDENTIAL_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        self.write(store, address)
+    }
+
+    fn write(&self, store: &dyn SecretStore, address: &str) -> Result<(), SyncError> {
+        let json = serde_json::to_string(self).map_err(|e| SyncError::Credential(e.to_string()))?;
+        store.set(&credential_key(address), &json)
+    }
+
+    pub fn sign_in(store: &dyn SecretStore, address: &str, path: &str) -> Result<Self, SyncError> {
+        #[derive(Deserialize)]
+        struct Download {
+            installed: DesktopClient,
+        }
+        let client = if path.is_empty() {
+            let _guard = CREDENTIAL_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+            Self::load(store, address)?.client
+        } else {
+            let file = std::fs::File::open(path)?;
+            serde_json::from_reader::<_, Download>(file)
+                .map_err(|_| {
+                    SyncError::Auth(
+                        tr(
+                            "请选择 Google 桌面应用的 OAuth JSON 文件",
+                            "Choose a Google Desktop app OAuth JSON file",
+                        )
+                        .into(),
+                    )
+                })?
+                .installed
+        };
+        let scopes = format!("{MAIL} {EVENTS}");
+        let login = pending_login(
+            AUTHORIZE,
+            "127.0.0.1",
+            &client.client_id,
+            &scopes,
+            &[
+                ("access_type", "offline"),
+                ("prompt", "consent"),
+                ("login_hint", address),
+            ],
+        )?;
+        webbrowser::open(&login.authorize_url).map_err(|e| SyncError::Auth(e.to_string()))?;
+        let code = login.wait_for_code(Duration::from_secs(300))?;
+        let tokens = exchange_at(
+            TOKEN,
+            &[
+                ("client_id", &client.client_id),
+                ("client_secret", &client.client_secret),
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", &login.redirect_uri),
+                ("code_verifier", &login.pkce.verifier),
+            ],
+            None,
+        )?;
+        verify_mailbox(&tokens, address, PROFILE)?;
+        Ok(Self { client, tokens })
+    }
+
+    pub fn saved_tokens(store: &dyn SecretStore, address: &str) -> Result<Tokens, SyncError> {
+        let _guard = CREDENTIAL_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut grant = Self::load(store, address)?;
+        if grant.tokens.is_expired() {
+            grant.refresh(TOKEN)?;
+            grant.write(store, address)?;
+        }
+        Ok(grant.tokens)
+    }
+
+    fn refresh(&mut self, endpoint: &str) -> Result<(), SyncError> {
+        let mut tokens = exchange_at(
+            endpoint,
+            &[
+                ("client_id", &self.client.client_id),
+                ("client_secret", &self.client.client_secret),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &self.tokens.refresh_token),
+            ],
+            Some(&self.tokens.refresh_token),
+        )?;
+        if tokens.scope.is_none() {
+            tokens.scope = self.tokens.scope.clone();
+        }
+        self.tokens = tokens;
+        Ok(())
+    }
+}
+
+fn get_json(
+    request: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    token: &str,
+) -> Result<Value, SyncError> {
+    let mut res = request
+        .header("Authorization", format!("Bearer {token}"))
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .call()
+        .map_err(|e| {
+            SyncError::Network(mail_core::t!(
+                "Google API 请求失败：{e}",
+                "Google API request failed: {e}"
+            ))
+        })?;
+    let status = res.status().as_u16();
+    let body: Value = res
+        .body_mut()
+        .read_json()
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+    if status != 200 {
+        let reason = body["error"]["message"].as_str().unwrap_or("Google API");
+        return Err(SyncError::Protocol(format!("HTTP {status}: {reason}")));
+    }
+    Ok(body)
+}
+
+fn verify_mailbox(tokens: &Tokens, address: &str, endpoint: &str) -> Result<(), SyncError> {
+    if !granted(tokens, MAIL) {
+        return Err(SyncError::Auth(
+            tr(
+                "连接邮箱需要同意 Gmail 访问权限",
+                "Grant Gmail access to connect the mailbox",
+            )
+            .into(),
+        ));
+    }
+    let profile = get_json(ureq::get(endpoint), &tokens.access_token)?;
+    if !profile["emailAddress"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case(address))
+    {
+        return Err(SyncError::Auth(
+            tr(
+                "登录的 Google 邮箱与设置的地址不一致",
+                "The signed-in Google mailbox does not match the account address",
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn calendar(
+    tokens: &Tokens,
+    from: i64,
+    to: i64,
+) -> Result<Vec<CalendarEvent>, SyncError> {
+    read_events(PRIMARY_EVENTS, tokens, from, to)
+}
+
+fn read_events(
+    endpoint: &str,
+    tokens: &Tokens,
+    from: i64,
+    to: i64,
+) -> Result<Vec<CalendarEvent>, SyncError> {
+    if !granted(tokens, EVENTS) {
+        return Err(SyncError::Auth(
+            tr(
+                "请在邮箱账号设置中重新连接 Google 并允许读取日历",
+                "Reconnect Google in Mail accounts and grant calendar access",
+            )
+            .into(),
+        ));
+    }
+    let mut events = Vec::new();
+    let mut page_token = String::new();
+    let mut seen = HashSet::new();
+    loop {
+        let mut request = ureq::get(endpoint)
+            .query("timeMin", iso(from))
+            .query("timeMax", iso(to))
+            .query("singleEvents", "true")
+            .query("timeZone", "UTC")
+            .query("orderBy", "startTime")
+            .query("fields", "nextPageToken,items(id,summary,start,end,status,location,organizer(displayName,email),transparency)");
+        if !page_token.is_empty() {
+            request = request.query("pageToken", &page_token);
+        }
+        let page = get_json(request, &tokens.access_token)?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| SyncError::Protocol("Missing Google Calendar items".into()))?;
+        events.extend(items.iter().filter_map(parse_event));
+        let Some(next) = page["nextPageToken"].as_str().filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if !seen.insert(next.to_owned()) {
+            return Err(SyncError::Protocol(
+                "Repeated Google Calendar page token".into(),
+            ));
+        }
+        page_token = next.to_owned();
+    }
+    Ok(events)
+}
+
+fn event_time(value: &Value) -> Option<i64> {
+    let text = if let Some(date) = value["date"].as_str() {
+        format!("{date}T00:00:00Z")
+    } else {
+        value["dateTime"].as_str()?.to_owned()
+    };
+    Some(
+        OffsetDateTime::parse(&text, &Rfc3339)
+            .ok()?
+            .unix_timestamp(),
+    )
+}
+
+fn parse_event(item: &Value) -> Option<CalendarEvent> {
+    Some(CalendarEvent {
+        id: item["id"].as_str()?.into(),
+        subject: item["summary"]
+            .as_str()
+            .unwrap_or(tr("（无主题）", "(no subject)"))
+            .into(),
+        start: event_time(&item["start"])?,
+        end: event_time(&item["end"])?,
+        all_day: item["start"]["date"].is_string(),
+        organizer: item["organizer"]["displayName"]
+            .as_str()
+            .or(item["organizer"]["email"].as_str())
+            .unwrap_or_default()
+            .into(),
+        location: item["location"].as_str().unwrap_or_default().into(),
+        cancelled: item["status"] == "cancelled",
+        show_as: if item["transparency"] == "transparent" {
+            "free"
+        } else if item["status"] == "tentative" {
+            "tentative"
+        } else {
+            "busy"
+        }
+        .into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::{MemoryStore, forget};
+    use crate::gmail::{GmailConfig, send_gmail, sync_gmail_to_dir};
+    use mock_servers::{GOOGLE_ACCESS_TOKEN, Mailbox, imap, smtp};
+    use serde_json::json;
+    use tiny_http::{Response, Server};
+
+    const USER: &str = "lin@example.com";
+
+    fn tokens() -> Tokens {
+        Tokens {
+            access_token: GOOGLE_ACCESS_TOKEN.into(),
+            refresh_token: "offline".into(),
+            expires_at: u64::MAX,
+            scope: Some(format!("{MAIL} {EVENTS}")),
+        }
+    }
+
+    #[test]
+    fn one_grant_authenticates_imap_and_smtp() {
+        let mailbox = Mailbox::new(USER, "Lin");
+        let imap = imap::start(mailbox.clone(), "127.0.0.1:0").unwrap();
+        let smtp = smtp::start(mailbox, "127.0.0.1:0").unwrap();
+        let mut config = GmailConfig::plain("127.0.0.1", imap.port, smtp.port, USER, "");
+        config.google_tokens = Some(tokens());
+        let message = b"From: lin@example.com\r\nTo: sam@example.com\r\nSubject: Hello\r\n\r\nHi";
+        send_gmail(&config, USER, &["sam@example.com".into()], message).unwrap();
+        assert_eq!(smtp.sent().len(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            sync_gmail_to_dir(&config, dir.path()).unwrap().downloaded,
+            1
+        );
+    }
+
+    #[test]
+    fn refresh_retains_offline_access_and_permissions_and_reads_calendar_pages() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.server_addr());
+        let thread = std::thread::spawn(move || {
+            for step in 0..4 {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(8))
+                    .unwrap()
+                    .unwrap();
+                let reply = if step == 0 {
+                    let mut form = String::new();
+                    request.as_reader().read_to_string(&mut form).unwrap();
+                    assert!(
+                        form.contains("grant_type=refresh_token")
+                            && form.contains("refresh_token=offline")
+                    );
+                    json!({"access_token":"fresh","expires_in":3600})
+                } else {
+                    assert!(
+                        request
+                            .headers()
+                            .iter()
+                            .any(|h| h.field.equiv("Authorization") && h.value == "Bearer fresh")
+                    );
+                    match step {
+                        1 => json!({"emailAddress":USER}),
+                        2 => {
+                            assert!(
+                                request.url().contains("singleEvents=true")
+                                    && request.url().contains("timeMin=")
+                            );
+                            json!({"items":[{"id":"a","start":{"date":"2026-03-01"},"end":{"date":"2026-03-03"}}],"nextPageToken":"a+b"})
+                        }
+                        _ => {
+                            assert!(request.url().contains("pageToken=a%2Bb"));
+                            json!({"items":[{"id":"b","summary":"Call","start":{"dateTime":"2026-03-03T10:00:00+02:00"},"end":{"dateTime":"2026-03-03T10:30:00+02:00"}}]})
+                        }
+                    }
+                };
+                request
+                    .respond(Response::from_string(reply.to_string()))
+                    .unwrap();
+            }
+        });
+        let mut grant = Grant {
+            client: DesktopClient {
+                client_id: "desktop".into(),
+                client_secret: "client".into(),
+            },
+            tokens: tokens(),
+        };
+        grant.refresh(&endpoint).unwrap();
+        assert_eq!(grant.tokens.refresh_token, "offline");
+        let store = MemoryStore::default();
+        grant.save(&store, USER).unwrap();
+        let saved = Grant::saved_tokens(&store, USER).unwrap();
+        verify_mailbox(&saved, USER, &endpoint).unwrap();
+        let events = read_events(&endpoint, &saved, 0, 1800000000).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events[0].all_day);
+        assert_eq!(events[0].end - events[0].start, 172800);
+        assert_eq!(iso(events[1].start), "2026-03-03T08:00:00Z");
+        forget(&store, USER).unwrap();
+        assert!(Grant::load(&store, USER).is_err());
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn mail_only_consent_reports_missing_calendar_permission() {
+        let mut tokens = tokens();
+        tokens.scope = Some(MAIL.into());
+        assert!(matches!(calendar(&tokens, 0, 1), Err(SyncError::Auth(_))));
+    }
+}

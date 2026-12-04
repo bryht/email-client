@@ -121,12 +121,12 @@ fn session(
             send(&mut out, "250-smtp.gmail.com at your service")?;
             send(&mut out, "250-SIZE 35882577")?;
             send(&mut out, "250-8BITMIME")?;
-            send(&mut out, "250-AUTH LOGIN PLAIN")?;
+            send(&mut out, "250-AUTH LOGIN PLAIN XOAUTH2")?;
             send(&mut out, "250-ENHANCEDSTATUSCODES")?;
             send(&mut out, "250 SMTPUTF8")?;
         } else if upper.starts_with("HELO") {
             send(&mut out, "250 smtp.gmail.com at your service")?;
-        } else if upper.starts_with("AUTH PLAIN") {
+        } else if upper.starts_with("AUTH PLAIN") || upper.starts_with("AUTH XOAUTH2") {
             let payload = match line.split_whitespace().nth(2) {
                 Some(p) => p.to_string(),
                 None => {
@@ -136,7 +136,11 @@ fn session(
             };
             let decoded = b64(&payload);
             let parts: Vec<&str> = decoded.split('\0').collect();
-            authed = matches!(parts.as_slice(), [_, u, p] if check(&mailbox, u, p));
+            authed = if upper.starts_with("AUTH XOAUTH2") {
+                crate::valid_xoauth2(&mailbox, decoded.as_bytes())
+            } else {
+                matches!(parts.as_slice(), [_, u, p] if check(&mailbox, u, p))
+            };
             if authed {
                 send(&mut out, "235 2.7.0 Accepted")?;
             } else {

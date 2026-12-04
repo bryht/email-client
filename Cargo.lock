@@ -3305,6 +3305,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tiny_http",
  "tokio",
  "tokio-rustls",
  "ureq",

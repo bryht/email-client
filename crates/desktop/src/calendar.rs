@@ -1,4 +1,4 @@
-//! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 账号的日历事件，只读。
+//! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 和 Google 账号的日历事件，只读。
 //! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
 use crate::collection::Source;
 use crate::dates;
@@ -124,7 +124,7 @@ fn show_as(value: &str) -> Option<&'static str> {
     }
 }
 
-/// 一个 Outlook 邮箱在这个月表格范围内的事件，或读取失败的原因。
+/// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
 type Loaded = Result<Vec<CalendarEvent>, String>;
 
 #[derive(Clone, PartialEq)]
@@ -180,7 +180,15 @@ pub fn CalendarView(
         .iter()
         .enumerate()
         .filter_map(|(index, s)| match (&s.account, &s.directory) {
-            (Some(account @ AccountConfig::Outlook { .. }), Some(dir)) => Some(Calendar {
+            (
+                Some(
+                    account @ (AccountConfig::Outlook { .. }
+                    | AccountConfig::Gmail {
+                        google_oauth: true, ..
+                    }),
+                ),
+                Some(dir),
+            ) => Some(Calendar {
                 index,
                 account: account.clone(),
                 dir: dir.clone(),
@@ -188,9 +196,15 @@ pub fn CalendarView(
             _ => None,
         })
         .collect();
-    let has_gmail = sources
-        .iter()
-        .any(|s| matches!(s.account, Some(AccountConfig::Gmail { .. })));
+    let has_password_account = sources.iter().any(|s| {
+        matches!(
+            s.account,
+            Some(AccountConfig::Gmail {
+                google_oauth: false,
+                ..
+            })
+        )
+    });
     let mut offset = use_signal(|| 0i64);
     // 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
     let mut picked = use_signal(|| None::<Date>);
@@ -312,10 +326,12 @@ pub fn CalendarView(
                 }
             }
             div { class: "calendar-body",
+                if has_password_account {
+                    p { class: "ai-note", {tr("要查看 Gmail 日程，请在“设置 › 邮箱账号”中重新连接，选择“Google（邮箱和日历）”。", "To view Gmail events, reconnect in Settings › Mail accounts and select Google (mail and calendar).")} }
+                }
                 if calendars.is_empty() {
-                    p { class: "search-empty", {tr("日历显示 Outlook.com 和 Microsoft 365 账号的日程。请在“设置 › 邮箱账号”中连接 Outlook 账号。", "The calendar shows events from Outlook.com and Microsoft 365 accounts. Connect an Outlook account in Settings › Mail accounts.")} }
+                    if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
-                    if has_gmail { p { class: "ai-note", {tr("Gmail 账号的日历暂不显示。", "Calendars from Gmail accounts are not shown yet.")} } }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }

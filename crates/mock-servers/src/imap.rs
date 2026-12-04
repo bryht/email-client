@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 /// 模拟账号的应用专用密码（Gmail 显示为四组四个字母）。
 pub const APP_PASSWORD: &str = "abcd efgh ijkl mnop";
 
-const CAPABILITIES: &str = "IMAP4rev1 UNSELECT IDLE NAMESPACE ID CHILDREN X-GM-EXT-1 UIDPLUS MOVE ENABLE SPECIAL-USE LITERAL+ AUTH=PLAIN";
+const CAPABILITIES: &str = "IMAP4rev1 UNSELECT IDLE NAMESPACE ID CHILDREN X-GM-EXT-1 UIDPLUS MOVE ENABLE SPECIAL-USE LITERAL+ AUTH=PLAIN AUTH=XOAUTH2";
 
 /// 运行中的 IMAP 模拟服务。丢弃时停止接受新连接。
 pub struct ImapMock {
@@ -366,9 +366,13 @@ impl Session {
                 self.login(tag, user, pass)?;
             }
             "AUTHENTICATE" => {
-                if !args
+                let xoauth2 = args
                     .first()
-                    .is_some_and(|m| m.eq_ignore_ascii_case("PLAIN"))
+                    .is_some_and(|m| m.eq_ignore_ascii_case("XOAUTH2"));
+                if !xoauth2
+                    && !args
+                        .first()
+                        .is_some_and(|m| m.eq_ignore_ascii_case("PLAIN"))
                 {
                     self.send(&format!("{tag} NO [CANNOT] Unsupported mechanism"))?;
                     return Ok(true);
@@ -381,6 +385,10 @@ impl Session {
                     }
                 };
                 let decoded = STANDARD.decode(payload.trim()).unwrap_or_default();
+                if xoauth2 {
+                    self.login_result(tag, crate::valid_xoauth2(&self.mailbox, &decoded))?;
+                    return Ok(true);
+                }
                 let parts: Vec<String> = decoded
                     .split(|&b| b == 0)
                     .map(|p| String::from_utf8_lossy(p).into_owned())
@@ -518,7 +526,15 @@ impl Session {
     fn login(&mut self, tag: &str, user: &str, pass: &str) -> std::io::Result<()> {
         let (owner, _) = self.mailbox.owner();
         let normalize = |p: &str| p.replace(' ', "").to_lowercase();
-        if user.eq_ignore_ascii_case(&owner) && normalize(pass) == normalize(APP_PASSWORD) {
+        self.login_result(
+            tag,
+            user.eq_ignore_ascii_case(&owner) && normalize(pass) == normalize(APP_PASSWORD),
+        )
+    }
+
+    fn login_result(&mut self, tag: &str, valid: bool) -> std::io::Result<()> {
+        if valid {
+            let (owner, _) = self.mailbox.owner();
             self.authenticated = true;
             self.send(&format!("* CAPABILITY {CAPABILITIES}"))?;
             self.send(&format!("{tag} OK {owner} authenticated (Success)"))

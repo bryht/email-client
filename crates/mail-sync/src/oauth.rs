@@ -161,32 +161,51 @@ pub struct PendingLogin {
     listener: TcpListener,
     pub redirect_uri: String,
     pub authorize_url: String,
-    pkce: Pkce,
+    pub(crate) pkce: Pkce,
     state: String,
-}
-
-fn encode(s: &str) -> String {
-    form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 /// 开始登录：在回环地址的随机端口上监听，生成授权页地址。
 /// 调用方用系统浏览器打开 `authorize_url`，然后调用 [`PendingLogin::finish`]。
 pub fn begin_login(config: &OutlookConfig) -> Result<PendingLogin, SyncError> {
+    let endpoint = format!(
+        "{}/{}/oauth2/v2.0/authorize",
+        config.authority, config.tenant
+    );
+    pending_login(
+        &endpoint,
+        "localhost",
+        &config.client_id,
+        &config.scopes.join(" "),
+        &[("response_mode", "query")],
+    )
+}
+
+pub(crate) fn pending_login(
+    endpoint: &str,
+    loopback_host: &str,
+    client_id: &str,
+    scopes: &str,
+    extra: &[(&str, &str)],
+) -> Result<PendingLogin, SyncError> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let redirect_uri = format!("http://localhost:{port}/");
+    let redirect_uri = format!("http://{loopback_host}:{port}/");
     let pkce = Pkce::new();
     let state = uuid::Uuid::new_v4().simple().to_string();
-    let authorize_url = format!(
-        "{}/{}/oauth2/v2.0/authorize?client_id={}&response_type=code&redirect_uri={}&response_mode=query&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
-        config.authority,
-        config.tenant,
-        encode(&config.client_id),
-        encode(&redirect_uri),
-        encode(&config.scopes.join(" ")),
-        state,
-        pkce.challenge,
-    );
+    let mut params = form_urlencoded::Serializer::new(String::new());
+    params
+        .extend_pairs([
+            ("client_id", client_id),
+            ("response_type", "code"),
+            ("redirect_uri", &redirect_uri),
+            ("scope", scopes),
+            ("state", &state),
+            ("code_challenge", &pkce.challenge),
+            ("code_challenge_method", "S256"),
+        ])
+        .extend_pairs(extra.iter().copied());
+    let authorize_url = format!("{endpoint}?{}", params.finish());
     Ok(PendingLogin {
         listener,
         redirect_uri,
@@ -231,7 +250,7 @@ impl PendingLogin {
 
     /// 浏览器常会预先打开不发送请求的空连接，所以所有连接都以非阻塞方式轮询，
     /// 谁先送来完整请求头就处理谁，空连接不会挡住真正的回调。
-    fn wait_for_code(&self, timeout: Duration) -> Result<String, SyncError> {
+    pub(crate) fn wait_for_code(&self, timeout: Duration) -> Result<String, SyncError> {
         self.listener.set_nonblocking(true)?;
         let deadline = Instant::now() + timeout;
         let mut pending: Vec<(TcpStream, Vec<u8>)> = Vec::new();
@@ -392,19 +411,27 @@ pub fn refresh(config: &OutlookConfig, tokens: &Tokens) -> Result<Tokens, SyncEr
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
-    refresh_token: String,
+    refresh_token: Option<String>,
     expires_in: u64,
     #[serde(default)]
     scope: Option<String>,
 }
 
 fn exchange(config: &OutlookConfig, form: &[(&str, &str)]) -> Result<Tokens, SyncError> {
+    exchange_at(&config.token_url(), form, None)
+}
+
+pub(crate) fn exchange_at(
+    url: &str,
+    form: &[(&str, &str)],
+    previous_refresh: Option<&str>,
+) -> Result<Tokens, SyncError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .build()
         .into();
     let mut res = agent
-        .post(&config.token_url())
+        .post(url)
         .send_form(form.iter().copied())
         .map_err(|e| SyncError::Network(e.to_string()))?;
     let status = res.status().as_u16();
@@ -427,7 +454,19 @@ fn exchange(config: &OutlookConfig, form: &[(&str, &str)]) -> Result<Tokens, Syn
     })?;
     Ok(Tokens {
         access_token: t.access_token,
-        refresh_token: t.refresh_token,
+        refresh_token: t
+            .refresh_token
+            .filter(|s| !s.is_empty())
+            .or_else(|| previous_refresh.map(String::from))
+            .ok_or_else(|| {
+                SyncError::Auth(
+                    mail_core::i18n::tr(
+                        "请重新连接以获取离线访问权限",
+                        "Reconnect to grant offline access",
+                    )
+                    .into(),
+                )
+            })?,
         expires_at: now_secs() + t.expires_in,
         scope: t.scope,
     })

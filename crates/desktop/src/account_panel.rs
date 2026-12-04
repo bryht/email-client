@@ -128,12 +128,16 @@ fn AccountForm(
     on_selected: EventHandler<Accounts>,
 ) -> Element {
     let source = use_signal(|| source);
-    let mut outlook = use_signal(|| {
-        source
-            .peek()
-            .as_ref()
-            .is_some_and(|p| matches!(p.account, AccountConfig::Outlook { .. }))
+    let mut provider = use_signal(|| match source.peek().as_ref().map(|p| &p.account) {
+        Some(AccountConfig::Outlook { .. }) => "outlook",
+        Some(AccountConfig::Gmail {
+            google_oauth: false,
+            ..
+        }) => "gmail",
+        _ => "google",
     });
+    let outlook = move || provider() == "outlook";
+    let mut google_json = use_signal(String::new);
     let mut address = use_signal(|| {
         source
             .peek()
@@ -206,9 +210,16 @@ fn AccountForm(
                 _ => (),
             }
         }
-        let secret = field("password");
+        let secret = if provider() == "google" {
+            if let AccountConfig::Gmail { google_oauth, .. } = &mut profile.account {
+                *google_oauth = true;
+            }
+            field("google_client_path")
+        } else {
+            field("password")
+        };
         password_version += 1;
-        if !outlook() && secret.trim().is_empty() {
+        if provider() == "gmail" && secret.trim().is_empty() {
             error.set(Some(
                 tr("请输入 Gmail 应用专用密码", "Enter a Gmail app password").into(),
             ));
@@ -259,8 +270,8 @@ fn AccountForm(
                     fieldset { disabled:busy(),
                         legend { {tr("连接邮箱", "Connect a mailbox")} }
                         label { {tr("邮箱服务", "Provider")}
-                            select { value:if outlook() {"outlook"} else {"gmail"}, onchange:move |e| {outlook.set(e.value()=="outlook");error.set(None);},
-                                option {value:"gmail","Gmail"} option {value:"outlook","Outlook / Microsoft 365"}
+                            select { value:provider(), onchange:move |e| {provider.set(match e.value().as_str() { "gmail" => "gmail", "outlook" => "outlook", _ => "google" });error.set(None);},
+                                option {value:"google",{tr("Google（邮箱和日历）","Google (mail and calendar)")} } option {value:"gmail",{tr("Gmail（应用专用密码）","Gmail (app password)")} } option {value:"outlook","Outlook / Microsoft 365"}
                             }
                         }
                         label { {tr("邮箱地址", "Email address")}
@@ -271,6 +282,18 @@ fn AccountForm(
                                 input {name:"client_id",required:true, initial_value:client_id}
                             }
                             p { class:"ai-note",{tr("连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。", "Connecting opens the Microsoft sign-in page in your browser. Work or school accounts may need an administrator's approval.")} }
+                        } else if provider() == "google" {
+                            label { key:"{google_json}", {tr("Google 桌面应用 JSON 路径", "Google Desktop app JSON path")}
+                                input {name:"google_client_path", initial_value:google_json()}
+                            }
+                            label { {tr("选择凭据文件", "Choose credentials file")}
+                                input {name:"google_client", r#type:"file", accept:".json", onchange:move |e| {
+                                    if let Some(file) = e.files().first() {
+                                        google_json.set(file.path().to_string_lossy().into_owned());
+                                    }
+                                }}
+                            }
+                            p { class:"ai-note", {tr("首次连接请选择从 Google Cloud 下载的桌面应用 JSON。连接后可在浏览器中授权 Gmail 和只读日历。", "For the first connection, select the Desktop app JSON downloaded from Google Cloud. Continue in your browser to grant Gmail and read-only calendar access.")} }
                         } else {
                             label { {tr("应用专用密码", "App password")}
                                 input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}

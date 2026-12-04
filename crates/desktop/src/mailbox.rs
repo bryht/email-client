@@ -475,7 +475,7 @@ pub fn sync(
             errors.len()
         ));
     }
-    // Outlook 账号顺便刷新日历缓存；失败（例如较早登录的账号没有日历权限）不影响邮件同步，
+    // Outlook 和 Google 账号顺便刷新日历缓存；失败（例如较早登录的账号没有日历权限）不影响邮件同步，
     // 打开 Calendar 时会显示原因。
     let _ = connection.sync_calendar(dir);
     let (mut messages, mut filed) = (Vec::new(), Vec::new());
@@ -810,6 +810,7 @@ mod tests {
         let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let smtp = smtp::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: vec![ALIAS.into()],
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:{}", imap.port, smtp.port)),
@@ -826,6 +827,7 @@ mod tests {
         let mb = Mailbox::new(ADDRESS, "Lin");
         let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: Vec::new(),
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:1", imap.port)),
@@ -878,6 +880,7 @@ mod tests {
         let mb = Mailbox::new(ADDRESS, "Lin");
         let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: Vec::new(),
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
@@ -933,6 +936,7 @@ mod tests {
         let mb = Mailbox::new(ADDRESS, "Lin");
         let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: Vec::new(),
             address: ADDRESS.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),

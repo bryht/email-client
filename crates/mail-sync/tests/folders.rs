@@ -110,6 +110,7 @@ fn gmail_archive_spam_and_trash_round_trip() {
     let mb = Mailbox::new(ADDRESS, "Lin");
     let server = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
     let account = AccountConfig::Gmail {
+        google_oauth: false,
         aliases: Vec::new(),
         address: ADDRESS.into(),
         mock: Some(format!("127.0.0.1:{}:1", server.port)),
