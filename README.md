@@ -66,7 +66,7 @@ letterdesk-desktop --email samples/maya-meeting.eml --autopilot   # 自动走一
 **连接邮箱**：在“设置 › 邮箱账号”中选择服务商并填写邮箱地址。
 
 - **Outlook / Microsoft 365**：已预填 Parley 的应用（客户端）ID，点“连接邮箱”后在系统浏览器完成微软授权。使用自己的应用注册时可以改成自己的 ID。
-- **Google（邮箱和日历）**：在同一个 Google Cloud 项目中启用 Gmail API 和 Google Calendar API，下载 Desktop app 类型的 OAuth 客户端 JSON。首次连接时填写邮箱地址，选择 JSON 文件或粘贴其路径，在系统浏览器中一次授予 IMAP/SMTP 所需的完整 Gmail 权限和只读日程权限。Parley 通过 Gmail API 核对邮箱地址，通过 IMAP/SMTP 收发邮件，并在「日历」中显示 Google 主日历。授权凭据存入系统凭据管理器。再次连接同一账号时可以沿用已保存的客户端配置。
+- **Google（邮箱和日历）**：在同一个 Google Cloud 项目中启用 Gmail API 和 Google Calendar API，创建 Desktop app 类型的 OAuth 客户端。首次连接时填写邮箱地址，再填写该客户端的 ID 和密钥（也可以改为选择下载的客户端 JSON 文件或粘贴其路径），在系统浏览器中一次授予 IMAP/SMTP 所需的完整 Gmail 权限和只读日程权限。Parley 通过 Gmail API 核对邮箱地址，通过 IMAP/SMTP 收发邮件，并在「日历」中显示 Google 主日历。授权凭据存入系统凭据管理器。再次连接同一账号时可以沿用已保存的客户端配置。
 - **已有 Gmail 账号**：在账号旁点「重新连接」，选择「Google（邮箱和日历）」，沿用原地址和缓存目录。仅使用邮件时，也可以选择「Gmail（应用专用密码）」并填写应用专用密码。
 
 首次连接会先完成一次同步，成功后账号才出现在清单中。Outlook 首次只同步最近 7 天，Gmail 首次只同步最近 90 天；更早的邮件可以用“在服务器上搜索更早邮件”取回。开始下载后，账号窗口显示本次已下载的封数。中断后重新连接同一账号并使用原缓存目录，可以接着已提交的批次同步。
