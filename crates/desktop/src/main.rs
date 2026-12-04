@@ -73,7 +73,7 @@ use reply::{ReplyBar, format_list};
 use settings_window::{OpenSettings, SettingsTab};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use sync_bar::SyncBar;
+use sync_bar::{SyncBar, SyncStatus};
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
@@ -1326,7 +1326,6 @@ fn MailboxSession(
                     SyncBar {
                         account: account_label.clone(),
                         account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
-                        status: sync_status(),
                         syncing: syncing(),
                         can_sync,
                         sync_disabled: busy,
@@ -1342,6 +1341,7 @@ fn MailboxSession(
                     } else {
                         div { class:"empty-list", {tr("还没有对话。收到或发出的邮件会按联系人列在这里。", "No conversations yet. Mail you send and receive is listed here by person.")} }
                     }
+                    SyncStatus { status: sync_status(), syncing: syncing() }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }
@@ -1747,7 +1747,6 @@ fn MailboxView(
                     SyncBar {
                         account: account_label.clone(),
                         account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
-                        status: sync_status.clone(),
                         syncing,
                         can_sync,
                         sync_disabled: syncing || sending() || ai_busy() || new_busy(),
@@ -1823,6 +1822,7 @@ fn MailboxView(
                         },
                     }
                 }
+                SyncStatus { status: sync_status.clone(), syncing }
                 if !args.selftest {
                     folders::FolderNav { items: filed_items.clone(), active: folder_view(),
                         disabled: syncing || sending() || ai_busy() || new_busy(),
