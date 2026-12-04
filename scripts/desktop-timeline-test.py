@@ -24,6 +24,8 @@ COUNT = 4
 # 时间线右侧卡片之外的空白处（收到的邮件右边留有空隙），在这里滚动只会滚动列表。
 GUTTER_X = 840
 TIMELINE_TOP, TIMELINE_BOTTOM = 90, 800
+# 不同版本的 AT-SPI 把按钮的角色叫作 "push button" 或 "button"（CI 上是后者），和其他桌面测试一样两种都认。
+BUTTON = "button|push button"
 
 
 def wait_for(description, check, timeout=20):
@@ -113,7 +115,7 @@ def run(root):
 
     def replying():
         """有“回复”按钮的邮件（不是当前邮件的那些）。"""
-        return {n for n in range(1, COUNT + 1) if find("push button", f"Reply to Msg {n}")}
+        return {n for n in range(1, COUNT + 1) if find(BUTTON, f"Reply to Msg {n}")}
 
     def active():
         """当前邮件没有“回复”按钮（回复的就是它）。"""
@@ -123,7 +125,7 @@ def run(root):
     def format_toggles():
         """每封邮件下方切换原格式和纯文本的按钮，按从上到下（从新到旧）排列。"""
         names = ("Show plain text", "Show original formatting", "Show new content only")
-        found = [(label, node) for node, role, label in nodes() if role == "push button" and label in names]
+        found = [(label, node) for node, role, label in nodes() if role in BUTTON.split("|") and label in names]
         return sorted(found, key=lambda item: rect(item[1])[1])
 
     def wheel(x, y, ticks, direction):
@@ -158,7 +160,7 @@ def run(root):
         # 1. 每封邮件（不只是第一封和正在回复的那封）默认都是原格式。
         for n in range(1, COUNT + 1):
             frame(n)
-        # 四封长邮件的 iframe 还在加载时，可访问性树会变动，单次读取可能漏掉节点：等它稳定下来。
+        # 四封长邮件的 iframe 还在加载时可访问性树仍在变动：等它稳定下来，不只读一次。
         try:
             wait_for("最新一封成为当前邮件", lambda: active() == COUNT)
         except RuntimeError:
@@ -212,13 +214,13 @@ def run(root):
         x, y, w, h = rect(format_toggles()[COUNT - 1][1])  # 时间线最新在上，Msg 1 在最下面
         click(x + w // 2, y + h // 2)
         wait_for("Msg 1 改为纯文本", lambda: not find("panel", "Message body: Msg 1"))
-        control("push button", "Show original formatting")
+        control(BUTTON, "Show original formatting")
         reveal(2)
         click(560, visible_middle(2))
         wait_for("点击 Msg 2 后它成为当前邮件", lambda: active() == 2)
         time.sleep(1)
         assert not find("panel", "Message body: Msg 1"), "点击其他邮件后，Msg 1 的纯文本设置丢了"
-        assert find("push button", "Show original formatting"), "Msg 1 应仍可切回原格式"
+        assert find(BUTTON, "Show original formatting"), "Msg 1 应仍可切回原格式"
         print("通过：纯文本设置在点击其他邮件后保留")
 
     with process([BIN / "letterdesk-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
