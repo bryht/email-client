@@ -15,7 +15,7 @@ pub struct Source {
     pub signature: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageKey {
     pub source: usize,
     pub id: String,
