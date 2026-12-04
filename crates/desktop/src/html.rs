@@ -57,6 +57,9 @@ pub fn sanitize_email(html: &str) -> String {
 
 /// 把（已清洗的）正文包装成 iframe 的 `srcdoc` 文档，并注入 CSP。
 /// `allow_remote_images` 为假时只允许内嵌图片（`cid:`、`data:`）。
+///
+/// 这里不能设 `overscroll-behavior`：正文滚到头后，滚动要继续传给外层的邮件列表。
+/// 应用外层的各个面板另行设了 `contain`，所以不会再传到整个页面。
 pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String {
     let img_src = if allow_remote_images {
         "data: cid: https: http:"
@@ -68,7 +71,7 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {img_src}; \
 style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'\">\
 <base target=\"_self\">\
-<style>html,body{{overscroll-behavior:none}}body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:16px;color:#1f2328;\
+<style>body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:16px;color:#1f2328;\
 line-height:1.5;word-wrap:break-word}}img{{max-width:100%;height:auto}}</style>\
 </head><body>{body_html}</body></html>"
     )
@@ -422,6 +425,13 @@ pub fn merge_formatting(old_html: &str, new_text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn message_document_lets_scrolling_continue_to_the_list() {
+        // 文档里设了 overscroll-behavior 就会把滚轮拦在邮件内部，到底后列表不再滚动。
+        let doc = super::email_srcdoc("<p>hi</p>", false);
+        assert!(!doc.contains("overscroll"));
+    }
+
     #[test]
     fn signature_survives_editing_and_stays_out_of_ai_revisions() {
         let sig = super::signature_html("Lin & Co.\r\n<市场部> \"A\"");
