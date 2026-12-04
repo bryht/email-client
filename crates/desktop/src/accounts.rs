@@ -101,6 +101,7 @@ impl Profile {
             }
         } else {
             AccountConfig::Gmail {
+                google_oauth: false,
                 aliases: Vec::new(),
                 address: address.into(),
                 mock: None,

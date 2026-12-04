@@ -34,6 +34,7 @@ pub struct GmailConfig {
     pub tls: bool,
     pub user: String,
     pub app_password: String,
+    pub(crate) google_tokens: Option<crate::oauth::Tokens>,
     /// 只同步最近多少天的邮件；为空时同步全部。
     pub since_days: Option<u32>,
     /// 发送结果不明时，到“已发送”核对前的等待时间（Gmail 保存已发送需要一点时间）。
@@ -51,6 +52,7 @@ impl GmailConfig {
             tls: true,
             user: user.into(),
             app_password: app_password.into(),
+            google_tokens: None,
             since_days: Some(90),
             verify_delay: std::time::Duration::from_secs(2),
         }
@@ -72,6 +74,7 @@ impl GmailConfig {
             tls: false,
             user: user.into(),
             app_password: app_password.into(),
+            google_tokens: None,
             since_days: None,
             verify_delay: std::time::Duration::ZERO,
         }
@@ -127,6 +130,23 @@ trait ImapIo: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send> ImapIo for T {}
 type GmailSession = Session<Box<dyn ImapIo>>;
 
+struct Xoauth2<'a> {
+    user: &'a str,
+    token: &'a str,
+}
+
+impl async_imap::Authenticator for Xoauth2<'_> {
+    type Response = String;
+
+    fn process(&mut self, challenge: &[u8]) -> String {
+        if challenge.is_empty() {
+            format!("user={}\x01auth=Bearer {}\x01\x01", self.user, self.token)
+        } else {
+            String::new()
+        }
+    }
+}
+
 async fn login(config: &GmailConfig) -> Result<GmailSession, SyncError> {
     let tcp = TcpStream::connect((config.imap_host.as_str(), config.imap_port)).await?;
     let stream: Box<dyn ImapIo> = if config.tls {
@@ -136,6 +156,26 @@ async fn login(config: &GmailConfig) -> Result<GmailSession, SyncError> {
     };
     let mut client = Client::new(stream);
     let _ = client.read_response().await;
+    if let Some(tokens) = &config.google_tokens {
+        return client
+            .authenticate(
+                "XOAUTH2",
+                Xoauth2 {
+                    user: &config.user,
+                    token: &tokens.access_token,
+                },
+            )
+            .await
+            .map_err(|_| {
+                SyncError::Auth(
+                    mail_core::i18n::tr(
+                        "Gmail 拒绝了登录，请重新连接 Google",
+                        "Gmail refused sign-in. Reconnect Google in Mail accounts",
+                    )
+                    .into(),
+                )
+            });
+    }
     client
         .login(&config.user, &config.app_password)
         .await
@@ -695,19 +735,21 @@ pub fn send_gmail(
         .collect::<Result<Vec<_>, _>>()?;
     let envelope =
         Envelope::new(Some(parse(from)?), to).map_err(|e| SyncError::Protocol(e.to_string()))?;
-    let creds = Credentials::new(config.user.clone(), config.app_password.clone());
-    let transport = if config.tls {
-        SmtpTransport::relay(&config.smtp_host)
-            .map_err(|e| SyncError::Network(e.to_string()))?
-            .port(config.smtp_port)
-            .credentials(creds)
-            .build()
+    let mut builder = if config.tls {
+        SmtpTransport::relay(&config.smtp_host).map_err(|e| SyncError::Network(e.to_string()))?
     } else {
         SmtpTransport::builder_dangerous(&config.smtp_host)
-            .port(config.smtp_port)
-            .credentials(creds)
-            .build()
     };
+    let secret = if let Some(tokens) = &config.google_tokens {
+        builder = builder.authentication(vec![
+            lettre::transport::smtp::authentication::Mechanism::Xoauth2,
+        ]);
+        &tokens.access_token
+    } else {
+        &config.app_password
+    };
+    let creds = Credentials::new(config.user.clone(), secret.clone());
+    let transport = builder.port(config.smtp_port).credentials(creds).build();
     transport.send_raw(&envelope, raw).map_err(|e| {
         if e.is_permanent() {
             SyncError::Auth(mail_core::t!(

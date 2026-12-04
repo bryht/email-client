@@ -16,6 +16,13 @@ pub use graph::CLIENT_ID;
 pub use imap::APP_PASSWORD;
 pub use store::{Folder, Mailbox};
 
+pub const GOOGLE_ACCESS_TOKEN: &str = "mock-google-mail-token";
+
+fn valid_xoauth2(mailbox: &Mailbox, payload: &[u8]) -> bool {
+    let (owner, _) = mailbox.owner();
+    payload == format!("user={owner}\x01auth=Bearer {GOOGLE_ACCESS_TOKEN}\x01\x01").as_bytes()
+}
+
 /// 同时启动三个模拟服务。
 pub struct MockServers {
     pub mailbox: Mailbox,

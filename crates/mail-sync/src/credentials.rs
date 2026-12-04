@@ -247,6 +247,7 @@ pub fn load_gmail_password(
 /// 删除某个账号保存的全部凭据。
 pub fn forget(store: &dyn SecretStore, account: &str) -> Result<(), SyncError> {
     store.delete(&outlook_key(account))?;
+    store.delete(&crate::google::credential_key(account))?;
     store.delete(&gmail_key(account))
 }
 

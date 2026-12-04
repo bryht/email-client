@@ -39,6 +39,8 @@ pub enum AccountConfig {
         days: Option<u32>,
     },
     Gmail {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        google_oauth: bool,
         address: String,
         #[serde(skip)]
         aliases: Vec<String>,
@@ -130,6 +132,16 @@ impl AccountConfig {
         if !matches!(self, Self::Gmail { .. }) {
             return Ok(None);
         }
+        if matches!(
+            self,
+            Self::Gmail {
+                google_oauth: true,
+                ..
+            }
+        ) {
+            let tokens = crate::google::Grant::saved_tokens(store, self.address())?;
+            return self.gmail_with_tokens(tokens).map(Some);
+        }
         let password = store.gmail_password(self.address())?.ok_or_else(|| {
             SyncError::Auth(
                 mail_core::i18n::tr(
@@ -140,6 +152,21 @@ impl AccountConfig {
             )
         })?;
         self.gmail_with_password(&password).map(Some)
+    }
+
+    fn gmail_with_tokens(&self, tokens: crate::oauth::Tokens) -> Result<GmailConfig, SyncError> {
+        if matches!(self, Self::Gmail { mock: Some(_), .. }) {
+            return Err(SyncError::Auth(
+                mail_core::i18n::tr(
+                    "Google 登录只支持真实 Gmail 服务器",
+                    "Google sign-in requires the Gmail servers",
+                )
+                .into(),
+            ));
+        }
+        let mut config = self.gmail_with_password("")?;
+        config.google_tokens = Some(tokens);
+        Ok(config)
     }
 
     fn gmail_with_password(&self, password: &str) -> Result<GmailConfig, SyncError> {
@@ -246,28 +273,36 @@ impl AccountConfig {
         }
     }
 
-    /// 验证用户刚输入的凭据并同步缓存，成功后才替换系统中保存的凭据。
+    /// 验证用户刚输入的凭据并同步缓存，成功后才替换系统中保存的凭据。Google 登录传入桌面客户端 JSON 路径（空值沿用已存配置）。
     pub fn connect(
         &self,
         store: &dyn SecretStore,
         dir: &Path,
-        password: &str,
+        credential: &str,
     ) -> Result<(), SyncError> {
-        self.connect_with_progress(store, dir, password, &mut |_| {})
+        self.connect_with_progress(store, dir, credential, &mut |_| {})
     }
 
     pub fn connect_with_progress(
         &self,
         store: &dyn SecretStore,
         dir: &Path,
-        password: &str,
+        credential: &str,
         progress: &mut dyn FnMut(usize),
     ) -> Result<(), SyncError> {
         match self {
-            Self::Gmail { .. } => {
-                let config = self.gmail_with_password(password)?;
+            Self::Gmail {
+                google_oauth: true, ..
+            } => {
+                let grant = crate::google::Grant::sign_in(store, self.address(), credential)?;
+                let config = self.gmail_with_tokens(grant.tokens.clone())?;
                 crate::gmail::sync_gmail_with_progress(&config, dir, progress)?;
-                save_gmail_password(store, self.address(), password)
+                grant.save(store, self.address())
+            }
+            Self::Gmail { .. } => {
+                let config = self.gmail_with_password(credential)?;
+                crate::gmail::sync_gmail_with_progress(&config, dir, progress)?;
+                save_gmail_password(store, self.address(), credential)
             }
             Self::Outlook { .. } => {
                 let mut client =
@@ -549,20 +584,24 @@ impl SyncConnection<'_> {
         }
     }
 
-    /// 读取一段日程。只有 Outlook 账号有日历；Gmail 返回 None（1.0 不支持 Google 日历）。
+    /// 读取 Outlook 或 Google 主日历；应用专用密码只能访问邮件。
     pub fn calendar(
         &mut self,
         from: i64,
         to: i64,
     ) -> Result<Option<Vec<crate::calendar::CalendarEvent>>, SyncError> {
         match &mut self.provider {
-            Provider::Gmail(_) => Ok(None),
+            Provider::Gmail(config) => config
+                .google_tokens
+                .as_ref()
+                .map(|tokens| crate::google::calendar(tokens, from, to))
+                .transpose(),
             Provider::Outlook(client) => client.calendar_view(from, to).map(Some),
         }
     }
 
     /// 把一项日程直接加入账号日历，并更新邮箱目录中的日历缓存。
-    /// Gmail 账号返回 None（1.0 不支持 Google 日历），由调用方改用 `.ics` 文件。
+    /// Gmail 账号返回 None（Google 日历为只读），由调用方改用 `.ics` 文件。
     pub fn add_event(
         &mut self,
         dir: &Path,
@@ -577,7 +616,7 @@ impl SyncConnection<'_> {
         Ok(Some(created))
     }
 
-    /// 刷新邮箱目录中的日历缓存（默认范围）。Gmail 账号不做任何事。
+    /// 刷新邮箱目录中的日历缓存（默认范围）。应用专用密码账号跳过。
     pub fn sync_calendar(
         &mut self,
         dir: &Path,
@@ -834,6 +873,7 @@ mod tests {
         let mailbox = Mailbox::new(address, "Desktop");
         let server = imap::start(mailbox, "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: Vec::new(),
             address: address.into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
@@ -863,6 +903,7 @@ mod tests {
         );
         let server = imap::start(account_mail.clone(), "127.0.0.1:0").unwrap();
         let account = AccountConfig::Gmail {
+            google_oauth: false,
             aliases: Vec::new(),
             address: "lin@example.com".into(),
             mock: Some(format!("127.0.0.1:{}:1", server.port)),
