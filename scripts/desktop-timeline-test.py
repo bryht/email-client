@@ -111,10 +111,13 @@ def run(root):
     def frame_top(n):
         return rect(frame(n))[1]
 
+    def replying():
+        """有“回复”按钮的邮件（不是当前邮件的那些）。"""
+        return {n for n in range(1, COUNT + 1) if find("push button", f"Reply to Msg {n}")}
+
     def active():
         """当前邮件没有“回复”按钮（回复的就是它）。"""
-        replying = {n for n in range(1, COUNT + 1) if find("push button", f"Reply to Msg {n}")}
-        remaining = set(range(1, COUNT + 1)) - replying
+        remaining = set(range(1, COUNT + 1)) - replying()
         return remaining.pop() if len(remaining) == 1 else None
 
     def format_toggles():
@@ -155,7 +158,11 @@ def run(root):
         # 1. 每封邮件（不只是第一封和正在回复的那封）默认都是原格式。
         for n in range(1, COUNT + 1):
             frame(n)
-        assert active() == COUNT, f"最新一封应是当前邮件，实际是 {active()}"
+        # 四封长邮件的 iframe 还在加载时，可访问性树会变动，单次读取可能漏掉节点：等它稳定下来。
+        try:
+            wait_for("最新一封成为当前邮件", lambda: active() == COUNT)
+        except RuntimeError:
+            raise AssertionError(f"最新一封应是当前邮件，实际是 {active()}；有回复按钮的邮件：{sorted(replying())}")
         print("通过：每封 HTML 邮件默认按原格式显示")
 
         # 2. 滚轮停在邮件内部：先滚邮件自己的滚动条，到底后继续滚邮件列表。
