@@ -88,8 +88,8 @@ xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
 xdotool type --delay 20 "casey@example.co"
 check_drafts cc
 xdotool key m
-# 左栏顶部依次是同步栏和搜索框，第二个对话行约在 y=197。
-xdotool mousemove --window "$WID" 180 197 click 1
+# 左栏顶部依次是同步栏（邮箱名一行、写信和同步一行，约 78px）和搜索框，第二个对话行在 y=220–276。
+xdotool mousemove --window "$WID" 180 240 click 1
 sleep 1
 xdotool mousemove --window "$WID" 1075 500 click 1
 xdotool type --delay 20 "Separate unfinished reply."
@@ -123,7 +123,8 @@ else:
     sys.exit(f"邮箱草稿箱未达到预期状态：{stage}")
 PYREMOTE
 }
-xdotool mousemove --window "$WID" 108 19 click 1
+# “同步”按钮在同步栏第二行的右端。
+xdotool mousemove --window "$WID" 297 51 click 1
 check_remote before
 kill "$APP"
 wait "$APP" || true
