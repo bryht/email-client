@@ -244,11 +244,21 @@ pub fn load_gmail_password(
     store.get(&gmail_key(account))
 }
 
-/// 删除某个账号保存的全部凭据。
-pub fn forget(store: &dyn SecretStore, account: &str) -> Result<(), SyncError> {
-    store.delete(&outlook_key(account))?;
+/// 删除某个地址在 Outlook 下保存的令牌，不影响同一地址的 Gmail 凭据。
+pub fn forget_outlook(store: &dyn SecretStore, account: &str) -> Result<(), SyncError> {
+    store.delete(&outlook_key(account))
+}
+
+/// 删除某个地址在 Gmail 下保存的凭据（Google 授权和应用专用密码），不影响同一地址的 Outlook 令牌。
+pub fn forget_gmail(store: &dyn SecretStore, account: &str) -> Result<(), SyncError> {
     store.delete(&crate::google::credential_key(account))?;
     store.delete(&gmail_key(account))
+}
+
+/// 删除某个账号保存的全部凭据。
+pub fn forget(store: &dyn SecretStore, account: &str) -> Result<(), SyncError> {
+    forget_outlook(store, account)?;
+    forget_gmail(store, account)
 }
 
 #[cfg(test)]
@@ -296,6 +306,42 @@ mod tests {
         );
         // 删除不存在的凭据不报错。
         forget(&store, "lin@example.com").unwrap();
+    }
+
+    #[test]
+    fn forgetting_one_provider_keeps_the_other_providers_credentials() {
+        let store = MemoryStore::default();
+        let tokens = Tokens {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_at: 42,
+            scope: None,
+        };
+        let address = "lin@example.com";
+        save_outlook_tokens(&store, address, &tokens).unwrap();
+        save_gmail_password(&store, address, "abcd efgh ijkl mnop").unwrap();
+        store
+            .set(&crate::google::credential_key(address), "grant")
+            .unwrap();
+
+        forget_gmail(&store, "Lin@Example.com").unwrap();
+        assert_eq!(load_gmail_password(&store, address).unwrap(), None);
+        assert_eq!(
+            store.get(&crate::google::credential_key(address)).unwrap(),
+            None
+        );
+        assert_eq!(
+            load_outlook_tokens(&store, address).unwrap(),
+            Some(tokens),
+            "Outlook 令牌保留"
+        );
+
+        save_gmail_password(&store, address, "abcd efgh ijkl mnop").unwrap();
+        forget_outlook(&store, address).unwrap();
+        assert_eq!(load_outlook_tokens(&store, address).unwrap(), None);
+        assert!(load_gmail_password(&store, address).unwrap().is_some());
+        // 重复删除不报错。
+        forget_outlook(&store, address).unwrap();
     }
 
     /// 和 Windows 一样限制每条 2560 字节（UTF-16）的存储。

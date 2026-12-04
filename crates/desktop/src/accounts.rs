@@ -2,6 +2,7 @@
 use crate::lang::tr;
 use crate::settings::config_dir;
 use mail_sync::account::AccountConfig;
+use mail_sync::credentials::{SecretStore, forget_gmail, forget_outlook};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,59 @@ impl Profile {
         format!("{kind}-{}", self.account.address().to_lowercase())
     }
 
+    /// 缓存目录在默认位置（各账号独立的子目录）时才允许由程序删除；用户自己指定的目录
+    /// 可能还有其他文件，不删。
+    pub fn has_default_dir(&self) -> bool {
+        mailboxes_root().is_some_and(|root| is_inside(&self.dir, &root))
+    }
+
+    /// 删除此账号保存在系统凭据管理器中的登录凭据，只涉及本账号的服务商。
+    pub fn forget_credentials(&self, store: &dyn SecretStore) -> Result<(), String> {
+        let address = self.account.address();
+        match self.account {
+            AccountConfig::Gmail { .. } => forget_gmail(store, address),
+            AccountConfig::Outlook { .. } => forget_outlook(store, address),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// 断开账号：先删除登录凭据，再按需删除下载到本机的邮件，最后从账号清单中移除。
+    /// 每一步都可重复执行；任何一步失败都会停下，账号仍留在清单中，可以再试一次。
+    /// 最容易失败的凭据管理器放在最前面，它不可用时不会白白删掉本地邮件。
+    pub fn disconnect(
+        &self,
+        store: &dyn SecretStore,
+        delete_mail: bool,
+    ) -> Result<Accounts, String> {
+        self.disconnect_at(
+            &Accounts::path()?,
+            mailboxes_root().as_deref(),
+            store,
+            delete_mail,
+        )
+    }
+
+    fn disconnect_at(
+        &self,
+        list: &Path,
+        root: Option<&Path>,
+        store: &dyn SecretStore,
+        delete_mail: bool,
+    ) -> Result<Accounts, String> {
+        self.forget_credentials(store)?;
+        if delete_mail && root.is_some_and(|root| is_inside(&self.dir, root)) {
+            match std::fs::remove_dir_all(&self.dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    let dir = self.dir.display();
+                    return Err(t!("无法删除 {dir}：{e}", "Could not delete {dir}: {e}"));
+                }
+            }
+        }
+        Accounts::remove_at(list, &self.key())
+    }
+
     pub fn form(
         outlook: bool,
         address: &str,
@@ -121,13 +175,11 @@ impl Profile {
                 })
                 .collect::<String>();
             let provider = if outlook { "outlook" } else { "gmail" };
-            dirs::data_local_dir()
+            mailboxes_root()
                 .ok_or(tr(
                     "找不到本机数据目录，请填写缓存目录",
                     "Cannot find the local data folder. Enter a cache folder",
                 ))?
-                .join("Letterdesk")
-                .join("mailboxes")
                 .join(format!("{provider}-{key}"))
         } else {
             let path = PathBuf::from(directory.trim());
@@ -151,7 +203,21 @@ impl Profile {
 
 pub const ALL_MAILBOXES: &str = "all";
 
-#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+/// 各账号默认缓存目录的上一级（`%LOCALAPPDATA%\Letterdesk\mailboxes`）。
+fn mailboxes_root() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("Letterdesk").join("mailboxes"))
+}
+
+/// `dir` 是 `root` 下面的目录（不含 `root` 本身，也不含 `..`）。
+fn is_inside(dir: &Path, root: &Path) -> bool {
+    dir.starts_with(root)
+        && dir != root
+        && !dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+#[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Accounts {
     pub profiles: Vec<Profile>,
     pub active: Option<String>,
@@ -225,6 +291,23 @@ impl Accounts {
                 .into());
             }
             all.active = Some(key.to_owned());
+            Ok(())
+        })
+    }
+
+    /// 从清单中移除账号（由 `Profile::disconnect` 调用）。正在使用的账号被移除后改为清单中的
+    /// 第一个账号；“全部邮箱”视图在剩下不到两个账号时同样如此，没有账号时为空。
+    fn remove_at(path: &Path, key: &str) -> Result<Self, String> {
+        Self::edit(path, |all| {
+            all.profiles.retain(|p| p.key() != key);
+            let stale = match all.active.as_deref() {
+                Some(ALL_MAILBOXES) => all.profiles.len() < 2,
+                Some(active) => !all.profiles.iter().any(|p| p.key() == active),
+                None => false,
+            };
+            if stale {
+                all.active = all.profiles.first().map(Profile::key);
+            }
             Ok(())
         })
     }
@@ -317,5 +400,155 @@ mod tests {
         std::fs::write(&path, b"{").unwrap();
         assert!(Accounts::update(&path, &first.key(), None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+
+    fn registry(addresses: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Profile>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("accounts.json");
+        let profiles: Vec<Profile> = addresses
+            .iter()
+            .map(|a| Profile::form(false, a, "", tmp.path().join(a).to_str().unwrap()).unwrap())
+            .collect();
+        for p in &profiles {
+            Accounts::update(&path, &p.key(), Some(p)).unwrap();
+        }
+        (tmp, path, profiles)
+    }
+
+    #[test]
+    fn removing_the_active_account_selects_a_remaining_one() {
+        let (_tmp, path, p) = registry(&["a@example.com", "b@example.com", "c@example.com"]);
+        // 移除没有在用的账号：当前账号不变。
+        Accounts::update(&path, &p[0].key(), None).unwrap();
+        let all = Accounts::remove_at(&path, &p[2].key()).unwrap();
+        assert_eq!(all.profiles, [p[0].clone(), p[1].clone()]);
+        assert_eq!(all.active, Some(p[0].key()));
+        // 移除正在用的账号：改用剩下的第一个。
+        let all = Accounts::remove_at(&path, &p[0].key()).unwrap();
+        assert_eq!(all.active, Some(p[1].key()));
+        assert_eq!(Accounts::read(&path).unwrap(), all);
+        // 移除最后一个：清单和当前账号都为空。
+        let all = Accounts::remove_at(&path, &p[1].key()).unwrap();
+        assert!(all.profiles.is_empty() && all.active.is_none());
+        assert!(all.selected_profiles().is_empty());
+        // 再移除一次不报错。
+        assert_eq!(Accounts::remove_at(&path, &p[1].key()).unwrap(), all);
+    }
+
+    #[test]
+    fn the_all_mailboxes_view_survives_only_while_two_accounts_remain() {
+        let (_tmp, path, p) = registry(&["a@example.com", "b@example.com", "c@example.com"]);
+        Accounts::update(&path, ALL_MAILBOXES, None).unwrap();
+        let all = Accounts::remove_at(&path, &p[1].key()).unwrap();
+        assert_eq!(all.active.as_deref(), Some(ALL_MAILBOXES));
+        assert_eq!(all.selected_profiles(), [p[0].clone(), p[2].clone()]);
+        let all = Accounts::remove_at(&path, &p[0].key()).unwrap();
+        assert_eq!(all.active, Some(p[2].key()));
+        assert_eq!(all.selected_profiles(), [p[2].clone()]);
+    }
+
+    #[test]
+    fn a_damaged_account_list_is_left_alone_when_removing() {
+        let (_tmp, path, p) = registry(&["a@example.com"]);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(Accounts::remove_at(&path, &p[0].key()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn a_credential_store_failure_leaves_the_account_and_its_mail_untouched() {
+        use mail_sync::SyncError;
+        struct Locked;
+        impl SecretStore for Locked {
+            fn get(&self, _: &str) -> Result<Option<String>, SyncError> {
+                Err(SyncError::Credential("locked".into()))
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), SyncError> {
+                Err(SyncError::Credential("locked".into()))
+            }
+            fn delete(&self, _: &str) -> Result<(), SyncError> {
+                Err(SyncError::Credential("locked".into()))
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let list = tmp.path().join("accounts.json");
+        let root = tmp.path().join("mailboxes");
+        let dir = root.join("gmail-a");
+        let a = Profile::form(false, "a@example.com", "", dir.to_str().unwrap()).unwrap();
+        Accounts::update(&list, &a.key(), Some(&a)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mail.eml"), b"x").unwrap();
+
+        let error = a
+            .disconnect_at(&list, Some(&root), &Locked, true)
+            .unwrap_err();
+        assert!(error.contains("locked"), "{error}");
+        assert!(dir.join("mail.eml").exists(), "凭据没删掉时不删邮件");
+        assert_eq!(Accounts::read(&list).unwrap().profiles, [a]);
+    }
+
+    #[test]
+    fn disconnecting_forgets_credentials_and_only_deletes_mail_in_the_default_folder() {
+        use mail_sync::credentials::{
+            MemoryStore, load_gmail_password, load_outlook_tokens, save_gmail_password,
+            save_outlook_tokens,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let list = tmp.path().join("config/accounts.json");
+        let root = tmp.path().join("data/mailboxes");
+        let custom = tmp.path().join("Documents/mail");
+        let default = root.join("gmail-a%40example.com");
+        let mut a = Profile::form(false, "a@example.com", "", default.to_str().unwrap()).unwrap();
+        let b = Profile::form(false, "b@example.com", "", custom.to_str().unwrap()).unwrap();
+        // 同一地址的 Outlook 账号凭据不受影响。
+        let outlook = Profile::form(
+            true,
+            "a@example.com",
+            "id",
+            tmp.path().join("o").to_str().unwrap(),
+        )
+        .unwrap();
+        for p in [&a, &b, &outlook] {
+            Accounts::update(&list, &p.key(), Some(p)).unwrap();
+            std::fs::create_dir_all(&p.dir).unwrap();
+            std::fs::write(p.dir.join("mail.eml"), b"x").unwrap();
+        }
+        let store = MemoryStore::default();
+        for address in ["a@example.com", "b@example.com"] {
+            save_gmail_password(&store, address, "secret").unwrap();
+        }
+        let tokens = mail_sync::oauth::Tokens {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_at: 1,
+            scope: None,
+        };
+        save_outlook_tokens(&store, "a@example.com", &tokens).unwrap();
+
+        // 不删邮件：缓存保留，凭据和清单条目都没了。
+        let all = a.disconnect_at(&list, Some(&root), &store, false).unwrap();
+        assert!(default.join("mail.eml").exists());
+        assert_eq!(load_gmail_password(&store, "a@example.com").unwrap(), None);
+        assert!(
+            load_outlook_tokens(&store, "a@example.com")
+                .unwrap()
+                .is_some()
+        );
+        assert!(all.profiles.iter().all(|p| p.key() != a.key()));
+        assert_eq!(all.profiles.len(), 2);
+
+        // 删邮件：默认位置里的目录被删除；重复断开不报错。
+        a.disconnect_at(&list, Some(&root), &store, true).unwrap();
+        assert!(!default.exists());
+        // 用户自己指定的目录即使勾选了也保留。
+        b.disconnect_at(&list, Some(&root), &store, true).unwrap();
+        assert!(custom.join("mail.eml").exists());
+        assert_eq!(load_gmail_password(&store, "b@example.com").unwrap(), None);
+        // 默认位置的判断：必须在根目录之内，不能是根目录本身，也不能借 `..` 跳出。
+        a.dir = root.clone();
+        assert!(!is_inside(&a.dir, &root));
+        assert!(!is_inside(&root.join("../elsewhere"), &root));
+        assert!(!is_inside(&custom, &root));
+        assert!(is_inside(&default, &root));
     }
 }

@@ -16,6 +16,8 @@ pub fn AccountPanel(
     let mut source = use_signal(|| suggested);
     let mut form_version = use_signal(|| 0u64);
     let mut error = use_signal(|| None::<String>);
+    // 正在确认是否断开的账号。
+    let mut disconnecting = use_signal(|| None::<String>);
     let form = rsx! { AccountForm {key:"{form_version}",source:source(),busy,error,on_selected} };
     rsx! {
                 if accounts.profiles.len() >= 2 {
@@ -31,7 +33,8 @@ pub fn AccountPanel(
                     }
                 }
                 for profile in accounts.profiles {
-                    div { class:"account-item", key:"{profile.key()}",
+                  div { class:"account-entry", key:"{profile.key()}",
+                    div { class:"account-item",
                         span {
                             "{profile.account.address()}"
                             small {class:"account-provider", "{profile.provider()}"}
@@ -46,14 +49,97 @@ pub fn AccountPanel(
                         }
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
-                        button { class:"ghost small", disabled:busy(), onclick:move |_| {
-                            source.set(Some(profile.clone()));
-                            form_version+=1;
-                            error.set(None);
+                        button { class:"ghost small", disabled:busy(), onclick:{
+                            let p=profile.clone();
+                            move |_| {
+                                source.set(Some(p.clone()));
+                                form_version+=1;
+                                error.set(None);
+                            }
                         }, {tr("重新连接", "Reconnect")} }
+                        button { class:"ghost small disconnect-trigger", disabled:busy(),
+                            aria_label: t!("断开 {} 的连接", "Disconnect {}", profile.account.address()),
+                            onclick:{
+                                let key=profile.key();
+                                move |_| disconnecting.set(Some(key.clone()))
+                            }, {tr("断开连接", "Disconnect")} }
                     }
+                    if disconnecting().as_ref()==Some(&profile.key()) {
+                        DisconnectConfirm { profile: profile.clone(), busy, on_selected,
+                            on_cancel: move |_| disconnecting.set(None) }
+                    }
+                  }
                 }
                 {form}
+    }
+}
+
+/// 断开账号前的确认：说明会发生什么，并可选择同时删除下载到本机的邮件。
+#[component]
+fn DisconnectConfirm(
+    profile: Profile,
+    busy: Signal<bool>,
+    on_selected: EventHandler<Accounts>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let mut delete_mail = use_signal(|| false);
+    let mut failure = use_signal(|| None::<String>);
+    let address = profile.account.address().to_owned();
+    let can_delete = profile.has_default_dir();
+    let kept = profile.dir.display().to_string();
+    let disconnect = {
+        let profile = profile.clone();
+        move |_| {
+            if busy() {
+                return;
+            }
+            busy.set(true);
+            failure.set(None);
+            let profile = profile.clone();
+            let delete_mail = delete_mail();
+            spawn(async move {
+                // 系统凭据管理器可能弹出授权提示，放到后台线程里，避免卡住界面。
+                let (tx, rx) = futures_channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(profile.disconnect(&KeyringStore, delete_mail));
+                });
+                let result = rx.await;
+                busy.set(false);
+                match result {
+                    Ok(Ok(all)) => on_selected.call(all),
+                    Ok(Err(e)) => failure.set(Some(e)),
+                    Err(_) => failure.set(Some(
+                        tr(
+                            "断开账号的后台任务意外结束",
+                            "Disconnecting the account stopped unexpectedly",
+                        )
+                        .into(),
+                    )),
+                }
+            });
+        }
+    };
+    rsx! {
+        div { class:"disconnect-confirm", role:"group", aria_label: tr("确认断开连接", "Confirm disconnect"),
+            p { {t!(
+                "断开 {address}？将从本机移除这个账号和已保存的登录凭据，并停止同步。服务器上的邮件不受影响，之后可以重新连接。",
+                "Disconnect {address}? This removes the account and its saved sign-in from this computer and stops syncing. Mail on the server isn't affected, and you can connect again later."
+            )} }
+            if can_delete {
+                label {
+                    input { r#type:"checkbox", checked:delete_mail(), disabled:busy(), onchange:move |e| delete_mail.set(e.checked()) }
+                    {tr("同时删除已下载到本机的邮件和草稿", "Also delete mail and drafts downloaded to this computer")}
+                }
+            } else {
+                p { class:"ai-note", {t!("已下载的邮件仍保留在你指定的目录 {kept}。", "Downloaded mail stays in the folder you chose: {kept}.")} }
+            }
+            div { class:"dialog-actions",
+                button { class:"ghost small", r#type:"button", disabled:busy(), onclick:move |_| on_cancel.call(()), {tr("取消", "Cancel")} }
+                button { class:"danger-button", r#type:"button", disabled:busy(), autofocus:true, onclick:disconnect,
+                    if busy() { {tr("正在断开…", "Disconnecting…")} } else { {tr("断开连接", "Disconnect")} } }
+            }
+            if let Some(message)=failure() { p {class:"send-status error",role:"alert","{message}"} }
+        }
     }
 }
 
