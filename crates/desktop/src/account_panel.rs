@@ -1,7 +1,7 @@
 use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
 use crate::lang::tr;
 use dioxus::prelude::*;
-use mail_sync::account::AccountConfig;
+use mail_sync::account::{AccountConfig, GoogleClient};
 use mail_sync::credentials::KeyringStore;
 
 #[component]
@@ -296,14 +296,25 @@ fn AccountForm(
                 _ => (),
             }
         }
-        let secret = if provider() == "google" {
+        let google = if provider() == "google" {
             if let AccountConfig::Gmail { google_oauth, .. } = &mut profile.account {
                 *google_oauth = true;
             }
-            field("google_client_path")
+            match GoogleClient::from_fields(
+                &field("google_client_path"),
+                &field("google_client_id"),
+                &field("google_client_secret"),
+            ) {
+                Ok(client) => Some(client),
+                Err(e) => {
+                    error.set(Some(e));
+                    return;
+                }
+            }
         } else {
-            field("password")
+            None
         };
+        let secret = field("password");
         password_version += 1;
         if provider() == "gmail" && secret.trim().is_empty() {
             error.set(Some(
@@ -318,18 +329,25 @@ fn AccountForm(
             let (tx, rx) = futures_channel::oneshot::channel();
             let (counts, mut updates) = futures_channel::mpsc::unbounded();
             std::thread::spawn(move || {
-                let result = profile
-                    .account
-                    .connect_with_progress(
+                let mut progress = |count| {
+                    let _ = counts.unbounded_send(count);
+                };
+                let result = match &google {
+                    Some(client) => profile.account.connect_google_with_progress(
+                        &KeyringStore,
+                        &profile.dir,
+                        client,
+                        &mut progress,
+                    ),
+                    None => profile.account.connect_with_progress(
                         &KeyringStore,
                         &profile.dir,
                         secret.trim(),
-                        &mut |count| {
-                            let _ = counts.unbounded_send(count);
-                        },
-                    )
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| Accounts::register(&profile));
+                        &mut progress,
+                    ),
+                }
+                .map_err(|e| e.to_string())
+                .and_then(|_| Accounts::register(&profile));
                 let _ = tx.send(result);
             });
             use futures_util::StreamExt;
@@ -369,8 +387,15 @@ fn AccountForm(
                             }
                             p { class:"ai-note",{tr("连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。", "Connecting opens the Microsoft sign-in page in your browser. Work or school accounts may need an administrator's approval.")} }
                         } else if provider() == "google" {
-                            label { key:"{google_json}", {tr("Google 桌面应用 JSON 路径", "Google Desktop app JSON path")}
-                                input {name:"google_client_path", initial_value:google_json()}
+                            label { {tr("客户端 ID", "Client ID")}
+                                input {name:"google_client_id", autocomplete:"off", spellcheck:false, placeholder:"…apps.googleusercontent.com"}
+                            }
+                            label { {tr("客户端密钥", "Client secret")}
+                                input {key:"{password_version}", name:"google_client_secret", r#type:"password", autocomplete:"off"}
+                            }
+                            p { class:"ai-note", {tr("或者使用下载的 JSON 文件：", "Or use the downloaded JSON file instead:")} }
+                            label { {tr("Google 桌面应用 JSON 路径", "Google Desktop app JSON path")}
+                                input {key:"{google_json}", name:"google_client_path", initial_value:google_json()}
                             }
                             label { {tr("选择凭据文件", "Choose credentials file")}
                                 input {name:"google_client", r#type:"file", accept:".json", onchange:move |e| {
@@ -379,7 +404,7 @@ fn AccountForm(
                                     }
                                 }}
                             }
-                            p { class:"ai-note", {tr("首次连接请选择从 Google Cloud 下载的桌面应用 JSON。连接后可在浏览器中授权 Gmail 和只读日历。", "For the first connection, select the Desktop app JSON downloaded from Google Cloud. Continue in your browser to grant Gmail and read-only calendar access.")} }
+                            p { class:"ai-note", {tr("首次连接请填写 Google Cloud 中桌面应用 OAuth 客户端的 ID 和密钥，或选择下载的 JSON；再次连接同一账号可留空。连接后可在浏览器中授权 Gmail 和只读日历。", "For the first connection, enter the client ID and secret of your Google Cloud Desktop app OAuth client, or choose its downloaded JSON. Leave them empty to reconnect the same account. Continue in your browser to grant Gmail and read-only calendar access.")} }
                         } else {
                             label { {tr("应用专用密码", "App password")}
                                 input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}

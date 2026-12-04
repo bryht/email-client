@@ -20,8 +20,47 @@ use crate::outlook::OutlookClient;
 use crate::send::SendReport;
 use mail_core::{Email, Mailbox};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Google 登录用哪个桌面应用 OAuth 客户端。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoogleClient {
+    /// 沿用该账号上次连接时存入凭据管理器的客户端。
+    Saved,
+    /// 从 Google Cloud 下载的 Desktop app JSON 文件。
+    File(PathBuf),
+    /// 直接填写的客户端 ID 和密钥。
+    Manual {
+        client_id: String,
+        client_secret: String,
+    },
+}
+
+impl GoogleClient {
+    /// 由表单字段确定客户端：ID 和密钥需同时填写，且不能与 JSON 路径同时使用；都为空时沿用已存配置。
+    pub fn from_fields(path: &str, client_id: &str, client_secret: &str) -> Result<Self, String> {
+        let (path, id, secret) = (path.trim(), client_id.trim(), client_secret.trim());
+        match (path.is_empty(), id.is_empty(), secret.is_empty()) {
+            (true, true, true) => Ok(Self::Saved),
+            (false, true, true) => Ok(Self::File(path.into())),
+            (true, false, false) => Ok(Self::Manual {
+                client_id: id.to_owned(),
+                client_secret: secret.to_owned(),
+            }),
+            (true, _, _) => Err(mail_core::i18n::tr(
+                "请同时填写客户端 ID 和客户端密钥",
+                "Enter both the client ID and the client secret",
+            )
+            .into()),
+            (false, _, _) => Err(mail_core::i18n::tr(
+                "请填写客户端 ID 和密钥，或选择 JSON 文件，二者选一",
+                "Enter a client ID and secret or choose a JSON file, not both",
+            )
+            .into()),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -273,7 +312,7 @@ impl AccountConfig {
         }
     }
 
-    /// 验证用户刚输入的凭据并同步缓存，成功后才替换系统中保存的凭据。Google 登录传入桌面客户端 JSON 路径（空值沿用已存配置）。
+    /// 验证用户刚输入的凭据并同步缓存，成功后才替换系统中保存的凭据。Google 登录传入桌面客户端 JSON 路径（空值沿用已存配置）；直接填客户端 ID 和密钥请用 `connect_google_with_progress`。
     pub fn connect(
         &self,
         store: &dyn SecretStore,
@@ -294,10 +333,11 @@ impl AccountConfig {
             Self::Gmail {
                 google_oauth: true, ..
             } => {
-                let grant = crate::google::Grant::sign_in(store, self.address(), credential)?;
-                let config = self.gmail_with_tokens(grant.tokens.clone())?;
-                crate::gmail::sync_gmail_with_progress(&config, dir, progress)?;
-                grant.save(store, self.address())
+                let client = match credential.trim() {
+                    "" => GoogleClient::Saved,
+                    path => GoogleClient::File(path.into()),
+                };
+                self.connect_google_with_progress(store, dir, &client, progress)
             }
             Self::Gmail { .. } => {
                 let config = self.gmail_with_password(credential)?;
@@ -311,6 +351,20 @@ impl AccountConfig {
                 save_outlook_tokens(store, self.address(), client.tokens())
             }
         }
+    }
+
+    /// 用指定的桌面应用客户端在浏览器中授权 Google，并同步邮件；成功后才保存凭据。
+    pub fn connect_google_with_progress(
+        &self,
+        store: &dyn SecretStore,
+        dir: &Path,
+        client: &GoogleClient,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<(), SyncError> {
+        let grant = crate::google::Grant::sign_in(store, self.address(), client)?;
+        let config = self.gmail_with_tokens(grant.tokens.clone())?;
+        crate::gmail::sync_gmail_with_progress(&config, dir, progress)?;
+        grant.save(store, self.address())
     }
 
     pub fn connection<'a>(
@@ -863,6 +917,28 @@ mod tests {
         assert!(
             serde_json::from_str::<AccountConfig>(r#"{"kind":"yahoo","address":"x"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn google_client_comes_from_id_and_secret_or_json() {
+        assert_eq!(
+            GoogleClient::from_fields(" ", "", ""),
+            Ok(GoogleClient::Saved)
+        );
+        assert_eq!(
+            GoogleClient::from_fields(" /tmp/client.json ", "", ""),
+            Ok(GoogleClient::File("/tmp/client.json".into()))
+        );
+        assert_eq!(
+            GoogleClient::from_fields("", " id.apps.googleusercontent.com ", " GOCSPX-x "),
+            Ok(GoogleClient::Manual {
+                client_id: "id.apps.googleusercontent.com".into(),
+                client_secret: "GOCSPX-x".into(),
+            })
+        );
+        assert!(GoogleClient::from_fields("", "id", "").is_err());
+        assert!(GoogleClient::from_fields("", "", "secret").is_err());
+        assert!(GoogleClient::from_fields("/tmp/client.json", "id", "secret").is_err());
     }
 
     #[test]

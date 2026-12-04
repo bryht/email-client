@@ -1,5 +1,6 @@
 //! Google desktop authorization, Gmail identity and read-only primary calendar.
 use crate::SyncError;
+use crate::account::GoogleClient;
 use crate::calendar::{CalendarEvent, iso};
 use crate::credentials::SecretStore;
 use crate::oauth::{Tokens, exchange_at, pending_login};
@@ -7,6 +8,7 @@ use mail_core::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -34,6 +36,25 @@ pub(crate) struct Grant {
     pub tokens: Tokens,
 }
 
+fn read_client_file(path: &Path) -> Result<DesktopClient, SyncError> {
+    #[derive(Deserialize)]
+    struct Download {
+        installed: DesktopClient,
+    }
+    let file = std::fs::File::open(path)?;
+    serde_json::from_reader::<_, Download>(file)
+        .map(|d| d.installed)
+        .map_err(|_| {
+            SyncError::Auth(
+                tr(
+                    "请选择 Google 桌面应用的 OAuth JSON 文件",
+                    "Choose a Google Desktop app OAuth JSON file",
+                )
+                .into(),
+            )
+        })
+}
+
 pub(crate) fn credential_key(address: &str) -> String {
     format!("google:{}", address.trim().to_ascii_lowercase())
 }
@@ -52,8 +73,8 @@ impl Grant {
         let json = store.get(&credential_key(address))?.ok_or_else(|| {
             SyncError::Auth(
                 tr(
-                    "请在邮箱账号设置中选择桌面应用 JSON 并连接 Google",
-                    "Choose your Desktop app JSON and connect Google in Mail accounts",
+                    "请在邮箱账号设置中填写桌面应用的客户端 ID 和密钥（或选择 JSON）并连接 Google",
+                    "Enter your Desktop app client ID and secret (or choose its JSON) and connect Google in Mail accounts",
                 )
                 .into(),
             )
@@ -71,27 +92,24 @@ impl Grant {
         store.set(&credential_key(address), &json)
     }
 
-    pub fn sign_in(store: &dyn SecretStore, address: &str, path: &str) -> Result<Self, SyncError> {
-        #[derive(Deserialize)]
-        struct Download {
-            installed: DesktopClient,
-        }
-        let client = if path.is_empty() {
-            let _guard = CREDENTIAL_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
-            Self::load(store, address)?.client
-        } else {
-            let file = std::fs::File::open(path)?;
-            serde_json::from_reader::<_, Download>(file)
-                .map_err(|_| {
-                    SyncError::Auth(
-                        tr(
-                            "请选择 Google 桌面应用的 OAuth JSON 文件",
-                            "Choose a Google Desktop app OAuth JSON file",
-                        )
-                        .into(),
-                    )
-                })?
-                .installed
+    pub fn sign_in(
+        store: &dyn SecretStore,
+        address: &str,
+        source: &GoogleClient,
+    ) -> Result<Self, SyncError> {
+        let client = match source {
+            GoogleClient::Saved => {
+                let _guard = CREDENTIAL_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+                Self::load(store, address)?.client
+            }
+            GoogleClient::File(path) => read_client_file(path)?,
+            GoogleClient::Manual {
+                client_id,
+                client_secret,
+            } => DesktopClient {
+                client_id: client_id.trim().to_owned(),
+                client_secret: client_secret.trim().to_owned(),
+            },
         };
         let scopes = format!("{MAIL} {EVENTS}");
         let login = pending_login(
