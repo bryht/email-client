@@ -1,5 +1,6 @@
 //! 按人浏览：左栏对话列表与中间的对话时间线（PLAN 第 2 节）。
 
+use crate::collection::MessageKey;
 use crate::html;
 use crate::lang::tr;
 use conversation::{Conversation, base_subject};
@@ -198,6 +199,55 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
     }
 }
 
+/// 时间线的位置。点任意一封邮件都会重建整个界面（回信栏属于被点的那封），
+/// 所以位置放在上层，重建后接着原来的地方看，不回到顶部。
+#[derive(Clone, PartialEq, Default)]
+pub struct TimelinePlace {
+    /// 位置所属的对话（用对话里最早一封的标识）；换了对话就从头开始。
+    conversation: Option<MessageKey>,
+    top: f64,
+    /// 已经滚动过去的搜索结果。同一个结果只滚动一次，之后点其他邮件不会被拉回来。
+    found: Option<usize>,
+}
+
+impl TimelinePlace {
+    /// 进入一个对话时要滚动到的位置：回到同一个对话时接着看，换了对话从头开始。
+    fn enter(&mut self, conversation: Option<MessageKey>) -> f64 {
+        if self.conversation != conversation {
+            self.conversation = conversation;
+            self.top = 0.0;
+        }
+        self.top
+    }
+
+    /// 搜索结果是否还要滚动过去。没有搜索结果时清除记录，之后再次搜到同一封仍会滚动。
+    fn scroll_to_found(&mut self, focus: Option<usize>) -> bool {
+        let fresh = focus.is_some() && self.found != focus;
+        self.found = focus;
+        fresh
+    }
+}
+
+/// 点击邮件正文（iframe）时，外层页面收不到点击事件，只能看到焦点落进了那个 iframe：
+/// 读 `document.activeElement`，换到别的邮件时就像点了那封邮件一样（由卡片的 `onclick` 处理）。
+/// 页面失去焦点（第一次点进 iframe）时立刻检查，邮件之间切换时没有任何事件，靠定时检查补上。
+const FRAME_FOCUS_JS: &str = r#"
+if (!window.__ldFrameFocus) {
+  window.__ldFrameFocus = true;
+  let last = null;
+  const check = () => {
+    const el = document.activeElement;
+    if (el === last) return;
+    last = el;
+    if (!el || el.tagName !== 'IFRAME' || !el.classList.contains('msg-frame')) return;
+    const msg = el.closest('.msg');
+    if (msg && !msg.classList.contains('active')) msg.click();
+  };
+  window.addEventListener('blur', check);
+  setInterval(check, 100);
+}
+"#;
+
 #[derive(Props, Clone, PartialEq)]
 pub struct TimelineProps {
     pub unread: Vec<bool>,
@@ -205,12 +255,17 @@ pub struct TimelineProps {
     pub on_read: EventHandler<usize>,
     pub conversation: Conversation,
     pub emails: Vec<Email>,
+    /// 与 `emails` 一一对应的标识。
+    pub keys: Vec<MessageKey>,
+    pub place: Signal<TimelinePlace>,
+    /// 改为只看纯文本（不看原格式）的邮件；放在上层，点击邮件重建界面后仍保留。
+    pub plain: Signal<HashSet<MessageKey>>,
     /// 自己的地址和别名：自己发出的邮件换一种底色。
     #[props(default)]
     pub me: Vec<String>,
-    /// 当前要回复的那封邮件；不带引用历史时直接显示原信排版。
+    /// 当前要回复的那封邮件。
     pub active: usize,
-    /// 从搜索结果打开的原信：滚动到这里，不带引用历史时直接显示原信排版。
+    /// 从搜索结果打开的原信：滚动到这里。
     pub focus: Option<usize>,
     pub origins: Vec<String>,
     pub on_message: EventHandler<usize>,
@@ -245,7 +300,8 @@ pub fn RemoteImagesToggle(remote_images: Signal<bool>) -> Element {
 
 #[component]
 pub fn Timeline(props: TimelineProps) -> Element {
-    let mut expanded = use_signal(HashSet::<usize>::new);
+    let mut place = props.place;
+    let mut plain = props.plain;
     let conv = &props.conversation;
     let remote_images = props.remote_images;
     let title = if conv.participants.is_empty() {
@@ -256,14 +312,22 @@ pub fn Timeline(props: TimelineProps) -> Element {
     let thread_of = |i: usize| conv.threads.iter().position(|t| t.messages.contains(&i));
     // 时间线从新到旧显示，最新一封在最上面。
     let order: Vec<usize> = conv.messages.iter().rev().copied().collect();
+    let conversation_key = conv
+        .messages
+        .first()
+        .and_then(|&i| props.keys.get(i))
+        .cloned();
     let focus = props.focus;
     use_effect(use_reactive!(|focus| {
-        if focus.is_some() {
+        if place.write().scroll_to_found(focus) {
             document::eval(
                 "requestAnimationFrame(() => document.getElementById('ld-found')?.scrollIntoView({block: 'start'}));",
             );
         }
     }));
+    use_effect(|| {
+        document::eval(FRAME_FOCUS_JS);
+    });
     let summary = if conv.threads.len() > 1 {
         t!(
             "{} 封邮件 · {} 个话题",
@@ -287,6 +351,15 @@ pub fn Timeline(props: TimelineProps) -> Element {
             RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
+            onscroll: move |event| place.write().top = event.scroll_top(),
+            onmounted: move |event| {
+                let top = place.write().enter(conversation_key.clone());
+                async move {
+                    if top > 0.0 {
+                        let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
+                    }
+                }
+            },
             for (n, &i) in order.iter().enumerate() {
                 {
                     let e = &props.emails[i];
@@ -296,18 +369,17 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let is_active = i == props.active;
                     let is_found = props.focus == Some(i);
                     let mine = is_me(&e.from, &props.me);
-                    // 默认显示这封邮件新写的全部内容；带引用历史的可展开“上下文”看原信全文。
-                    // 不带引用历史的，正在回复的那封和搜索结果直接显示原信排版。
+                    // 默认都按原信排版显示；可改为只看这封新写的纯文本（不含引用的历史）。
                     let text = e.new_content();
                     let has_context = e.has_quoted_history();
-                    let toggled = expanded.read().contains(&i);
-                    let can_toggle = !text.is_empty() && (has_context || !(is_active || is_found));
-                    let show_html = toggled || !can_toggle;
-                    let toggle_label = match (has_context, toggled) {
-                        (true, false) => tr("查看上下文", "Show context"),
-                        (true, true) => tr("收起上下文", "Hide context"),
-                        (false, false) => tr("查看原格式", "Show original formatting"),
-                        (false, true) => tr("收起原格式", "Hide original formatting"),
+                    let key = props.keys.get(i).cloned();
+                    let can_toggle = !text.is_empty() && key.is_some();
+                    let text_view = can_toggle && key.as_ref().is_some_and(|k| plain.read().contains(k));
+                    let show_html = !text_view;
+                    let toggle_label = match (text_view, has_context) {
+                        (true, _) => tr("查看原格式", "Show original formatting"),
+                        (false, true) => tr("仅看新内容", "Show new content only"),
+                        (false, false) => tr("查看纯文本", "Show plain text"),
                     };
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
                     let unread = props.unread.get(i).copied().unwrap_or(false);
@@ -319,7 +391,9 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             if new_topic {
                                 div { class: "topic", {t!("话题：{subject}", "Topic: {subject}")} }
                             }
+                            // 点邮件的任何一处都等于点“回复”：这封成为当前邮件，回信栏随之改为回复这封。
                             div { class: "{class}",
+                                onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
                                 role: if is_found { "article" } else { "" },
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else { String::new() },
@@ -349,18 +423,18 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                             if unread {
                                                 span { class: "unread-pill", {tr("未读", "Unread")} }
                                                 if props.can_mark_read {
-                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|t!("标为已读 · {addr}", "Mark as read · {addr}")), onclick: move |_| props.on_read.call(i), {tr("标为已读", "Mark as read")} }
+                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|addr|t!("标为已读 · {addr}", "Mark as read · {addr}")), onclick: move |event| { event.stop_propagation(); props.on_read.call(i) }, {tr("标为已读", "Mark as read")} }
                                                 }
                                             }
                                             // 任何一封都能回复：点击后回信栏改为回复这封。
                                             if !is_active {
                                                 button { class: "ghost small msg-reply", disabled: props.disabled,
                                                     aria_label: match props.origins.get(i) { Some(address) => t!("从 {address} 回复 {}", "Reply to {} from {address}", e.subject), None => t!("回复 {}", "Reply to {}", e.subject) },
-                                                    onclick: move |_| props.on_message.call(i),
+                                                    onclick: move |event| { event.stop_propagation(); props.on_message.call(i) },
                                                     crate::icons::Glyph { icon: crate::icons::Icon::Reply } {tr("回复", "Reply")} }
                                             }
                                             button { class: "ghost small msg-forward", disabled: props.disabled,
-                                                aria_label: t!("转发 {}", "Forward {}", e.subject), onclick: move |_| props.on_forward.call(i),
+                                                aria_label: t!("转发 {}", "Forward {}", e.subject), onclick: move |event| { event.stop_propagation(); props.on_forward.call(i) },
                                                 crate::icons::Glyph { icon: crate::icons::Icon::Forward } {tr("转发", "Forward")} }
                                         }
                                     }
@@ -387,10 +461,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 if can_toggle {
                                     button {
                                         class: "ghost small",
-                                        aria_expanded: if toggled { "true" } else { "false" },
-                                        onclick: move |_| {
-                                            let mut set = expanded.write();
-                                            if !set.remove(&i) { set.insert(i); }
+                                        onclick: move |event| {
+                                            event.stop_propagation();
+                                            if let Some(key) = key.clone() {
+                                                let mut set = plain.write();
+                                                if !set.remove(&key) { set.insert(key); }
+                                            }
                                         },
                                         "{toggle_label}"
                                     }
@@ -457,6 +533,38 @@ mod tests {
             "03 Mar 2026 09:00:00 +0000",
         );
         assert_eq!(counterpart(&note, &me), (true, "Me".into()));
+    }
+
+    fn key(id: &str) -> Option<MessageKey> {
+        Some(MessageKey {
+            source: 0,
+            id: id.into(),
+        })
+    }
+
+    #[test]
+    fn timeline_resumes_in_the_same_conversation_only() {
+        let mut place = TimelinePlace::default();
+        assert_eq!(place.enter(key("a")), 0.0);
+        place.top = 840.0;
+        // 点击另一封邮件会重建界面：同一个对话接着原来的位置。
+        assert_eq!(place.enter(key("a")), 840.0);
+        // 换了对话从头开始，再回来也不沿用旧位置。
+        assert_eq!(place.enter(key("b")), 0.0);
+        assert_eq!(place.enter(key("a")), 0.0);
+    }
+
+    #[test]
+    fn found_message_is_scrolled_to_once() {
+        let mut place = TimelinePlace::default();
+        assert!(!place.scroll_to_found(None));
+        assert!(place.scroll_to_found(Some(3)));
+        // 点其他邮件重建界面后，同一个搜索结果不再把列表拉回去。
+        assert!(!place.scroll_to_found(Some(3)));
+        assert!(place.scroll_to_found(Some(4)));
+        // 离开搜索结果后再搜到同一封，仍然滚动过去。
+        assert!(!place.scroll_to_found(None));
+        assert!(place.scroll_to_found(Some(4)));
     }
 
     #[test]

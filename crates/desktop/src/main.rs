@@ -671,6 +671,9 @@ fn MailboxSession(
     let mut selected = use_signal(|| 0usize);
     // 切换原信会重建 MailboxView，联系人列表的位置属于当前邮箱。
     let contact_scroll_top = use_signal(|| 0.0);
+    // 中间邮件列表的滚动位置和“只看纯文本”的邮件同理：点击邮件重建界面后接着原来的地方看。
+    let timeline_place = use_signal(inbox::TimelinePlace::default);
+    let plain_view = use_signal(std::collections::HashSet::<MessageKey>::new);
     // 搜索词、结果和从结果打开的原信放在这一层，切换原信重建界面时保留。
     let search_query = use_signal(String::new);
     let mut search_outcome = use_signal(|| None::<search::Outcome>);
@@ -1386,7 +1389,7 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), contact_scroll_top, on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
+            selected: selected(), contact_scroll_top, timeline_place, plain_view, on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
@@ -1475,6 +1478,8 @@ fn MailboxView(
     on_read: EventHandler<usize>,
     selected: usize,
     contact_scroll_top: Signal<f64>,
+    timeline_place: Signal<inbox::TimelinePlace>,
+    plain_view: Signal<std::collections::HashSet<MessageKey>>,
     on_select: EventHandler<usize>,
     syncing: bool,
     sync_status: Option<String>,
@@ -1861,6 +1866,9 @@ fn MailboxView(
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
+                    keys: keys.clone(),
+                    place: timeline_place,
+                    plain: plain_view,
                     me: me.peek().clone(),
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     on_forward: move |i: usize| {
