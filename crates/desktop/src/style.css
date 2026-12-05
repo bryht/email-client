@@ -232,8 +232,6 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
 .msg-time { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .msg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-/* 卡片底部的可见标记：抵消 .msg 的间距，不占位置。 */
-.msg-end { height: 1px; margin-top: -11px; pointer-events: none; }
 .msg-origin { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .unread-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
 .frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; }

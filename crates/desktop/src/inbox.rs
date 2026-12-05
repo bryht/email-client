@@ -283,20 +283,22 @@ impl TimelinePlace {
     }
 }
 
-/// 找出卡片底部完整显示在时间线可见区域内的未读邮件，返回它们的 `data-key`。
-/// 隐藏的时间线（日历、文件夹区）没有布局，不算可见。等一帧，让刚渲染的标记先排好版。
-/// 不用 IntersectionObserver（Dioxus 的 `onvisible`）：在 WebKitGTK 中它会让网页进程在重建时间线后崩溃。
+/// 找出卡片底部已在时间线可见区域内的未读邮件（卡片带 `data-unread`），返回它们的标识。
+/// 隐藏的时间线（日历、文件夹区）没有布局，不算可见。等一帧，让刚渲染的卡片先排好版。
+///
+/// 只读卡片的位置，不为此在卡片里增删元素，也不用 IntersectionObserver（Dioxus 的 `onvisible`）：
+/// 在 WebKitGTK 中，这两种做法都会让网页进程在发信后时间线重建时中止。
 const BOTTOMS_IN_VIEW_JS: &str = r#"
 await new Promise(resolve => requestAnimationFrame(() => resolve()));
-return [...document.querySelectorAll('.timeline .msg-end[data-key]')].filter(end => {
-  if (end.getClientRects().length === 0) return false;
-  const r = end.getBoundingClientRect();
-  const view = end.closest('.timeline').getBoundingClientRect();
-  return r.top >= view.top - 1 && r.bottom <= view.bottom + 1;
-}).map(end => end.dataset.key);
+return [...document.querySelectorAll('.timeline .msg[data-unread]')].filter(card => {
+  if (!card.dataset.unread || card.getClientRects().length === 0) return false;
+  const bottom = card.getBoundingClientRect().bottom;
+  const view = card.closest('.timeline').getBoundingClientRect();
+  return bottom >= view.top && bottom <= view.bottom + 1;
+}).map(card => card.dataset.unread);
 "#;
 
-/// 时间线标记里的邮件标识：`来源序号:邮件 ID`。
+/// 卡片 `data-unread` 中的邮件标识：`来源序号:邮件 ID`。
 fn bottom_key(key: &MessageKey) -> String {
     format!("{}:{}", key.source, key.id)
 }
@@ -531,7 +533,9 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 只有收件箱中的来信有已读状态；自己发出的邮件不能标为未读。
                     let can_unread = props.can_mark_read && !unread && !mine && key.is_some();
                     let read_disabled = props.disabled || props.read_busy;
-                    let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key);
+                    // 未读且能标为已读的卡片带上标识，卡片底部滚入可见区域时自动标为已读。
+                    // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
+                    let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
                     let unread_key = key.clone();
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
@@ -545,6 +549,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             div { class: "{class}",
                                 onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
+                                "data-unread": "{bottom}",
                                 "data-current": if is_active { "true" } else { "false" },
                                 role: if is_found || is_active { "article" } else { "" },
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },
@@ -631,11 +636,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         },
                                         "{toggle_label}"
                                     }
-                                }
-                                // 卡片底部的标记：滚入时间线的可见区域就算浏览到了这封邮件的底部，自动标为已读。
-                                // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
-                                if let Some(bottom) = bottom {
-                                    div { class: "msg-end", aria_hidden: "true", "data-key": "{bottom}" }
                                 }
                             }
                         }
