@@ -1,4 +1,5 @@
-//! Google desktop authorization, Gmail identity and read-only primary calendar.
+//! Google desktop authorization, Gmail identity and read-only calendars (every calendar in the
+//! account's calendar list).
 use crate::SyncError;
 use crate::account::GoogleClient;
 use crate::calendar::{CalendarEvent, iso};
@@ -19,10 +20,12 @@ static CREDENTIAL_UPDATE: Mutex<()> = Mutex::new(());
 
 const MAIL: &str = "https://mail.google.com/";
 const EVENTS: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+/// Lists the calendars the account owns or subscribes to; without it only `primary` is readable.
+const CALENDARS: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const PROFILE: &str = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
-const PRIMARY_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const CALENDAR_API: &str = "https://www.googleapis.com/calendar/v3";
 
 #[derive(Deserialize, Serialize)]
 struct DesktopClient {
@@ -111,7 +114,7 @@ impl Grant {
                 client_secret: client_secret.trim().to_owned(),
             },
         };
-        let scopes = format!("{MAIL} {EVENTS}");
+        let scopes = format!("{MAIL} {EVENTS} {CALENDARS}");
         let login = pending_login(
             AUTHORIZE,
             "127.0.0.1",
@@ -225,16 +228,71 @@ fn verify_mailbox(tokens: &Tokens, address: &str, endpoint: &str) -> Result<(), 
     Ok(())
 }
 
+/// Reads every calendar in the account's calendar list (owned, shared and subscribed ones the
+/// account can read in full). Grants made before the calendar-list permission was requested can
+/// only read `primary`, until the account is reconnected.
 pub(crate) fn calendar(
     tokens: &Tokens,
     from: i64,
     to: i64,
 ) -> Result<Vec<CalendarEvent>, SyncError> {
-    read_events(PRIMARY_EVENTS, tokens, from, to)
+    read_calendars(CALENDAR_API, tokens, from, to)
 }
 
-fn read_events(
-    endpoint: &str,
+fn calendar_ids(base: &str, tokens: &Tokens) -> Result<Vec<String>, SyncError> {
+    if !granted(tokens, CALENDARS) {
+        return Ok(vec!["primary".into()]);
+    }
+    let mut ids = Vec::new();
+    let mut page_token = String::new();
+    let mut seen = HashSet::new();
+    loop {
+        let mut request = ureq::get(format!("{base}/users/me/calendarList"))
+            // freeBusyReader calendars only expose busy blocks without titles.
+            .query("minAccessRole", "reader")
+            .query("fields", "nextPageToken,items(id,primary,deleted)");
+        if !page_token.is_empty() {
+            request = request.query("pageToken", &page_token);
+        }
+        let page = get_json(request, &tokens.access_token)?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| SyncError::Protocol("Missing Google calendar list items".into()))?;
+        for item in items {
+            if item["deleted"] == true {
+                continue;
+            }
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            // `primary` keeps its alias so cached event IDs stay stable.
+            let id = if item["primary"] == true {
+                "primary"
+            } else {
+                id
+            };
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        let Some(next) = page["nextPageToken"].as_str().filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if !seen.insert(next.to_owned()) {
+            return Err(SyncError::Protocol(
+                "Repeated Google calendar list page token".into(),
+            ));
+        }
+        page_token = next.to_owned();
+    }
+    if !ids.iter().any(|id| id == "primary") {
+        ids.insert(0, "primary".into());
+    }
+    Ok(ids)
+}
+
+fn read_calendars(
+    base: &str,
     tokens: &Tokens,
     from: i64,
     to: i64,
@@ -248,6 +306,32 @@ fn read_events(
             .into(),
         ));
     }
+    let mut events = Vec::new();
+    for id in calendar_ids(base, tokens)? {
+        // Calendar IDs such as `en.usa#holiday@group.v.calendar.google.com` need escaping.
+        let path = percent_encoding::utf8_percent_encode(&id, percent_encoding::NON_ALPHANUMERIC);
+        match read_events(&format!("{base}/calendars/{path}/events"), tokens, from, to) {
+            Ok(list) if id == "primary" => events.extend(list),
+            Ok(list) => events.extend(list.into_iter().map(|mut e| {
+                // The same event ID can appear in several calendars.
+                e.id = format!("{id}/{}", e.id);
+                e
+            })),
+            Err(e) if id == "primary" => return Err(e),
+            // A shared or subscribed calendar that cannot be read must not hide the others.
+            Err(_) => {}
+        }
+    }
+    events.sort_by_key(|e| (e.start, e.end));
+    Ok(events)
+}
+
+fn read_events(
+    endpoint: &str,
+    tokens: &Tokens,
+    from: i64,
+    to: i64,
+) -> Result<Vec<CalendarEvent>, SyncError> {
     let mut events = Vec::new();
     let mut page_token = String::new();
     let mut seen = HashSet::new();
@@ -337,8 +421,78 @@ mod tests {
             access_token: GOOGLE_ACCESS_TOKEN.into(),
             refresh_token: "offline".into(),
             expires_at: u64::MAX,
-            scope: Some(format!("{MAIL} {EVENTS}")),
+            scope: Some(format!("{MAIL} {EVENTS} {CALENDARS}")),
         }
+    }
+
+    /// Answers `count` Calendar API requests by path; returns the paths requested.
+    fn calendar_server(count: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.server_addr());
+        let thread = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..count {
+                let request = server
+                    .recv_timeout(Duration::from_secs(8))
+                    .unwrap()
+                    .unwrap();
+                let url = request.url().to_owned();
+                let path = url.split('?').next().unwrap().to_owned();
+                let event = |id: &str, day: &str| json!({"id":id,"summary":id,"start":{"dateTime":format!("2026-12-{day}T09:00:00Z")},"end":{"dateTime":format!("2026-12-{day}T10:00:00Z")}});
+                let (status, reply) = match path.as_str() {
+                    "/users/me/calendarList" => {
+                        assert!(url.contains("minAccessRole=reader"));
+                        (
+                            200,
+                            json!({"items":[
+                                {"id":"lin@example.com","primary":true},
+                                {"id":"en.usa#holiday@group.v.calendar.google.com"},
+                                {"id":"gone@group.calendar.google.com","deleted":true},
+                                {"id":"locked@group.calendar.google.com"},
+                            ]}),
+                        )
+                    }
+                    "/calendars/primary/events" => (200, json!({"items":[event("standup","03")]})),
+                    "/calendars/en%2Eusa%23holiday%40group%2Ev%2Ecalendar%2Egoogle%2Ecom/events" => {
+                        (200, json!({"items":[event("holiday","01")]}))
+                    }
+                    _ => (403, json!({"error":{"message":"Forbidden"}})),
+                };
+                paths.push(path);
+                request
+                    .respond(Response::from_string(reply.to_string()).with_status_code(status))
+                    .unwrap();
+            }
+            paths
+        });
+        (endpoint, thread)
+    }
+
+    #[test]
+    fn reads_every_listed_calendar_and_skips_unreadable_ones() {
+        let (endpoint, thread) = calendar_server(4);
+        let events = read_calendars(&endpoint, &tokens(), 0, 1_900_000_000).unwrap();
+        let ids: Vec<_> = events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "en.usa#holiday@group.v.calendar.google.com/holiday",
+                "standup"
+            ]
+        );
+        let paths = thread.join().unwrap();
+        assert!(!paths.iter().any(|p| p.contains("gone")), "{paths:?}");
+        assert!(paths.iter().any(|p| p.contains("locked")), "{paths:?}");
+    }
+
+    #[test]
+    fn older_grants_without_the_calendar_list_read_primary() {
+        let (endpoint, thread) = calendar_server(1);
+        let mut tokens = tokens();
+        tokens.scope = Some(format!("{MAIL} {EVENTS}"));
+        let events = read_calendars(&endpoint, &tokens, 0, 1_900_000_000).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(thread.join().unwrap(), ["/calendars/primary/events"]);
     }
 
     #[test]

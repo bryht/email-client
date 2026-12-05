@@ -638,7 +638,7 @@ impl SyncConnection<'_> {
         }
     }
 
-    /// 读取 Outlook 或 Google 主日历；应用专用密码只能访问邮件。
+    /// 读取 Outlook 日历或 Google 账号下的全部日历；应用专用密码只能访问邮件。
     pub fn calendar(
         &mut self,
         from: i64,
