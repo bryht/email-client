@@ -1,6 +1,6 @@
 //! 按人浏览：左栏对话列表与中间的对话时间线（PLAN 第 2 节）。
 
-use crate::account_view::{AccountDot, AccountTag};
+use crate::account_view::{AccountStripe, AccountTag};
 use crate::accounts::Mark;
 use crate::collection::MessageKey;
 use crate::html;
@@ -161,6 +161,8 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                     sources.dedup();
                     let dots: Vec<Mark> = sources.iter().filter_map(|&s| props.marks.get(s).cloned()).collect();
                     let via = dots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(tr("、", ", "));
+                    let stripe: Vec<&'static str> = dots.iter().map(|m| m.color).collect();
+                    if !stripe.is_empty() { class.push_str(" marked"); }
                     rsx! {
                         div {
                             key: "{c.id}",
@@ -172,6 +174,11 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                 if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
                             },
                             onclick: move |_| on_select.call(i),
+                            if !stripe.is_empty() {
+                                span { class: "conv-accounts", role: "img", title: "{via}", aria_label: t!("邮箱：{via}", "Mailbox: {via}"),
+                                    AccountStripe { colors: stripe.clone() }
+                                }
+                            }
                             div { class: "avatars",
                                 for m in c.participants.iter().take(2) {
                                     span {
@@ -201,11 +208,6 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                             div { class: "conv-meta",
                                 span { class: "conv-date", title: "{crate::dates::exact(latest.date.as_deref())}",
                                     "{crate::dates::short(latest.date.as_deref())}" }
-                                if !dots.is_empty() {
-                                    span { class: "conv-accounts", role: "img", title: "{via}", aria_label: t!("邮箱：{via}", "Mailbox: {via}"),
-                                        for m in dots.iter() { AccountDot { key: "{m.address}", color: m.color } }
-                                    }
-                                }
                                 if unread_count > 0 {
                                     span { class: "unread-badge", aria_label: t!("{unread_count} 封未读", "{unread_count} unread"), "{unread_count}" }
                                 }

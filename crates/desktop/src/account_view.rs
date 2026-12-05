@@ -11,6 +11,32 @@ pub fn AccountDot(color: &'static str) -> Element {
     rsx! { span { class: "account-dot", style: "background:{color}", aria_hidden: "true" } }
 }
 
+/// 账号的颜色细线，竖在行或按钮的左边。几个邮箱时按邮箱顺序上下分段。
+/// 和圆点一样只作辅助，旁边的文字或 `title` 说明是哪个邮箱。
+#[component]
+pub fn AccountStripe(colors: Vec<&'static str>, #[props(default)] class: &'static str) -> Element {
+    let background = stripe_background(&colors);
+    rsx! { span { class: "account-stripe {class}", style: "background:{background}", aria_hidden: "true" } }
+}
+
+/// 细线的背景：一个颜色时为纯色，几个颜色时上下等分、硬分界。
+pub fn stripe_background(colors: &[&str]) -> String {
+    match colors {
+        [] => "transparent".to_owned(),
+        [one] => (*one).to_owned(),
+        _ => {
+            let step = 100.0 / colors.len() as f64;
+            let stops = colors
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{c} {:.2}% {:.2}%", step * i as f64, step * (i + 1) as f64))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("linear-gradient(to bottom, {stops})")
+        }
+    }
+}
+
 /// 带颜色的账号简称，悬停时显示完整地址。`full` 时在简称后面附上地址。
 #[component]
 pub fn AccountTag(mark: Mark, #[props(default)] full: bool) -> Element {
@@ -96,6 +122,13 @@ pub fn ViewSwitcher(props: ViewSwitcherProps) -> Element {
         .map(|(m, _)| m.address.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    let shown_colors: Vec<&'static str> = props
+        .marks
+        .iter()
+        .zip(&props.shown)
+        .filter(|(_, s)| **s)
+        .map(|(m, _)| m.color)
+        .collect();
     rsx! {
         div { class: "view-switch",
             onkeydown: move |e| if e.key() == Key::Escape && open() { e.stop_propagation(); open.set(false); },
@@ -103,13 +136,7 @@ pub fn ViewSwitcher(props: ViewSwitcherProps) -> Element {
                 aria_expanded: "{open()}",
                 aria_label: t!("显示的邮箱：{label}", "Showing: {label}"),
                 onclick: move |_| open.toggle(),
-                span { class: "view-switch-dots",
-                    for (i, m) in props.marks.iter().enumerate() {
-                        if props.shown.get(i).copied().unwrap_or(true) {
-                            AccountDot { key: "{i}", color: m.color }
-                        }
-                    }
-                }
+                AccountStripe { class: "view-switch-stripe", colors: shown_colors }
                 span { class: "view-switch-label", "{label}" }
                 if total > 0 && !open() { span { class: "view-switch-count", "{total}" } }
                 span { class: "view-switch-chevron", aria_hidden: "true", if open() { "▴" } else { "▾" } }
@@ -148,7 +175,7 @@ pub fn ViewSwitcher(props: ViewSwitcherProps) -> Element {
                                         aria_label: t!("只看 {}", "Show only {}", m.address),
                                         aria_keyshortcuts: (i < 9).then(|| format!("Control+{}", i + 1)),
                                         onclick: move |_| choose(only(count, i)),
-                                        AccountDot { color: m.color }
+                                        AccountStripe { colors: vec![m.color] }
                                         span { class: "view-row-text",
                                             span { class: "view-row-name", "{m.name}" }
                                             if m.name != m.address { span { class: "view-row-address", "{m.address}" } }
@@ -192,6 +219,15 @@ mod tests {
         assert_eq!(
             view_label(&marks, &[true, false, true]),
             format!("Work{}Old", tr("、", ", "))
+        );
+    }
+
+    #[test]
+    fn stripe_splits_colors_top_to_bottom() {
+        assert_eq!(stripe_background(&["#00f"]), "#00f");
+        assert_eq!(
+            stripe_background(&["#00f", "#f00"]),
+            "linear-gradient(to bottom, #00f 0.00% 50.00%, #f00 50.00% 100.00%)"
         );
     }
 
