@@ -114,7 +114,7 @@ pub struct AiPanelProps {
     pub busy: Signal<bool>,
     /// 打开“设置 › AI 设置”。
     pub on_settings: EventHandler<()>,
-    /// 回信所用的账号和邮箱目录：Outlook 账号可把日程直接加入账号日历。
+    /// 回信所用的账号和邮箱目录：Outlook 和 Google 登录的 Gmail 账号可把日程直接加入账号日历。
     #[props(default)]
     pub account: Option<mail_sync::account::AccountConfig>,
     #[props(default)]
@@ -165,14 +165,25 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let mut pending = use_signal(|| None::<(Revision, DraftBasis)>);
     // 每项日程“加入日历”的状态：(序号, 状态)。
     let mut added = use_signal(Vec::<(usize, Added)>::new);
-    let outlook = match (&props.account, &props.mailbox_dir) {
-        (Some(a @ mail_sync::account::AccountConfig::Outlook { .. }), Some(dir)) => {
-            Some((a.clone(), dir.clone()))
-        }
+    // 能直接写入日历的账号；应用专用密码的 Gmail 账号只能导出 `.ics`。
+    let direct = match (&props.account, &props.mailbox_dir) {
+        (
+            Some(
+                a @ (mail_sync::account::AccountConfig::Outlook { .. }
+                | mail_sync::account::AccountConfig::Gmail {
+                    google_oauth: true, ..
+                }),
+            ),
+            Some(dir),
+        ) => Some((a.clone(), dir.clone())),
         _ => None,
     };
-    let outlook_address = outlook.as_ref().map(|(a, _)| a.address().to_owned());
-    let has_outlook = outlook.is_some();
+    let calendar_name = match &direct {
+        Some((mail_sync::account::AccountConfig::Outlook { .. }, _)) => "Outlook",
+        _ => "Google",
+    };
+    let direct_address = direct.as_ref().map(|(a, _)| a.address().to_owned());
+    let has_direct = direct.is_some();
     let managed = props.managed;
     // 自动分析：None 表示还没问过用户。
     let mut auto = use_signal(|| {
@@ -332,10 +343,10 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         list.retain(|(i, _)| *i != index);
         list.push((index, state));
     };
-    // Outlook 账号直接写入账号日历；Gmail 账号、没有写入权限或 `as_file` 时改用 `.ics` 文件。
+    // Outlook 和 Google 账号直接写入账号日历；应用专用密码账号、没有写入权限或 `as_file` 时改用 `.ics` 文件。
     let add_to_calendar = use_callback(
         move |(index, event, as_file): (usize, mail_sync::calendar::NewEvent, bool)| {
-            let Some((account, dir)) = outlook.clone().filter(|_| !as_file) else {
+            let Some((account, dir)) = direct.clone().filter(|_| !as_file) else {
                 set_added(index, open_ics(&event, ""));
                 return;
             };
@@ -352,9 +363,10 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     let _ = tx.send(result);
                 });
                 let state = match rx.await {
-                    Ok(Ok(Some(_))) => Added::Saved(
-                        tr("已加入 Outlook 日历。", "Added to the Outlook calendar.").into(),
-                    ),
+                    Ok(Ok(Some(_))) => Added::Saved(t!(
+                        "已加入 {calendar_name} 日历。",
+                        "Added to the {calendar_name} calendar."
+                    )),
                     Ok(Ok(None)) => open_ics(&event, ""),
                     // 没有写入权限（较早连接的账号）：改用日历文件，并提示重新连接。
                     Ok(Err(mail_sync::SyncError::Auth(e))) => {
@@ -571,7 +583,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                                 div { class: "quote", "“{quote}”" }
                                             }
                                             div { class: "event-actions",
-                                                if has_outlook {
+                                                if has_direct {
                                                     button {
                                                         class: "ghost",
                                                         r#type: "button",
@@ -585,8 +597,8 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                                                     class: if saved { "ghost" } else { "primary" },
                                                     r#type: "button",
                                                     disabled: working || saved,
-                                                    title: match &outlook_address {
-                                                        Some(a) => t!("加入 {a} 的 Outlook 日历", "Add to the Outlook calendar of {a}"),
+                                                    title: match &direct_address {
+                                                        Some(a) => t!("加入 {a} 的 {calendar_name} 日历", "Add to the {calendar_name} calendar of {a}"),
                                                         None => tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app").to_string(),
                                                     },
                                                     onclick: move |_| add_to_calendar.call((i, event.clone(), false)),

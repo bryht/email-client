@@ -638,7 +638,7 @@ impl SyncConnection<'_> {
         }
     }
 
-    /// 读取 Outlook 或 Google 主日历；应用专用密码只能访问邮件。
+    /// 读取 Outlook 日历或 Google 账号下的全部日历；应用专用密码只能访问邮件。
     pub fn calendar(
         &mut self,
         from: i64,
@@ -655,16 +655,20 @@ impl SyncConnection<'_> {
     }
 
     /// 把一项日程直接加入账号日历，并更新邮箱目录中的日历缓存。
-    /// Gmail 账号返回 None（Google 日历为只读），由调用方改用 `.ics` 文件。
+    /// Outlook 写入默认日历，Google 登录的 Gmail 写入主日历；应用专用密码账号返回 None，
+    /// 由调用方改用 `.ics` 文件。
     pub fn add_event(
         &mut self,
         dir: &Path,
         event: &crate::calendar::NewEvent,
     ) -> Result<Option<crate::calendar::CalendarEvent>, SyncError> {
-        let Provider::Outlook(client) = &mut self.provider else {
-            return Ok(None);
+        let created = match &mut self.provider {
+            Provider::Outlook(client) => client.create_event(event)?,
+            Provider::Gmail(config) => match &config.google_tokens {
+                Some(tokens) => crate::google::create_event(tokens, event)?,
+                None => return Ok(None),
+            },
         };
-        let created = client.create_event(event)?;
         // 缓存只是离线查看用的副本，更新失败不影响已经写入的日程。
         let _ = crate::calendar::insert_cached(dir, self.account.address(), created.clone());
         Ok(Some(created))

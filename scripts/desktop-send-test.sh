@@ -77,7 +77,12 @@ else:
 PYSQL
 }
 
+# 只浏览时回信面板收起：先点一下阅读区顶部的标题，再按 r 回复当前邮件。
 # 写信框在右栏中部；“发送”在写信框下方，右栏底部。
+xdotool mousemove --window "$WID" 450 30 click 1
+sleep 0.5
+xdotool key r
+sleep 1
 xdotool mousemove --window "$WID" 1075 500 click 1
 sleep 0.5
 xdotool type --delay 20 "Thursday at 3 pm works for me"
@@ -90,6 +95,8 @@ check_drafts cc
 xdotool key m
 # 左栏顶部依次是同步栏（邮箱名一行、写信和同步一行，约 78px）和搜索框，第二个对话行在 y=220–276。
 xdotool mousemove --window "$WID" 180 240 click 1
+sleep 1
+xdotool key r
 sleep 1
 xdotool mousemove --window "$WID" 1075 500 click 1
 xdotool type --delay 20 "Separate unfinished reply."

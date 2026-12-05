@@ -1,5 +1,6 @@
 //! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 和 Google 账号的日历事件，只读。
 //! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
+use crate::accounts::Mark;
 use crate::collection::Source;
 use crate::dates;
 use crate::lang::tr;
@@ -138,24 +139,21 @@ fn show_as(value: &str) -> Option<&'static str> {
     }
 }
 
-/// 账户颜色的数量（`style.css` 里的 `--account-0` 到 `--account-5`），更多账户时循环使用。
-const ACCOUNT_COLORS: usize = 6;
-
-/// 有多个日历账户时，按账户顺序给每个来源分配颜色编号：来源序号 → 颜色编号。只有一个时不分颜色。
-fn account_colors(indices: &[usize]) -> BTreeMap<usize, usize> {
+/// 显示中的日历账号有两个及以上时，按各邮箱的颜色（与邮件列表一致）标出事件：来源序号 → 颜色。
+/// 只有一个时不分颜色。
+fn account_colors(marks: &[Mark], indices: &[usize]) -> BTreeMap<usize, &'static str> {
     if indices.len() < 2 {
         return BTreeMap::new();
     }
     indices
         .iter()
-        .enumerate()
-        .map(|(slot, index)| (*index, slot % ACCOUNT_COLORS))
+        .filter_map(|i| marks.get(*i).map(|m| (*i, m.color)))
         .collect()
 }
 
-/// 把颜色编号交给 CSS 的内联样式。
-fn tint(color: usize) -> String {
-    format!("--cal: var(--account-{color}); --cal-soft: var(--account-{color}-soft)")
+/// 把账号颜色交给 CSS：`--cal` 用于色条，`--cal-soft` 是约 16% 不透明度的浅底，浅色和深色界面都适用。
+fn tint(color: &str) -> String {
+    format!("--cal: {color}; --cal-soft: {color}29")
 }
 
 /// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
@@ -204,8 +202,11 @@ fn refresh(calendar: &Calendar, managed: bool) -> Result<Option<CalendarCache>, 
 #[component]
 pub fn CalendarView(
     sources: Vec<Source>,
-    /// 按来源邮箱给出的地址，只有一个邮箱时为空。
-    labels: Vec<String>,
+    /// 各来源邮箱的颜色和简称，只有一个邮箱时为空。
+    labels: Vec<crate::accounts::Mark>,
+    /// 与 `sources` 一一对应：是否显示这个邮箱的日历。隐藏的邮箱在邮件和日历中都不显示。
+    #[props(default)]
+    shown: Vec<bool>,
     /// 每次同步后加一，重新读取缓存。
     revision: u64,
     managed: bool,
@@ -213,6 +214,7 @@ pub fn CalendarView(
     let calendars: Vec<Calendar> = sources
         .iter()
         .enumerate()
+        .filter(|(index, _)| crate::collection::is_shown(&shown, *index))
         .filter_map(|(index, s)| match (&s.account, &s.directory) {
             (
                 Some(
@@ -230,15 +232,19 @@ pub fn CalendarView(
             _ => None,
         })
         .collect();
-    let colors = account_colors(&calendars.iter().map(|c| c.index).collect::<Vec<_>>());
-    let has_password_account = sources.iter().any(|s| {
-        matches!(
-            s.account,
-            Some(AccountConfig::Gmail {
-                google_oauth: false,
-                ..
-            })
-        )
+    let colors = account_colors(
+        &labels,
+        &calendars.iter().map(|c| c.index).collect::<Vec<_>>(),
+    );
+    let has_password_account = sources.iter().enumerate().any(|(index, s)| {
+        crate::collection::is_shown(&shown, index)
+            && matches!(
+                s.account,
+                Some(AccountConfig::Gmail {
+                    google_oauth: false,
+                    ..
+                })
+            )
     });
     let mut offset = use_signal(|| 0i64);
     // 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
@@ -369,11 +375,8 @@ pub fn CalendarView(
                 } else {
                     if !colors.is_empty() {
                         div { class: "calendar-legend", aria_label: tr("账户颜色", "Account colors"),
-                            for calendar in calendars.iter() {
-                                span { key: "{calendar.index}", class: "calendar-legend-item",
-                                    span { class: "calendar-dot", style: colors.get(&calendar.index).map(|n| tint(*n)), aria_hidden: "true" }
-                                    {labels.get(calendar.index).cloned().unwrap_or_else(|| calendar.account.address().to_owned())}
-                                }
+                            for mark in calendars.iter().filter_map(|c| labels.get(c.index)) {
+                                crate::account_view::AccountTag { key: "{mark.address}", mark: mark.clone(), full: true }
                             }
                         }
                     }
@@ -407,9 +410,9 @@ pub fn CalendarView(
                                             span { class: "calendar-day-number", "{date.day()}" }
                                             for (index, event) in list.iter().take(CELL_EVENTS) {
                                                 span { key: "{index}:{event.id}", class: chip_class(event, colors.contains_key(index)),
-                                                    style: colors.get(index).map(|n| tint(*n)),
+                                                    style: colors.get(index).map(|c| tint(c)),
                                                     title: match labels.get(*index).filter(|_| colors.contains_key(index)) {
-                                                        Some(label) => format!("{} {} · {label}", span(event, date), event.subject),
+                                                        Some(mark) => format!("{} {} · {}", span(event, date), event.subject, mark.name),
                                                         None => format!("{} {}", span(event, date), event.subject),
                                                     },
                                                     if !event.all_day { span { class: "calendar-chip-time", "{short_time(event, date)}" } }
@@ -442,12 +445,7 @@ pub fn CalendarView(
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
-                                        if let Some(label) = labels.get(*index) {
-                                            div { class: "ai-note calendar-account",
-                                                if let Some(n) = colors.get(index) { span { class: "calendar-dot", style: tint(*n), aria_hidden: "true" } }
-                                                "{label}"
-                                            }
-                                        }
+                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
                                     }
                                 }
                             }
@@ -525,18 +523,24 @@ mod tests {
     }
 
     #[test]
-    fn colors_only_when_several_calendar_accounts_and_wrap_around() {
-        assert!(account_colors(&[]).is_empty());
-        assert!(account_colors(&[3]).is_empty());
-        // 来源序号可以不连续（中间是不读日历的密码登录邮箱），颜色仍按顺序紧凑分配。
-        let colors = account_colors(&[0, 2, 5]);
+    fn colors_follow_account_marks_only_with_several_calendars() {
+        let mark = |color| Mark {
+            name: String::new(),
+            address: String::new(),
+            color,
+        };
+        let marks = [mark("#111111"), mark("#222222"), mark("#333333")];
+        assert!(account_colors(&marks, &[]).is_empty());
+        assert!(account_colors(&marks, &[2]).is_empty());
+        // 中间的邮箱不读日历（密码登录）或已隐藏：其余两个仍用各自的账号颜色。
+        let colors = account_colors(&marks, &[0, 2]);
         assert_eq!(
             colors.into_iter().collect::<Vec<_>>(),
-            [(0, 0), (2, 1), (5, 2)]
+            [(0, "#111111"), (2, "#333333")]
         );
-        let many: Vec<usize> = (0..8).collect();
-        assert_eq!(account_colors(&many)[&6], 0);
-        assert_eq!(account_colors(&many)[&7], 1);
+        // 只有一个邮箱时没有标记，也就不分颜色。
+        assert!(account_colors(&[], &[0, 1]).is_empty());
+        assert_eq!(tint("#2f6fde"), "--cal: #2f6fde; --cal-soft: #2f6fde29");
     }
 
     #[test]

@@ -5,16 +5,33 @@
 //! 点击位置跟着变。放在栏底，列表是弹性高度，出现状态时行不动，只是底边收一点。
 //! 状态允许换行，错误信息才读得全。
 
+use crate::account_view::ViewSwitcher;
+use crate::accounts::Mark;
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct SyncBarProps {
-    /// 当前查看的邮箱：账号地址，或“全部邮箱”。
+    /// 只有一个邮箱时显示它的地址；有多个邮箱时改为显示切换器（`marks` 不为空）。
     pub account: Option<String>,
-    /// 鼠标悬停在邮箱名上时显示的说明；“全部邮箱”视图用它列出各个账号。
-    pub account_title: Option<String>,
+    /// 各邮箱的颜色和简称；只有一个邮箱时为空。
+    #[props(default)]
+    pub marks: Vec<Mark>,
+    /// 与 `marks` 一一对应：是否显示在邮件列表中。
+    #[props(default)]
+    pub shown: Vec<bool>,
+    /// 各邮箱的未读数量。
+    #[props(default)]
+    pub unread: Vec<usize>,
+    #[props(default)]
+    pub on_view: EventHandler<Vec<bool>>,
+    /// 发送、分析或处理新邮件时不能切换；同步中可以（写信框同步前已保存，同步时锁定）。
+    #[props(default)]
+    pub view_disabled: bool,
+    /// 切换器菜单是否打开，见 `ViewSwitcherProps::open`。
+    #[props(default)]
+    pub view_menu: Option<Signal<bool>>,
     pub syncing: bool,
     /// 没有可同步的账号时不显示同步按钮。
     pub can_sync: bool,
@@ -31,10 +48,11 @@ pub fn SyncBar(props: SyncBarProps) -> Element {
     let on_sync = props.on_sync;
     rsx! {
         div { class: "sync-bar",
-            if let Some(account) = &props.account {
-                div { class: "sync-account",
-                    title: "{props.account_title.as_ref().unwrap_or(account)}",
-                    "{account}" }
+            if !props.marks.is_empty() {
+                ViewSwitcher { marks: props.marks.clone(), shown: props.shown.clone(), unread: props.unread.clone(),
+                    disabled: props.view_disabled, on_change: props.on_view, open: props.view_menu }
+            } else if let Some(account) = &props.account {
+                div { class: "sync-account", title: "{account}", "{account}" }
             }
             if props.show_compose || props.can_sync {
                 div { class: "sync-actions",

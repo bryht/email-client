@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux 桌面验收，用隔离的 Secret Service、两个模拟邮箱和真实 WebView 验证账号切换。"""
+"""Linux 桌面验收，用隔离的 Secret Service、两个模拟邮箱和真实 WebView 验证连接账号和切换显示的邮箱。"""
 import contextlib
 import imaplib
 import email
@@ -99,8 +99,14 @@ def run(root):
 
     registry = root / "config/accounts.json"
 
-    def active(address, provider="gmail"):
-        return registry.exists() and json.loads(registry.read_text())["active"] == f"{provider}-{address}"
+    def registered(address, provider="gmail"):
+        return registry.exists() and any(
+            p["account"]["address"] == address and p["account"]["kind"] == provider
+            for p in json.loads(registry.read_text())["profiles"])
+
+    def hidden():
+        """合并视图中隐藏的账号（邮件栏顶部的邮箱切换器保存的）。"""
+        return json.loads(registry.read_text()).get("hidden") or []
 
     @contextlib.contextmanager
     def desktop(*args, interval=0):
@@ -129,9 +135,9 @@ def run(root):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
-    def nodes():
-        """遍历可访问性树。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
-        pending = [Atspi.get_desktop(0)]
+    def nodes(root=None):
+        """遍历可访问性树（或其中一个节点之下）。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
+        pending = [root or Atspi.get_desktop(0)]
         while pending:
             node = pending.pop()
             if node is None:
@@ -169,7 +175,7 @@ def run(root):
 
     def press(name):
         def enabled_button():
-            node = control("button|push button", name)
+            node = control("button|push button|toggle button", name)
             if not node.get_state_set().contains(Atspi.StateType.ENABLED):
                 return False
             click_node(node)
@@ -183,7 +189,22 @@ def run(root):
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
         wait_for(name + "接收焦点", focus)
 
+    def open_reply():
+        """只浏览时回信面板收起：点当前邮件上的“回复”展开它。已展开时不用再点。"""
+        def opened():
+            if any(r in ("entry", "text") and n == "Message body" for _, r, n in nodes()):
+                return True
+            for node, role, name in nodes():
+                if role == "article" and name.startswith("Current message: "):
+                    for button, r, n in nodes(node):
+                        if r in ("button", "push button") and n.startswith("Reply to "):
+                            click_node(button)
+                            break
+            return False
+        wait_for("展开回信面板", opened)
+
     def write_reply(text):
+        open_reply()
         focus_entry("entry|text", "Message body")
         command("xdotool", "key", "ctrl+Home")
         command("xdotool", "type", "--delay", "30", text)
@@ -206,6 +227,28 @@ def run(root):
             uid = inbox.uid("SEARCH", None, "HEADER", "Message-ID", '"<shared-message@example.com>"')[1][0]
             assert uid and b" " not in uid
             return b"\\Seen" in inbox.uid("FETCH", uid, "(FLAGS)")[1][0]
+
+    def find(name):
+        """当前可访问性树中名为 name 的节点，没有时为 None（不等待）。"""
+        return next((n for n, _, label in nodes() if label == name), None)
+
+    def show(current, item, expected):
+        """用邮件栏顶部的邮箱切换器选择显示的邮箱。切换后界面会重建当前对话，
+        点击可能恰好落在重绘中的菜单上：没有生效就重新打开菜单再选。"""
+        def choose():
+            if hidden() == expected:
+                return True
+            if find(item) is None:
+                button = find(f"Showing: {current}")
+                if button is not None:
+                    click_node(button)
+                time.sleep(0.5)
+            node = find(item)
+            if node is not None:
+                click_node(node)
+            time.sleep(1)
+            return hidden() == expected
+        wait_for(f"选择 {item}", choose)
 
     def open_panel():
         press("Settings")
@@ -234,7 +277,7 @@ def run(root):
                 focus_entry("password text", "App password")
                 command("xdotool", "type", "--delay", "15", PASSWORD)
                 press("Connect")
-                wait_for("在桌面保存 " + address, lambda: active(address))
+                wait_for("在桌面保存 " + address, lambda: registered(address))
                 assert PASSWORD not in registry.read_text()
                 if i == 0:
                     open_panel()
@@ -253,6 +296,9 @@ def run(root):
                              .get("aliases") == [alias])
 
         with desktop(interval=3):
+            # 新连接的账号都显示；先只看第二邮箱。
+            show("All mailboxes", "Show only second@example.com", ["gmail-first@example.com"])
+            control("button|push button", "Showing: second@example.com")
             deliver(29411, "after-restart", addresses[1])
             wait_for("重启后定时收取第二邮箱", lambda: contains(directories[1], "after-restart"))
             write_reply("Keep this draft.")
@@ -260,11 +306,12 @@ def run(root):
             deliver(29411, "during-edit", addresses[1])
             time.sleep(4)
             assert not contains(directories[1], "during-edit"), "输入期间触发了定时同步"
-            open_panel()
-            press("Switch")
-            wait_for("切换到第一邮箱", lambda: active(addresses[0]))
+            show("second@example.com", "Show only first@example.com", ["gmail-second@example.com"])
+            control("button|push button", "Showing: first@example.com")
             deliver(29410, "first-account-only", addresses[0])
+            deliver(29411, "hidden-still-syncs", addresses[1])
             wait_for("第一邮箱后台收信", lambda: contains(directories[0], "first-account-only"))
+            wait_for("隐藏的第二邮箱照常同步", lambda: contains(directories[1], "hidden-still-syncs"))
             assert not contains(directories[1], "first-account-only")
             write_reply("Reply from first.")
             wait_for("第一邮箱本地草稿", lambda: draft_contains(directories[0], "Reply from first."))
@@ -291,9 +338,14 @@ def run(root):
             assert not draft_contains(directories[0], "Keep this draft.")
             assert draft_contains(directories[1], "Keep this draft.")
         with desktop():
-            open_panel()
-            press("View all mailboxes")
-            wait_for("恢复全部邮箱视图", lambda: json.loads(registry.read_text())["active"] == "all")
+            # 重启后仍只看第一邮箱；快捷键 Ctrl+2 只看第二邮箱，再从菜单恢复全部邮箱。
+            click_node(control("button|push button", "Showing: first@example.com"))
+            control("button|push button", "Show only second@example.com")
+            command("xdotool", "key", "ctrl+2")
+            wait_for("快捷键只看第二邮箱", lambda: hidden() == ["gmail-first@example.com"])
+            control("button|push button", "Showing: second@example.com")
+            show("second@example.com", "Show all mailboxes", [])
+            control("button|push button", "Showing: All mailboxes")
             for i in range(2):
                 deliver(29410+i, "shared-message", ", ".join([*addresses, alias]),
                         "Nora Demo <nora@example.com>", "Both mailboxes")
@@ -346,12 +398,12 @@ def run(root):
         with desktop("--account", config, "--mailbox", outlook, "--email", "samples/maya-meeting.eml"):
             open_panel()
             press("Connect")
-            wait_for("在桌面授权 Outlook", lambda: active(addresses[0], "outlook"))
+            wait_for("在桌面授权 Outlook", lambda: registered(addresses[0], "outlook"))
         with desktop(interval=3):
             deliver(29410, "outlook-after-restart", addresses[0])
             wait_for("从已保存的 Outlook 登录定时收信", lambda: contains(outlook, "outlook-after-restart"))
         assert launches.read_text().splitlines() == ["login"]
-    print("通过：桌面连接和恢复 Gmail 与 Outlook，定时收信，统一视图按来源标为已读、回信并保留另一账号的草稿")
+    print("通过：桌面连接和恢复 Gmail 与 Outlook，定时收信，切换显示的邮箱（隐藏的邮箱照常同步），统一视图按来源标为已读、回信并保留另一账号的草稿")
 
 
 if __name__ == "__main__":

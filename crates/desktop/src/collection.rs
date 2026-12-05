@@ -33,10 +33,19 @@ pub type Batch = Vec<(Email, String)>;
 /// 一个邮箱中归档、垃圾邮件和已删除里的邮件，不参与按人归组。
 pub type FiledBatch = Vec<(SpecialFolder, Email, String)>;
 
+/// 来源邮箱是否显示在邮件列表中。`shown` 比邮箱少（例如命令行只给了一个邮箱）时算作显示。
+pub fn is_shown(shown: &[bool], source: usize) -> bool {
+    shown.get(source).copied().unwrap_or(true)
+}
+
 impl Messages {
-    pub fn collect(batches: &[Batch]) -> Self {
+    /// 合并显示中的邮箱的邮件。隐藏的邮箱不参与，但其余邮件的 `MessageKey` 仍指向原来的邮箱序号。
+    pub fn collect(batches: &[Batch], shown: &[bool]) -> Self {
         let mut result = Self::default();
         for (source, batch) in batches.iter().enumerate() {
+            if !is_shown(shown, source) {
+                continue;
+            }
             for (email, id) in batch {
                 result.emails.push(email.clone());
                 result.keys.push(MessageKey {
@@ -49,8 +58,8 @@ impl Messages {
     }
 
     /// 合并各邮箱的邮件并按人归组。
-    pub fn grouped(batches: &[Batch], me: &[String]) -> Self {
-        let mut result = Self::collect(batches);
+    pub fn grouped(batches: &[Batch], shown: &[bool], me: &[String]) -> Self {
+        let mut result = Self::collect(batches, shown);
         result.conversations = conversation::group(&result.emails, me);
         result
     }
@@ -213,22 +222,25 @@ mod tests {
             directory: Some(dir.to_owned()),
             signature: String::new(),
         });
-        let messages = Messages::collect(&[
-            vec![(
-                incoming("maya@example.com", &me[0], "copy"),
-                "duplicate".into(),
-            )],
-            vec![
-                (
-                    incoming("maya@example.com", &me[1], "copy"),
+        let messages = Messages::collect(
+            &[
+                vec![(
+                    incoming("maya@example.com", &me[0], "copy"),
                     "duplicate".into(),
-                ),
-                (
-                    incoming("alex@example.com", &me[1], "other"),
-                    "other".into(),
-                ),
+                )],
+                vec![
+                    (
+                        incoming("maya@example.com", &me[1], "copy"),
+                        "duplicate".into(),
+                    ),
+                    (
+                        incoming("alex@example.com", &me[1], "other"),
+                        "other".into(),
+                    ),
+                ],
             ],
-        ]);
+            &[],
+        );
         let convs = conversation::group(&messages.emails, &me);
         assert_eq!(convs.len(), 2);
         let conv = &convs[messages
@@ -255,5 +267,29 @@ mod tests {
         let (_, first, error) = messages.open_reply(conv, &me, &sources, Some(&messages.keys[0]));
         assert!(error.is_none());
         assert_eq!(first.unwrap().html, "Draft 0");
+    }
+
+    #[test]
+    fn hidden_mailboxes_are_left_out_but_keys_keep_their_source() {
+        let me: Vec<String> = vec!["one@example.com".into(), "two@example.com".into()];
+        let batches = [
+            vec![(incoming("maya@example.com", &me[0], "a"), "a".into())],
+            vec![(incoming("alex@example.com", &me[1], "b"), "b".into())],
+        ];
+        let only_second = Messages::grouped(&batches, &[false, true], &me);
+        assert_eq!(only_second.emails.len(), 1);
+        assert_eq!(
+            only_second.keys,
+            [MessageKey {
+                source: 1,
+                id: "b".into()
+            }]
+        );
+        assert_eq!(only_second.conversations.len(), 1);
+        assert_eq!(
+            Messages::grouped(&batches, &[true, true], &me).emails.len(),
+            2
+        );
+        assert_eq!(Messages::grouped(&batches, &[true], &me).emails.len(), 2);
     }
 }
