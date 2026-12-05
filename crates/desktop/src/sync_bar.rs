@@ -71,14 +71,22 @@ pub fn SyncBar(props: SyncBarProps) -> Element {
     }
 }
 
-/// 邮件栏底部的同步状态；没有状态时不占位。
+/// 邮件栏底部的同步状态；没有状态时不占位。同步顺利时没有状态，只有出错或需要留意时才显示，
+/// 并可以点右侧的 × 关掉。
 /// 同步期间“同步”按钮已经写着“同步中…”，不再重复同一句话。
 #[component]
-pub fn SyncStatus(status: Option<String>, syncing: bool) -> Element {
+pub fn SyncStatus(status: Option<String>, syncing: bool, on_dismiss: EventHandler<()>) -> Element {
     let Some(status) = status.filter(|_| !syncing) else {
         return VNode::empty();
     };
-    rsx! { div { class: "sync-status ai-note", role: "status", "{status}" } }
+    rsx! {
+        div { class: "sync-status ai-note", role: "status",
+            span { class: "sync-status-text", "{status}" }
+            button { class: "sync-status-close", title: tr("关闭", "Dismiss"), aria_label: tr("关闭同步提示", "Dismiss sync message"),
+                onclick: move |_| on_dismiss.call(()),
+                Glyph { icon: Icon::Close } }
+        }
+    }
 }
 
 /// 邮件栏顶部的写信按钮；写信框已打开时停用。
