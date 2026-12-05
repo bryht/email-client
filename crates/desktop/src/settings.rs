@@ -1,7 +1,7 @@
 //! 本地设置：保存在系统的配置目录中（可用环境变量 `LETTERDESK_CONFIG_DIR` 覆盖）。
 //!
 //! 保存“自动分析”的选择（按 AI 连接分别记录，没有记录时为手动分析，在“设置 › AI 设置”中开启）、
-//! AI 连接与当前选择（API 密钥不在这里，存入系统凭据管理器），是否显示新邮件通知，以及是否自动更新。
+//! AI 连接与当前选择（API 密钥不在这里，存入系统凭据管理器），是否显示新邮件通知、是否自动加载外部图片，以及是否自动更新。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,6 +27,26 @@ pub struct Settings {
     /// 界面语言（`en` 或 `zh-CN`）；没有记录时使用英文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// 不自动加载邮件中的外部图片（默认加载）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_remote_images: bool,
+}
+
+/// 是否自动加载邮件中的外部图片；启动时从设置读取，在“设置 › 通用”中更改。
+static REMOTE_IMAGES: dioxus::prelude::GlobalSignal<bool> =
+    dioxus::prelude::Signal::global(|| !Settings::load().block_remote_images);
+
+/// 当前是否自动加载外部图片（在组件中读取时，更改后会重新渲染）。
+pub fn remote_images() -> bool {
+    REMOTE_IMAGES()
+}
+
+/// 设置中更改：立即生效并保存。
+pub fn set_remote_images(on: bool) -> std::io::Result<()> {
+    *REMOTE_IMAGES.write() = on;
+    let mut settings = Settings::load();
+    settings.block_remote_images = !on;
+    settings.save()
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {

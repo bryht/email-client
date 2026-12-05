@@ -705,7 +705,6 @@ fn MailboxSession(
     // 切换邮件时收起的转发，回到它的原信时重新打开。
     let parked = use_signal(Vec::<newmsg::Compose>::new);
     let new_busy = use_signal(|| false);
-    let remote_images = use_signal(|| true);
 
     let mut syncing = use_signal(|| false);
     let mut revision = use_signal(|| 0u64);
@@ -1491,7 +1490,7 @@ fn MailboxSession(
                 if folder_view().is_some() {
                     section { class: if panel.is_some() { "reader" } else { "reader folder-reader" }, hidden: calendar_open(),
                         folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
-                            busy, status: shown_status.clone(), remote_images, on_restore: move |k| {
+                            busy, status: shown_status.clone(), on_restore: move |k| {
                                 spawn(async move {
                                     if save_empty_editor(false).await { restore.call((k, None)); }
                                 });
@@ -1553,7 +1552,6 @@ fn MailboxSession(
             server_status: server_status(),
             on_search_server: move |query: String| search_server.call((query, Some(key.clone()))),
             background_tick:tick(),dialog,managed,
-            remote_images,
             compose, new_busy, incoming: mailto, sources: collection.peek().sources.clone(), source_index,
         }
     };
@@ -1637,7 +1635,6 @@ fn MailboxView(
     background_tick: u64,
     managed: bool,
     dialog: Signal<Option<OpenSettings>>,
-    remote_images: Signal<bool>,
     mut search_query: Signal<String>,
     search_outcome: Option<search::Outcome>,
     focus: Option<MessageKey>,
@@ -2160,7 +2157,7 @@ fn MailboxView(
             if folder_mode {
                 section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""), hidden: calendar_open(),
                     folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
-                        busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(), remote_images,
+                        busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(),
                         on_restore: move |k| {
                             spawn(async move {
                                 if save_editors(false).await {
@@ -2220,7 +2217,6 @@ fn MailboxView(
                         });
                     },
                     disabled:sending() || syncing || ai_busy(),
-                    remote_images,
                 }
                 if args.selftest {
                     // 只在自检时出现：不经清洗、只靠 CSP + sandbox 的第二道防线。
