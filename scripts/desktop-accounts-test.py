@@ -355,12 +355,29 @@ def run(root):
         with desktop():
             # 两个账号都收到同一封信，重启后在同一条时间线中选择回信账号。
             press("Open conversation with Nora Demo")
-            control("button|push button", "Reply to Both mailboxes from first@example.com")
-            assert not shared_seen(21410, addresses[0]) and not shared_seen(21411, addresses[1])
+            reply_first = control("button|push button", "Reply to Both mailboxes from first@example.com")
+            # 打开对话并滚到底部：两封邮件的底部都看过了，各自在原邮箱自动标为已读。
+            # 打开时只有最上面一封的卡片底部在视野内，下面那封还没看到底部，仍是未读。
+            both = lambda: [shared_seen(21410, addresses[0]), shared_seen(21411, addresses[1])]
+            wait_for("最上面一封自动标为已读", lambda: any(both()))
+            time.sleep(3)
+            assert not all(both()), "还没浏览到底部的邮件被标为已读"
+            rect = reply_first.get_extents(Atspi.CoordType.SCREEN)
+            command("xdotool", "mousemove", str(rect.x + rect.width//2), str(rect.y + rect.height//2))
+            def read_to_bottom():
+                command("xdotool", "click", "--repeat", "10", "--delay", "30", "5")
+                return shared_seen(21410, addresses[0]) and shared_seen(21411, addresses[1])
+            wait_for("浏览到底部后自动标为已读", read_to_bottom)
+            # 手动标回未读只改这一封，留在对话里时也不会再被自动标为已读。
+            press("Mark as unread · first@example.com")
+            wait_for("仅第一邮箱标回未读", lambda: not shared_seen(21410, addresses[0]))
+            command("xdotool", "click", "--repeat", "10", "--delay", "30", "4")
+            command("xdotool", "click", "--repeat", "10", "--delay", "30", "5")
+            time.sleep(3)
+            assert not shared_seen(21410, addresses[0]) and shared_seen(21411, addresses[1])
             press("Mark as read · first@example.com")
-            wait_for("仅标记第一邮箱收到的原信", lambda: shared_seen(21410, addresses[0]))
-            assert not shared_seen(21411, addresses[1])
-            control("button|push button", "Mark as read · second@example.com")
+            wait_for("再手动标为已读", lambda: shared_seen(21410, addresses[0]))
+            control("button|push button", "Mark as unread · second@example.com")
             write_reply("Keep second copy.")
             wait_for("第二邮箱保留回信", lambda: draft_contains(directories[1], "Keep second copy."))
             press("Reply to Both mailboxes from first@example.com")
@@ -403,7 +420,7 @@ def run(root):
             deliver(29410, "outlook-after-restart", addresses[0])
             wait_for("从已保存的 Outlook 登录定时收信", lambda: contains(outlook, "outlook-after-restart"))
         assert launches.read_text().splitlines() == ["login"]
-    print("通过：桌面连接和恢复 Gmail 与 Outlook，定时收信，切换显示的邮箱（隐藏的邮箱照常同步），统一视图按来源标为已读、回信并保留另一账号的草稿")
+    print("通过：桌面连接和恢复 Gmail 与 Outlook，定时收信，切换显示的邮箱（隐藏的邮箱照常同步），统一视图浏览到底部自动标为已读、按来源标回未读、回信并保留另一账号的草稿")
 
 
 if __name__ == "__main__":

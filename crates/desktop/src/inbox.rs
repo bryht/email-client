@@ -227,16 +227,52 @@ pub struct TimelinePlace {
     top: f64,
     /// 已经滚动过去的搜索结果。同一个结果只滚动一次，之后点其他邮件不会被拉回来。
     found: Option<usize>,
+    /// 当前对话中卡片底部已滚入视野、还没交去标为已读的未读邮件。
+    bottom_seen: Vec<MessageKey>,
+    /// 当前对话中用户手动标回未读的邮件：离开这个对话之前不再自动标为已读。
+    kept_unread: HashSet<MessageKey>,
 }
 
 impl TimelinePlace {
     /// 进入一个对话时要滚动到的位置：回到同一个对话时接着看，换了对话从头开始。
     fn enter(&mut self, conversation: Option<MessageKey>) -> f64 {
+        self.visit(conversation);
+        self.top
+    }
+
+    /// 换了对话就从头开始：位置、已看到底部的邮件和手动标回未读的记录都清除。
+    fn visit(&mut self, conversation: Option<MessageKey>) {
         if self.conversation != conversation {
             self.conversation = conversation;
             self.top = 0.0;
+            self.bottom_seen.clear();
+            self.kept_unread.clear();
         }
-        self.top
+    }
+
+    /// 一封未读邮件的卡片底部滚入了时间线的可见区域（浏览到了这封邮件的底部）。
+    /// 卡片的可见事件可能先于时间线的 `onmounted` 到达，所以这里也先确认对话。
+    fn saw_bottom(&mut self, conversation: Option<MessageKey>, key: MessageKey) {
+        self.visit(conversation);
+        if !self.kept_unread.contains(&key) && !self.bottom_seen.contains(&key) {
+            self.bottom_seen.push(key);
+        }
+    }
+
+    /// 用户把这封邮件手动标回未读：留在这个对话里时不再自动标为已读。
+    fn keep_unread(&mut self, key: MessageKey) {
+        self.bottom_seen.retain(|k| k != &key);
+        self.kept_unread.insert(key);
+    }
+
+    /// 有没有等着自动标为已读的邮件。
+    pub fn has_seen(&self) -> bool {
+        !self.bottom_seen.is_empty()
+    }
+
+    /// 取出下一封要自动标为已读的邮件。取出后不再重试：失败时要等它再次滚入视野。
+    pub fn take_seen(&mut self) -> Option<MessageKey> {
+        (!self.bottom_seen.is_empty()).then(|| self.bottom_seen.remove(0))
     }
 
     /// 搜索结果是否还要滚动过去。没有搜索结果时清除记录，之后再次搜到同一封仍会滚动。
@@ -271,7 +307,11 @@ if (!window.__ldFrameFocus) {
 pub struct TimelineProps {
     pub unread: Vec<bool>,
     pub can_mark_read: bool,
-    pub on_read: EventHandler<usize>,
+    /// 正在修改已读状态：已读/未读按钮暂时不可用。
+    #[props(default)]
+    pub read_busy: bool,
+    /// 把一封邮件标为已读（`true`）或未读（`false`）。
+    pub on_read: EventHandler<(usize, bool)>,
     pub conversation: Conversation,
     pub emails: Vec<Email>,
     /// 与 `emails` 一一对应的标识。
@@ -407,6 +447,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     };
                     let srcdoc = html::email_srcdoc(&e.html, remote_images());
                     let unread = props.unread.get(i).copied().unwrap_or(false);
+                    // 只有收件箱中的来信有已读状态；自己发出的邮件不能标为未读。
+                    let can_unread = props.can_mark_read && !unread && !mine && key.is_some();
+                    let read_disabled = props.disabled || props.read_busy;
+                    let seen_key = key.clone().filter(|_| unread && props.can_mark_read);
+                    let unread_key = key.clone();
+                    let seen_conversation = conversation_key.clone();
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
                     class.push_str(if mine { " mine" } else { " received" });
@@ -448,8 +494,17 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                             if unread {
                                                 span { class: "unread-pill", {tr("未读", "Unread")} }
                                                 if props.can_mark_read {
-                                                    button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call(i) }, {tr("标为已读", "Mark as read")} }
+                                                    button { class:"ghost small", disabled:read_disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call((i, true)) }, {tr("标为已读", "Mark as read")} }
                                                 }
+                                            } else if can_unread {
+                                                button { class:"ghost small msg-unread", disabled:read_disabled,
+                                                    aria_label: match props.origins.get(i) { Some(m) => t!("标为未读 · {}", "Mark as unread · {}", m.address), None => tr("标为未读", "Mark as unread").to_owned() },
+                                                    onclick: move |event| {
+                                                        event.stop_propagation();
+                                                        if let Some(key) = unread_key.clone() { place.write().keep_unread(key); }
+                                                        props.on_read.call((i, false))
+                                                    },
+                                                    {tr("标为未读", "Mark as unread")} }
                                             }
                                             // 任何一封都能回复：点击后展开回信面板，回复这封。正在回复的那封不再显示。
                                             if !(is_active && props.replying) {
@@ -495,6 +550,17 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                             }
                                         },
                                         "{toggle_label}"
+                                    }
+                                }
+                                // 卡片底部的标记：滚入时间线的可见区域就算浏览到了这封邮件的底部，自动标为已读。
+                                // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
+                                if let Some(seen_key) = seen_key {
+                                    div { class: "msg-end", aria_hidden: "true",
+                                        onvisible: move |event| {
+                                            if event.is_intersecting().unwrap_or(false) {
+                                                place.write().saw_bottom(seen_conversation.clone(), seen_key.clone());
+                                            }
+                                        },
                                     }
                                 }
                             }
@@ -578,6 +644,32 @@ mod tests {
         // 换了对话从头开始，再回来也不沿用旧位置。
         assert_eq!(place.enter(key("b")), 0.0);
         assert_eq!(place.enter(key("a")), 0.0);
+    }
+
+    #[test]
+    fn messages_read_to_the_bottom_are_queued_once_unless_kept_unread() {
+        let mut place = TimelinePlace::default();
+        let one = key("1").unwrap();
+        let two = key("2").unwrap();
+        // 卡片底部的可见事件可能先于时间线挂载到达，挂载时不能把它清掉。
+        place.saw_bottom(key("a"), one.clone());
+        place.saw_bottom(key("a"), one.clone());
+        place.enter(key("a"));
+        assert!(place.has_seen());
+        assert_eq!(place.take_seen(), Some(one.clone()));
+        assert_eq!(place.take_seen(), None);
+        // 手动标回未读后，留在这个对话里时再滚到底部也不会自动标为已读。
+        place.keep_unread(one.clone());
+        place.saw_bottom(key("a"), one.clone());
+        place.saw_bottom(key("a"), two.clone());
+        assert_eq!(place.take_seen(), Some(two));
+        assert!(!place.has_seen());
+        // 离开后再回来，浏览到底部又会标为已读。
+        place.saw_bottom(key("b"), key("3").unwrap());
+        place.enter(key("a"));
+        assert!(!place.has_seen());
+        place.saw_bottom(key("a"), one.clone());
+        assert_eq!(place.take_seen(), Some(one));
     }
 
     #[test]

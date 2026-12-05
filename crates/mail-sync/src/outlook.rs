@@ -405,19 +405,49 @@ impl OutlookClient {
     }
 
     pub fn mark_read(&mut self, id: &str) -> Result<(), SyncError> {
+        self.set_read(id, true).map(|_| ())
+    }
+
+    /// 修改一封邮件的已读状态，返回它此刻是否在收件箱中（由修改后的 `parentFolderId` 判断）。
+    pub fn set_read(&mut self, id: &str, read: bool) -> Result<bool, SyncError> {
         let url = format!(
             "{}/v1.0/me/messages/{}",
             self.config.graph,
             message_path_id(id)
         );
-        let (status, _) = self.call("PATCH", &url, Some(&json!({"isRead": true})))?;
-        if matches!(status, 200 | 204) {
-            Ok(())
-        } else {
-            Err(SyncError::Protocol(mail_core::t!(
+        let (status, message) = self.call("PATCH", &url, Some(&json!({"isRead": read})))?;
+        if !matches!(status, 200 | 204) {
+            return Err(SyncError::Protocol(mail_core::t!(
                 "更新已读状态失败（HTTP {status}）",
                 "Could not update the read state (HTTP {status})"
-            )))
+            )));
+        }
+        let Some(parent) = message["parentFolderId"].as_str() else {
+            return Ok(false);
+        };
+        Ok(self.folder_id("inbox")?.as_deref() == Some(parent))
+    }
+
+    /// 读取 well-known 文件夹（如 `inbox`）的 ID；不存在时为 None。
+    fn folder_id(&mut self, folder: &str) -> Result<Option<String>, SyncError> {
+        let url = format!(
+            "{}/v1.0/me/mailFolders/{folder}?$select=id",
+            self.config.graph
+        );
+        let mut res = self.get(&url)?;
+        match res.status().as_u16() {
+            200 => {
+                let value: Value = res
+                    .body_mut()
+                    .read_json()
+                    .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                Ok(value["id"].as_str().map(str::to_owned))
+            }
+            404 => Ok(None),
+            status => Err(SyncError::Protocol(mail_core::t!(
+                "读取文件夹 {folder} 失败（HTTP {status}）",
+                "Could not read folder {folder} (HTTP {status})"
+            ))),
         }
     }
 

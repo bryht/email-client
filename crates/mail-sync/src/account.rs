@@ -738,18 +738,27 @@ impl SyncConnection<'_> {
 
     /// 服务商确认成功后，在同一邮箱的检查点中移除未读标记。
     pub fn mark_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+        self.set_read(dir, id, true)
+    }
+
+    /// 把收件箱中的一封邮件标为已读或未读。服务商确认成功后更新同一邮箱检查点中的未读标记。
+    /// 只用于收件箱：标为未读时，不在收件箱中的邮件会报错，不留下同步无法清除的未读标记。
+    pub fn set_read(&mut self, dir: &Path, id: &str, read: bool) -> Result<(), SyncError> {
         let mut store = self.open_store(dir)?;
         let mut update = store.begin_folder()?;
         let key = format!("{id}.eml");
-        let Some(unread) = &mut update.state.inbox_unread else {
-            return Err(SyncError::Protocol(
+        let inbox_first = || {
+            SyncError::Protocol(
                 mail_core::i18n::tr("请先同步收件箱", "Sync the inbox first").into(),
-            ));
+            )
         };
-        if !unread.contains(&key) {
+        let Some(unread) = &update.state.inbox_unread else {
+            return Err(inbox_first());
+        };
+        if unread.contains(&key) != read {
             return Ok(());
         }
-        match &mut self.provider {
+        let in_inbox = match &mut self.provider {
             Provider::Gmail(config) => {
                 let inbox = update
                     .state
@@ -757,16 +766,27 @@ impl SyncConnection<'_> {
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("INBOX"))
                     .map(|(_, s)| s)
-                    .ok_or_else(|| {
-                        SyncError::Protocol(
-                            mail_core::i18n::tr("请先同步收件箱", "Sync the inbox first").into(),
-                        )
-                    })?;
-                crate::gmail::mark_inbox_read(config, inbox, &key)?;
+                    .ok_or_else(inbox_first)?;
+                crate::gmail::set_inbox_read(config, inbox, &key, read)?;
+                true
             }
-            Provider::Outlook(client) => client.mark_read(id)?,
+            Provider::Outlook(client) => client.set_read(id, read)?,
+        };
+        let unread = update.state.inbox_unread.as_mut().ok_or_else(inbox_first)?;
+        if read {
+            unread.remove(&key);
+        } else if in_inbox {
+            unread.insert(key);
+        } else {
+            // 服务商上已标为未读，但邮件已不在收件箱：下次同步收件箱时不会再提到它。
+            return Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "邮件已移出收件箱，请同步后重试",
+                    "The message was moved out of the inbox. Sync and try again",
+                )
+                .into(),
+            ));
         }
-        unread.remove(&key);
         update.commit()?;
         Ok(())
     }
@@ -1010,6 +1030,16 @@ mod tests {
         connection.mark_read(dir, id).unwrap();
         assert!(account_mail.snapshot().0[0].seen);
         assert!(mail_store::inbox_unread(dir).unwrap().is_empty());
+        // 用户可以再标回未读：服务器去掉 \Seen，检查点重新记为未读。
+        connection.set_read(dir, id, false).unwrap();
+        assert!(!account_mail.snapshot().0[0].seen);
+        assert!(mail_store::inbox_unread(dir).unwrap().contains(&key));
+        assert_eq!(connection.sync(dir, false).unwrap().downloaded, 0);
+        assert!(mail_store::inbox_unread(dir).unwrap().contains(&key));
+        // 不在收件箱中的邮件不能标为未读。
+        assert!(connection.set_read(dir, "not-in-inbox", false).is_err());
+        connection.mark_read(dir, id).unwrap();
+        assert!(account_mail.snapshot().0[0].seen);
         assert!(account_mail.set_seen(uid.unwrap(), false));
         assert_eq!(connection.sync(dir, false).unwrap().downloaded, 0);
         assert!(mail_store::inbox_unread(dir).unwrap().contains(&key));
