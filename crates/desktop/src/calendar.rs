@@ -1,5 +1,6 @@
 //! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 和 Google 账号的日历事件，只读。
 //! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
+use crate::accounts::Mark;
 use crate::collection::Source;
 use crate::dates;
 use crate::lang::tr;
@@ -111,6 +112,20 @@ fn short_time(event: &CalendarEvent, date: Date) -> String {
     }
 }
 
+/// 月表格里事件条的样式：已取消、全天或普通；`tinted` 时按账户颜色标出。
+fn chip_class(event: &CalendarEvent, tinted: bool) -> String {
+    let mut class = String::from("calendar-chip");
+    if event.cancelled {
+        class.push_str(" cancelled");
+    } else if event.all_day {
+        class.push_str(" all-day");
+    }
+    if tinted {
+        class.push_str(" tinted");
+    }
+    class
+}
+
 /// 每格最多列出的事件数，其余显示为“还有 N 项”。
 const CELL_EVENTS: usize = 3;
 
@@ -122,6 +137,23 @@ fn show_as(value: &str) -> Option<&'static str> {
         "workingElsewhere" => Some(tr("在别处办公", "Working elsewhere")),
         _ => None,
     }
+}
+
+/// 显示中的日历账号有两个及以上时，按各邮箱的颜色（与邮件列表一致）标出事件：来源序号 → 颜色。
+/// 只有一个时不分颜色。
+fn account_colors(marks: &[Mark], indices: &[usize]) -> BTreeMap<usize, &'static str> {
+    if indices.len() < 2 {
+        return BTreeMap::new();
+    }
+    indices
+        .iter()
+        .filter_map(|i| marks.get(*i).map(|m| (*i, m.color)))
+        .collect()
+}
+
+/// 把账号颜色交给 CSS：`--cal` 用于色条，`--cal-soft` 是约 16% 不透明度的浅底，浅色和深色界面都适用。
+fn tint(color: &str) -> String {
+    format!("--cal: {color}; --cal-soft: {color}29")
 }
 
 /// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
@@ -200,6 +232,10 @@ pub fn CalendarView(
             _ => None,
         })
         .collect();
+    let colors = account_colors(
+        &labels,
+        &calendars.iter().map(|c| c.index).collect::<Vec<_>>(),
+    );
     let has_password_account = sources.iter().enumerate().any(|(index, s)| {
         crate::collection::is_shown(&shown, index)
             && matches!(
@@ -337,6 +373,13 @@ pub fn CalendarView(
                 if calendars.is_empty() {
                     if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
+                    if !colors.is_empty() {
+                        div { class: "calendar-legend", aria_label: tr("账户颜色", "Account colors"),
+                            for mark in calendars.iter().filter_map(|c| labels.get(c.index)) {
+                                crate::account_view::AccountTag { key: "{mark.address}", mark: mark.clone(), full: true }
+                            }
+                        }
+                    }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
@@ -366,8 +409,12 @@ pub fn CalendarView(
                                             },
                                             span { class: "calendar-day-number", "{date.day()}" }
                                             for (index, event) in list.iter().take(CELL_EVENTS) {
-                                                span { key: "{index}:{event.id}", class: if event.cancelled { "calendar-chip cancelled" } else if event.all_day { "calendar-chip all-day" } else { "calendar-chip" },
-                                                    title: "{span(event, date)} {event.subject}",
+                                                span { key: "{index}:{event.id}", class: chip_class(event, colors.contains_key(index)),
+                                                    style: colors.get(index).map(|c| tint(c)),
+                                                    title: match labels.get(*index).filter(|_| colors.contains_key(index)) {
+                                                        Some(mark) => format!("{} {} · {}", span(event, date), event.subject, mark.name),
+                                                        None => format!("{} {}", span(event, date), event.subject),
+                                                    },
                                                     if !event.all_day { span { class: "calendar-chip-time", "{short_time(event, date)}" } }
                                                     "{event.subject}"
                                                 }
@@ -473,6 +520,27 @@ mod tests {
         let amsterdam = TimeZone::get("Europe/Amsterdam").unwrap();
         let m = Month::new(&amsterdam, date(2026, 3, 25), 0);
         assert_eq!(m.to - m.from, m.weeks * 7 * DAY - 3600);
+    }
+
+    #[test]
+    fn colors_follow_account_marks_only_with_several_calendars() {
+        let mark = |color| Mark {
+            name: String::new(),
+            address: String::new(),
+            color,
+        };
+        let marks = [mark("#111111"), mark("#222222"), mark("#333333")];
+        assert!(account_colors(&marks, &[]).is_empty());
+        assert!(account_colors(&marks, &[2]).is_empty());
+        // 中间的邮箱不读日历（密码登录）或已隐藏：其余两个仍用各自的账号颜色。
+        let colors = account_colors(&marks, &[0, 2]);
+        assert_eq!(
+            colors.into_iter().collect::<Vec<_>>(),
+            [(0, "#111111"), (2, "#333333")]
+        );
+        // 只有一个邮箱时没有标记，也就不分颜色。
+        assert!(account_colors(&[], &[0, 1]).is_empty());
+        assert_eq!(tint("#2f6fde"), "--cal: #2f6fde; --cal-soft: #2f6fde29");
     }
 
     #[test]
