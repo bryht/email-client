@@ -58,7 +58,7 @@ use accounts::{ALL_MAILBOXES, Accounts, Profile};
 use ai_panel::{AiPanel, AiSettings};
 use ai_settings::{AiConnection, ConnKind};
 use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
-use composer::{Composer, write_editor_html};
+use composer::{Composer, focus_editor, write_editor_html};
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use icons::{Glyph, Icon};
@@ -79,7 +79,7 @@ const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
 /// 键盘快捷键。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
 /// - Ctrl/⌘+Enter：发送正在写的邮件；
-/// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信。
+/// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信；r / f：回复、转发当前邮件。
 ///
 /// 光标在输入框、写信框中或有对话框打开时，单键快捷键不生效。
 const SHORTCUTS_JS: &str = r#"
@@ -112,6 +112,9 @@ if (!window.__ldShortcuts) {
     } else if (e.key === 'c') {
       const compose = document.querySelector('.compose-button');
       if (visible(compose)) { e.preventDefault(); compose.click(); }
+    } else if (e.key === 'r' || e.key === 'f') {
+      const button = document.querySelector(`.msg[data-current="true"] .msg-${e.key === 'r' ? 'reply' : 'forward'}`);
+      if (visible(button)) { e.preventDefault(); button.click(); }
     }
   });
 }
@@ -683,6 +686,11 @@ fn MailboxSession(
     let mut search_task = use_signal(|| None::<dioxus::core::Task>);
     // 正在写的新邮件，切换对话或原信时保留。
     let mut compose = use_signal(|| None::<newmsg::Compose>);
+    // 回信面板默认收起，只浏览邮件；点“回复”后展开。按原信记下展开或收起，
+    // 同步重建界面后保持；换到其他邮件时清除，回到有未发回信的原信时自动展开。
+    let mut reply_open = use_signal(|| None::<ReplyPanel>);
+    // 切换邮件时收起的转发，回到它的原信时重新打开。
+    let parked = use_signal(Vec::<newmsg::Compose>::new);
     let new_busy = use_signal(|| false);
     let remote_images = use_signal(|| true);
 
@@ -1390,19 +1398,27 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), contact_scroll_top, timeline_place, plain_view, on_select: move |i| { initial.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
+            selected: selected(), contact_scroll_top, timeline_place, plain_view, on_select: move |i| { initial.set(None); reply_open.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
                 if let Some(i) = mail.peek().conversation_for(&key, &mail.peek().conversations) {
                     initial.set(None);
+                    reply_open.set(None);
                     pinned.set(None);
                     folder_pick.set(None);
                     selected.set(i);
                     focus.set(Some(key));
                 }
             },
-            on_message:move |i:usize| {initial.set(None); folder_pick.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
+            on_message:move |i:usize| {initial.set(None); reply_open.set(None); folder_pick.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
+            on_reply:move |i:usize| {
+                let key = mail.peek().keys[i].clone();
+                initial.set(None); folder_pick.set(None);
+                reply_open.set(Some(ReplyPanel { key: key.clone(), open: true, focus: true }));
+                pinned.set(Some(key));
+            },
+            reply_open, parked,
             filed_items: items, folder_view, folder_pick, folder_status: shown_status, calendar_open, calendar_revision: revision(),
             picked, picked_origin, can_restore, source_labels,
             on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
@@ -1441,12 +1457,23 @@ fn MailRail(
     }
 }
 
+/// 某封原信的回信面板展开还是收起。
+#[derive(Clone, PartialEq)]
+struct ReplyPanel {
+    key: MessageKey,
+    open: bool,
+    /// 刚在另一封邮件上点了“回复”：界面重建后把光标放进写信框。
+    focus: bool,
+}
+
 /// 切换前先保存写信框，然后打开的目标。
 #[derive(Clone, Copy)]
 enum Navigate {
     Conversation,
     Message,
     Found,
+    /// 回复另一封邮件：它成为当前邮件，并展开回信面板。
+    Reply,
 }
 
 #[component]
@@ -1463,6 +1490,9 @@ fn MailboxView(
     me: Vec<String>,
     origins: Vec<String>,
     on_message: EventHandler<usize>,
+    on_reply: EventHandler<usize>,
+    mut reply_open: Signal<Option<ReplyPanel>>,
+    mut parked: Signal<Vec<newmsg::Compose>>,
     unread: Vec<bool>,
     drafts: Vec<bool>,
     read_error: String,
@@ -1544,6 +1574,7 @@ fn MailboxView(
     let mut previous = use_signal(|| saved.clone());
     let mut save_error = use_signal(|| load_error.clone());
     let parent = use_hook(|| active_id.clone());
+    let draft_unreadable = load_error.is_some();
     let persist = use_callback(move |draft: LocalDraft| {
         let config = session.peek();
         let Some(dir) = config.directory.as_deref() else {
@@ -1586,6 +1617,73 @@ fn MailboxView(
             .as_deref()
             .map(|dir| drafts::copies(dir, &active_id))
             .transpose()
+    });
+    // 回信面板是否展开：默认收起，只浏览；点了“回复”、这封有未发的回信（含本地副本）
+    // 或读取草稿出错时展开。
+    let current = keys[active].clone();
+    let mut replying = use_signal(|| {
+        let has_copies = matches!(&*copies.peek(), Ok(Some(items)) if !items.is_empty())
+            || copies.peek().is_err();
+        match reply_open.peek().as_ref() {
+            _ if args.selftest => true,
+            Some(panel) if panel.key == current => panel.open,
+            _ => saved.is_some() || cli_draft.is_some() || draft_unreadable || has_copies,
+        }
+    });
+    // 每次点“回复”加一；回信面板显示出来之后（effect 在界面更新后运行）再把光标放进写信框。
+    // 在另一封邮件上点了“回复”时，界面按新原信重建，重建后同样聚焦。
+    let mut focus_request = use_signal(|| {
+        let requested = reply_open
+            .peek()
+            .as_ref()
+            .is_some_and(|p| p.focus && p.open && p.key == current);
+        u32::from(requested)
+    });
+    use_effect(move || {
+        if focus_request() > 0 {
+            focus_editor();
+        }
+    });
+    use_effect(move || {
+        if reply_open.peek().as_ref().is_some_and(|p| p.focus)
+            && let Some(p) = reply_open.write().as_mut()
+        {
+            p.focus = false;
+        }
+    });
+    let show_reply = use_callback({
+        let current = current.clone();
+        move |open: bool| {
+            replying.set(open);
+            reply_open.set(Some(ReplyPanel {
+                key: current.clone(),
+                open,
+                focus: false,
+            }));
+            if open {
+                focus_request += 1;
+            }
+        }
+    });
+    // 回到转发的原信时，重新打开离开时收起的转发。
+    use_effect({
+        let current = current.clone();
+        move || {
+            if compose.peek().is_some() {
+                return;
+            }
+            let at = parked.peek().iter().position(|c| {
+                c.source == current.source
+                    && c.draft.forward.as_deref() == Some(current.id.as_str())
+            });
+            let Some(at) = at else { return };
+            let mut state = parked.write().remove(at);
+            match state.refresh(&all_sources.peek()) {
+                Ok(true) => compose.set(Some(state)),
+                Ok(false) => {}
+                Err(e) => save_error.set(Some(e)),
+            }
+        }
     });
     let ai_busy = use_signal(|| false);
     let flush = use_callback(move |draft: LocalDraft| {
@@ -1678,10 +1776,20 @@ fn MailboxView(
         }
         spawn(async move {
             if save_editors(false).await {
+                // 写到一半的转发随邮件收起（草稿已保存），回到原信时再打开。
+                if compose
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|c| c.draft.forward.is_some())
+                    && let Some(state) = compose.write().take()
+                {
+                    parked.write().push(state);
+                }
                 match target {
                     Navigate::Conversation => on_select.call(i),
                     Navigate::Message => on_message.call(i),
                     Navigate::Found => on_found.call(i),
+                    Navigate::Reply => on_reply.call(i),
                 }
             }
         });
@@ -1728,6 +1836,7 @@ fn MailboxView(
                 }
             }
         });
+    let new_open = new_panel.is_some();
     let account_label = if !origins.is_empty() {
         Some(tr("全部邮箱", "All mailboxes").to_owned())
     } else {
@@ -1850,7 +1959,7 @@ fn MailboxView(
                     }
                 }
             }
-            section { class: "reader", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
+            section { class: if !new_open && !replying() { "reader wide" } else { "reader" }, inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
                 Timeline {
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
@@ -1860,6 +1969,33 @@ fn MailboxView(
                     plain: plain_view,
                     me: me.peek().clone(),
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
+                    replying: replying() && !new_open,
+                    on_reply: move |i: usize| {
+                        if i == active {
+                            // 新邮件或转发占着右栏时，先保存并收起它，再展开回信。
+                            if compose.peek().is_none() {
+                                show_reply.call(true);
+                            } else if !(sending() || syncing || ai_busy() || new_busy()) {
+                                spawn(async move {
+                                    // 没有邮箱目录时新邮件只在内存中，收起就丢了：留着它，由用户先关闭。
+                                    let unsaved = compose.peek().as_ref().is_some_and(|c| {
+                                        c.draft.forward.is_none()
+                                            && all_sources.peek().get(c.source).is_none_or(|s| s.directory.is_none())
+                                    });
+                                    if save_editors(false).await && !unsaved {
+                                        if let Some(state) = compose.write().take()
+                                            && state.draft.forward.is_some()
+                                        {
+                                            parked.write().push(state);
+                                        }
+                                        show_reply.call(true);
+                                    }
+                                });
+                            }
+                        } else {
+                            navigate.call((i, Navigate::Reply));
+                        }
+                    },
                     on_forward: move |i: usize| {
                         if sending() || syncing || ai_busy() || new_busy() {
                             return;
@@ -1897,9 +2033,15 @@ fn MailboxView(
             if let Some(panel) = new_panel {
                 section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(), {panel} }
             } else {
-            // 查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
-            section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
-                h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
+            // 只浏览时、查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
+            section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open() || !replying(),
+                div { class: "new-head",
+                    h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
+                    button { class: "ghost small", disabled: sending(),
+                        title: tr("收起回信面板，写好的内容会保留", "Hide the reply panel. What you have written is kept"),
+                        onclick: move |_| show_reply.call(false),
+                        {tr("收起", "Hide")} }
+                }
                 if let Some(address) = origins.get(active) { div {class:"meta", {t!("发件邮箱 {address}", "From {address}")}} }
                 if let Some(err) = save_error.read().as_ref() {
                     div { class: "send-status error", {t!("本地草稿保存失败：{err}", "Could not save the local draft: {err}")} }
@@ -1971,6 +2113,9 @@ fn MailboxView(
                         reply::reset_recipients(&to.peek(), &cc.peek());
                         sender.set(None);
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
+                        // 回信已发出，回到浏览。
+                        replying.set(false);
+                        reply_open.set(Some(ReplyPanel { key: current.clone(), open: false, focus: false }));
                         on_sync.call(LoginMode::Interactive);
                     },
                     // 回复建议放在收件人和写信框之间：先选答案，草稿随即写进下方的写信框。
