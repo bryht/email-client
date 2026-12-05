@@ -128,10 +128,11 @@ pub fn SettingsWindow(
     }
 }
 
-/// “通用”：界面语言。更改后立即生效并保存。
+/// “通用”：界面语言、是否自动加载外部图片。更改后立即生效并保存。
 #[component]
 fn GeneralPanel() -> Element {
     let mut error = use_signal(|| None::<String>);
+    let mut image_error = use_signal(|| None::<String>);
     let current = crate::lang::current();
     crate::lang::subscribe();
     rsx! {
@@ -157,6 +158,30 @@ fn GeneralPanel() -> Element {
             }
             if let Some(e) = error() {
                 p { class: "send-status error", role: "alert", {crate::lang::tr("语言已切换，但未能保存：", "Language changed, but could not be saved: ")} "{e}" }
+            }
+        }
+        fieldset {
+            legend { {tr("隐私", "Privacy")} }
+            div { class: "settings-option",
+                label { class: "settings-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: crate::settings::remote_images(),
+                        onchange: move |e| {
+                            image_error.set(crate::settings::set_remote_images(e.checked()).err().map(|e| e.to_string()));
+                        },
+                    }
+                    {tr("自动加载外部图片", "Load remote images automatically")}
+                }
+                p { class: "ai-note",
+                    {tr(
+                        "加载外部图片可能向发件人透露你的阅读时间。关闭后只显示邮件内嵌的图片。",
+                        "Loading remote images can tell the sender when you read the message. When off, only images embedded in the message are shown.",
+                    )}
+                }
+            }
+            if let Some(e) = image_error() {
+                p { class: "send-status error", role: "alert", {tr("设置已更改，但未能保存：", "Setting changed, but could not be saved: ")} "{e}" }
             }
         }
     }

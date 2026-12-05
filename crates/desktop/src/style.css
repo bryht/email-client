@@ -211,8 +211,6 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .mail-header h1 { margin: 0 0 2px; font-size: 19px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { color: var(--muted); margin: 1px 0; font-size: 13px; }
 .meta b { color: var(--text); font-weight: 600; }
-.remote-toggle { flex: none; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
-.remote-toggle input { margin: 0; accent-color: var(--accent); }
 .timeline { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 24px; display: flex; flex-direction: column; gap: 10px; }
 .topic { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 600; margin: 8px 0 2px; }
 .topic::after { content: ""; flex: 1; height: 1px; background: var(--line); }

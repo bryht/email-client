@@ -376,7 +376,6 @@ pub struct TimelineProps {
     #[props(default)]
     pub no_ai: bool,
     pub disabled: bool,
-    pub remote_images: Signal<bool>,
 }
 
 fn list(v: &[Mailbox]) -> String {
@@ -386,28 +385,11 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
-/// 外部图片开关：设置旁说明加载可能向发件人透露阅读时间（PLAN 第 2 节）。
-#[component]
-pub fn RemoteImagesToggle(remote_images: Signal<bool>) -> Element {
-    let mut remote_images = remote_images;
-    rsx! {
-        label { class: "remote-toggle", title: tr("加载外部图片可能向发件人透露你的阅读时间", "Loading remote images can tell the sender when you read the message"),
-            input {
-                r#type: "checkbox",
-                checked: remote_images(),
-                onchange: move |e| remote_images.set(e.checked()),
-            }
-            {tr("自动加载外部图片", "Load remote images automatically")}
-        }
-    }
-}
-
 #[component]
 pub fn Timeline(props: TimelineProps) -> Element {
     let mut place = props.place;
     let mut plain = props.plain;
     let conv = &props.conversation;
-    let remote_images = props.remote_images;
     let title = if conv.participants.is_empty() {
         tr("我自己", "Me").to_string()
     } else {
@@ -492,7 +474,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                 h1 { title: "{title}", "{title}" }
                 div { class: "meta", "{summary}" }
             }
-            RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
             onscroll: {
@@ -548,8 +529,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     };
                     let srcdoc = match &translated_shown {
                         // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍（再清洗会去掉改写过的 mailto 链接）。
-                        Some(t) => html::wrap_email_document(&t.html, remote_images()),
-                        None => html::email_srcdoc(&e.html, remote_images()),
+                        Some(t) => html::wrap_email_document(&t.html, crate::settings::remote_images()),
+                        None => html::email_srcdoc(&e.html, crate::settings::remote_images()),
                     };
                     let translate_key = key.clone();
                     let (translate_label, translate_busy) = match &translated {

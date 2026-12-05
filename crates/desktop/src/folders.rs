@@ -163,7 +163,6 @@ pub fn FolderReader(
     can_restore: bool,
     busy: bool,
     status: Option<String>,
-    remote_images: Signal<bool>,
     on_restore: EventHandler<MessageKey>,
 ) -> Element {
     let Some(item) = item else {
@@ -176,7 +175,7 @@ pub fn FolderReader(
         };
     };
     let e = &item.email;
-    let srcdoc = html::email_srcdoc(&e.html, remote_images());
+    let srcdoc = html::email_srcdoc(&e.html, crate::settings::remote_images());
     let key = item.key.clone();
     rsx! {
         header { class: "mail-header", id: "ld-folder-reader",
@@ -184,7 +183,6 @@ pub fn FolderReader(
                 h1 { title: "{e.subject}", "{e.subject}" }
                 div { class: "meta", {t!("位于“{}”", "In {}", item.folder.label())} }
             }
-            crate::inbox::RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
             div { class: "msg active",
