@@ -170,8 +170,11 @@ fn refresh(calendar: &Calendar, managed: bool) -> Result<Option<CalendarCache>, 
 #[component]
 pub fn CalendarView(
     sources: Vec<Source>,
-    /// 按来源邮箱给出的地址，只有一个邮箱时为空。
-    labels: Vec<String>,
+    /// 各来源邮箱的颜色和简称，只有一个邮箱时为空。
+    labels: Vec<crate::accounts::Mark>,
+    /// 与 `sources` 一一对应：是否显示这个邮箱的日历。隐藏的邮箱在邮件和日历中都不显示。
+    #[props(default)]
+    shown: Vec<bool>,
     /// 每次同步后加一，重新读取缓存。
     revision: u64,
     managed: bool,
@@ -179,6 +182,7 @@ pub fn CalendarView(
     let calendars: Vec<Calendar> = sources
         .iter()
         .enumerate()
+        .filter(|(index, _)| crate::collection::is_shown(&shown, *index))
         .filter_map(|(index, s)| match (&s.account, &s.directory) {
             (
                 Some(
@@ -196,14 +200,15 @@ pub fn CalendarView(
             _ => None,
         })
         .collect();
-    let has_password_account = sources.iter().any(|s| {
-        matches!(
-            s.account,
-            Some(AccountConfig::Gmail {
-                google_oauth: false,
-                ..
-            })
-        )
+    let has_password_account = sources.iter().enumerate().any(|(index, s)| {
+        crate::collection::is_shown(&shown, index)
+            && matches!(
+                s.account,
+                Some(AccountConfig::Gmail {
+                    google_oauth: false,
+                    ..
+                })
+            )
     });
     let mut offset = use_signal(|| 0i64);
     // 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
@@ -393,7 +398,7 @@ pub fn CalendarView(
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
-                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", "{label}" } }
+                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
                                     }
                                 }
                             }

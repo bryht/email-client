@@ -24,6 +24,7 @@ macro_rules! t {
 }
 
 mod account_panel;
+mod account_view;
 mod accounts;
 mod ai_panel;
 mod ai_settings;
@@ -54,7 +55,7 @@ mod tray;
 mod uninstall;
 mod update;
 
-use accounts::{ALL_MAILBOXES, Accounts, Profile};
+use accounts::{Accounts, Mark, Profile};
 use ai_panel::{AiPanel, AiSettings};
 use ai_settings::{AiConnection, ConnKind};
 use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
@@ -91,6 +92,13 @@ if (!window.__ldShortcuts) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       const send = [...document.querySelectorAll('[data-send]')].find(visible);
       if (send) { e.preventDefault(); send.click(); }
+      return;
+    }
+    // Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（按钮在邮箱切换器中，菜单关着也在）。
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const view = document.querySelector(`[data-view="${e.key}"]`);
+      if (view && !view.closest('[inert]')) { e.preventDefault(); view.click(); }
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -462,7 +470,7 @@ fn App() -> Element {
     let mut all = use_signal(|| initial.clone().unwrap_or_default());
     let mut selected = use_signal(|| {
         if boot.restore_account {
-            all.peek().selected_profiles()
+            all.peek().profiles.clone()
         } else {
             Vec::new()
         }
@@ -589,11 +597,14 @@ fn App() -> Element {
         .flatten()
         .map(|(account, dir)| Profile {
             aliases: Vec::new(),
+            name: String::new(),
+            color: None,
             account,
             signature: String::new(),
             dir: std::path::absolute(&dir).unwrap_or(dir),
         });
-    let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),dialog,mailto,activated,sync_request:sync_request()} };
+    // 所有账号都在同一个界面中同步；邮件栏顶部的切换器只决定显示哪些账号。
+    let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),initial_shown:all.peek().shown(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
         div { inert:panel.then_some(""), style:"display:contents",
             {view}
@@ -618,10 +629,9 @@ fn App() -> Element {
         }
         if panel {
             settings_window::SettingsWindow { state: dialog, load_error: initial.as_ref().err().cloned(), accounts: all(),
-                active: if current.len()>1 {Some(ALL_MAILBOXES.into())} else { current.first().map(Profile::key) },
                 suggested,
                 on_selected: move |accounts:Accounts| {
-                    selected.set(accounts.selected_profiles());
+                    selected.set(accounts.profiles.clone());
                     all.set(accounts);
                     generation += 1;
                     dialog.set(None);
@@ -634,6 +644,8 @@ fn App() -> Element {
 #[component]
 fn MailboxSession(
     profiles: Vec<Profile>,
+    /// 与 `profiles` 一一对应：打开时哪些账号显示在邮件列表中。
+    initial_shown: Vec<bool>,
     dialog: Signal<Option<OpenSettings>>,
     mut mailto: Signal<Option<mail_store::compose::NewDraft>>,
     mut activated: Signal<Option<(String, String)>>,
@@ -642,12 +654,11 @@ fn MailboxSession(
 ) -> Element {
     let args = ARGS.get().expect("args");
     let collection = use_signal(|| Collection::new(&profiles, args));
-    let labels = use_signal(|| {
-        profiles
-            .iter()
-            .map(|p| p.label(&profiles))
-            .collect::<Vec<_>>()
-    });
+    // 各账号的颜色和简称；只有一个账号时为空。
+    let marks = use_signal(|| Mark::for_profiles(&profiles));
+    // 邮件列表、搜索、文件夹区和日历显示哪些账号。隐藏的账号照常同步和通知新邮件。
+    let mut shown = use_signal(|| initial_shown);
+    let view_menu = use_signal(|| false);
     let mut sync_status = use_signal(|| None::<String>);
     let mut filed = use_signal(Vec::<FiledBatch>::new);
     let mut batches = use_signal(|| {
@@ -660,8 +671,9 @@ fn MailboxSession(
     });
     // 邮件和按人归组在同一个 memo 中计算：分成两个 memo 时，同步删掉邮件后其他 memo 可能读到
     // 新邮件列表配旧的归组，序号越界。
-    let mail = use_memo(move || Messages::grouped(&batches.read(), &collection.read().me));
-    let filed_items = use_memo(move || folders::collect(&filed.read()));
+    let mail =
+        use_memo(move || Messages::grouped(&batches.read(), &shown.read(), &collection.read().me));
+    let filed_items = use_memo(move || folders::collect(&filed.read(), &shown.read()));
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
@@ -725,7 +737,15 @@ fn MailboxSession(
                 _ => false,
             })
             .collect();
-        (flags, notes.join(" · "))
+        // 切换器中各邮箱的未读数量，包括隐藏的邮箱。
+        let counts: Vec<usize> = states
+            .iter()
+            .map(|state| match state {
+                Ok(Some(unread)) => unread.len(),
+                _ => 0,
+            })
+            .collect();
+        (flags, notes.join(" · "), counts)
     });
     if args.selftest {
         use_future(|| async { selftest::run().await });
@@ -820,7 +840,7 @@ fn MailboxSession(
                     batches.write()[key.source] = messages;
                     filed.write()[key.source] = now_filed;
                     if let Some(anchor) = anchor {
-                        let mail = Messages::collect(&batches.peek());
+                        let mail = Messages::collect(&batches.peek(), &shown.peek());
                         let conversations =
                             conversation::group(&mail.emails, &collection.peek().me);
                         if let Some(i) = mail.conversation_for(&anchor, &conversations) {
@@ -861,6 +881,7 @@ fn MailboxSession(
     let mut server_status = use_signal(|| None::<(String, String)>);
     let search_server = use_callback(move |(query, anchor): (String, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
+        let visible = shown.peek().clone();
         let query = query.trim().to_owned();
         if syncing() || dialog.peek().is_some() || query.is_empty() {
             return;
@@ -878,6 +899,9 @@ fn MailboxSession(
                     let (Some(account), Some(dir)) = (&source.account, &source.directory) else {
                         continue;
                     };
+                    if !collection::is_shown(&visible, i) {
+                        continue;
+                    }
                     let credentials =
                         mail_sync::credentials::KeyringStore::for_desktop_account(managed);
                     let result = account
@@ -931,7 +955,7 @@ fn MailboxSession(
                         }
                         // 新下载的邮件会改变对话顺序，按原信重新定位当前对话。
                         if let Some(key) = anchor {
-                            let mail = Messages::collect(&current);
+                            let mail = Messages::collect(&current, &shown.peek());
                             let conversations =
                                 conversation::group(&mail.emails, &collection.peek().me);
                             if let Some(i) = mail.conversation_for(&key, &conversations) {
@@ -955,6 +979,8 @@ fn MailboxSession(
             syncing.set(false);
         });
     });
+    // 上一次同步结束的时间，定时同步从这里开始计算间隔。
+    let mut synced_at = use_signal(std::time::Instant::now);
     let sync = use_callback(move |(login, anchor): (LoginMode, Option<MessageKey>)| {
         let sources = collection.peek().sources.clone();
         if syncing()
@@ -1043,7 +1069,7 @@ fn MailboxSession(
                             notify::show(&arrived);
                         }
                         if let Some(key) = anchor {
-                            let mail = Messages::collect(&current);
+                            let mail = Messages::collect(&current, &shown.peek());
                             let conversations =
                                 conversation::group(&mail.emails, &collection.peek().me);
                             match mail.conversation_for(&key, &conversations) {
@@ -1086,6 +1112,7 @@ fn MailboxSession(
                     .into(),
                 )),
             }
+            synced_at.set(std::time::Instant::now());
             syncing.set(false);
         });
     });
@@ -1128,11 +1155,19 @@ fn MailboxSession(
         if managed {
             sync.call((LoginMode::SavedOnly, None));
         }
+        // 间隔从上次同步结束时算起：账号多、网络慢时一次同步可能接近间隔，不会接连不断地同步。
+        let interval = std::time::Duration::from_secs(seconds.into());
+        let mut ticked = std::time::Instant::now();
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
-            if dialog.peek().is_some() || *syncing.peek() {
+            tokio::time::sleep(interval.min(std::time::Duration::from_millis(500))).await;
+            if ticked.elapsed() < interval
+                || synced_at.peek().elapsed() < interval
+                || dialog.peek().is_some()
+                || *syncing.peek()
+            {
                 continue;
             }
+            ticked = std::time::Instant::now();
             if mail.peek().conversations.is_empty() {
                 empty_sync.call(LoginMode::SavedOnly);
             } else {
@@ -1155,36 +1190,10 @@ fn MailboxSession(
         }
     }));
 
-    // 点击新邮件通知：回到邮件，打开这封邮件所在的对话。
-    use_effect(move || {
-        let Some((address, id)) = activated() else {
-            return;
-        };
-        activated.set(None);
-        let source = collection.peek().sources.iter().position(|s| {
-            s.account
-                .as_ref()
-                .is_some_and(|a| a.address().eq_ignore_ascii_case(&address))
-        });
-        let Some(source) = source else { return };
-        let key = MessageKey { source, id };
-        if let Some(i) = mail
-            .peek()
-            .conversation_for(&key, &mail.peek().conversations)
-        {
-            calendar_open.set(false);
-            folder_view.set(None);
-            folder_pick.set(None);
-            pinned.set(Some(key.clone()));
-            selected.set(i);
-            focus.set(Some(key));
-        }
-    });
-
     // 输入停顿后在后台搜索；同步带来新邮件时按同一搜索词刷新结果。
     use_effect(move || {
         let query = search_query();
-        let _ = revision();
+        let _ = (revision(), shown());
         if let Some(task) = search_task.write().take() {
             task.cancel();
         }
@@ -1194,7 +1203,12 @@ fn MailboxSession(
         }
         let task = spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            let request = search::Request::new(&query, &collection.peek().sources, &mail.peek());
+            let request = search::Request::new(
+                &query,
+                &collection.peek().sources,
+                &shown.peek(),
+                &mail.peek(),
+            );
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
                 let _ = tx.send(request.run());
@@ -1237,12 +1251,76 @@ fn MailboxSession(
             locate(&snapshot)
         }
     };
+    // 切换显示哪些邮箱。调用前写信框已保存。当前对话仍在显示中时留在原处，否则回到列表顶端。
+    let change_view = use_callback(move |next: Vec<bool>| {
+        if next == *shown.peek() || !next.iter().any(|&s| s) {
+            return;
+        }
+        let anchor = pinned
+            .peek()
+            .clone()
+            .or_else(|| open_reply.peek().1.clone());
+        if managed && let Err(e) = Accounts::show(&next) {
+            sync_status.set(Some(t!(
+                "未能保存显示的邮箱：{e}",
+                "Could not save which mailboxes to show: {e}"
+            )));
+        }
+        let current = Messages::grouped(&batches.peek(), &next, &collection.peek().me);
+        match anchor.and_then(|key| current.conversation_for(&key, &current.conversations)) {
+            Some(i) => selected.set(i),
+            None => {
+                pinned.set(None);
+                selected.set(0);
+            }
+        }
+        let hidden = |key: &Option<MessageKey>| {
+            key.as_ref()
+                .is_some_and(|k| !collection::is_shown(&next, k.source))
+        };
+        if hidden(&focus.peek()) {
+            focus.set(None);
+        }
+        if hidden(&folder_pick.peek()) {
+            folder_pick.set(None);
+        }
+        shown.set(next);
+    });
+
+    // 点击新邮件通知：回到邮件，打开这封邮件所在的对话。
+    use_effect(move || {
+        let Some((address, id)) = activated() else {
+            return;
+        };
+        activated.set(None);
+        let source = collection.peek().sources.iter().position(|s| {
+            s.account
+                .as_ref()
+                .is_some_and(|a| a.address().eq_ignore_ascii_case(&address))
+        });
+        let Some(source) = source else { return };
+        let key = MessageKey { source, id };
+        // 通知来自隐藏的邮箱：先把它显示出来。
+        if !collection::is_shown(&shown.peek(), source) {
+            let mut next = shown.peek().clone();
+            next[source] = true;
+            change_view.call(next);
+        }
+        let current = Messages::grouped(&batches.peek(), &shown.peek(), &collection.peek().me);
+        if let Some(i) = current.conversation_for(&key, &current.conversations) {
+            calendar_open.set(false);
+            folder_view.set(None);
+            folder_pick.set(None);
+            pinned.set(Some(key.clone()));
+            selected.set(i);
+            focus.set(Some(key));
+        }
+    });
+
     let mut initial = use_signal(|| if !managed { args.draft.clone() } else { None });
-    let source_labels = if profiles.len() > 1 {
-        labels.peek().clone()
-    } else {
-        Vec::new()
-    };
+    let source_labels = marks.peek().clone();
+    let (flags, read_error, unread_counts) = unread();
+    let view_shown = shown();
     let items = filed_items();
     let picked = folder_pick().and_then(|k| items.iter().find(|i| i.key == k).cloned());
     let shown_status = folder_status()
@@ -1257,11 +1335,15 @@ fn MailboxSession(
     });
     let mut empty_compose = move |draft| {
         let data = collection.peek();
+        let visible = shown.peek();
         let sender = data
             .sources
             .iter()
-            .position(|s| s.account.is_some())
+            .enumerate()
+            .position(|(i, s)| s.account.is_some() && collection::is_shown(&visible, i))
+            .or_else(|| data.sources.iter().position(|s| s.account.is_some()))
             .unwrap_or(0);
+        drop(visible);
         let mut state = newmsg::Compose::new(sender, draft, &data.sources[sender].signature);
         match state.store(&data.sources) {
             Ok(()) => {
@@ -1301,14 +1383,10 @@ fn MailboxSession(
                 my_name:args.ai.my_name.clone(), managed, syncing:syncing(), busy:new_busy,
                 on_sent:move |_|sync.call((LoginMode::Interactive,None)) } }
         });
-        let account_label = if profiles.len() > 1 {
-            Some(tr("全部邮箱", "All mailboxes").to_owned())
-        } else {
-            collection.peek().sources[0]
-                .account
-                .as_ref()
-                .map(|a| a.address().to_owned())
-        };
+        let account_label = collection.peek().sources[0]
+            .account
+            .as_ref()
+            .map(|a| a.address().to_owned());
         let busy = syncing() || new_busy();
         return rsx! {
             style { {STYLE} }
@@ -1323,12 +1401,20 @@ fn MailboxSession(
                     }
                 }
                 if calendar_open() {
-                    calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), revision: revision(), managed }
+                    calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: revision(), managed }
                 }
                 aside { class:"conv-col", hidden: calendar_open(), aria_label: tr("邮箱", "Mailbox"),
                     SyncBar {
                         account: account_label.clone(),
-                        account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
+                        marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
+                        view_disabled: new_busy(),
+                        on_view: move |next| {
+                            // 同步中写信框已保存并锁定，直接切换。
+                            if syncing() { change_view.call(next); return; }
+                            spawn(async move {
+                                if save_empty_editor(false).await { change_view.call(next); }
+                            });
+                        },
                         syncing: syncing(),
                         can_sync,
                         sync_disabled: busy,
@@ -1374,16 +1460,15 @@ fn MailboxSession(
     let key = mail.read().keys[active].clone();
     let source_index = key.source;
     let source = collection.peek().sources[key.source].clone();
-    let origins: Vec<String> = if profiles.len() > 1 {
+    let origins: Vec<Mark> = if source_labels.is_empty() {
+        Vec::new()
+    } else {
         mail.read()
             .keys
             .iter()
-            .map(|key| labels.peek()[key.source].clone())
+            .map(|key| source_labels[key.source].clone())
             .collect()
-    } else {
-        Vec::new()
     };
-    let (flags, read_error) = unread();
     let view = rsx! {
         MailboxView {
             unread:flags, drafts: drafted(), read_error, on_read:move |index|mark_read.call(index),
@@ -1404,7 +1489,8 @@ fn MailboxSession(
             },
             on_message:move |i:usize| {initial.set(None); folder_pick.set(None); pinned.set(Some(mail.peek().keys[i].clone()));},
             filed_items: items, folder_view, folder_pick, folder_status: shown_status, calendar_open, calendar_revision: revision(),
-            picked, picked_origin, can_restore, source_labels,
+            picked, picked_origin, can_restore, source_labels, view_shown, unread_counts, view_menu,
+            on_view: move |next| change_view.call(next),
             on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
             syncing: syncing(), sync_status: sync_status(), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
             server_status: server_status(),
@@ -1461,7 +1547,7 @@ fn MailboxView(
     active_id: String,
     source: Source,
     me: Vec<String>,
-    origins: Vec<String>,
+    origins: Vec<Mark>,
     on_message: EventHandler<usize>,
     unread: Vec<bool>,
     drafts: Vec<bool>,
@@ -1495,9 +1581,16 @@ fn MailboxView(
     mut folder_pick: Signal<Option<MessageKey>>,
     folder_status: Option<String>,
     picked: Option<folders::Item>,
-    picked_origin: Option<String>,
+    picked_origin: Option<Mark>,
     can_restore: bool,
-    source_labels: Vec<String>,
+    source_labels: Vec<Mark>,
+    /// 与 `sources` 一一对应：是否显示在邮件列表中。
+    view_shown: Vec<bool>,
+    /// 各邮箱的未读数量。
+    unread_counts: Vec<usize>,
+    /// 切换显示的邮箱；调用前先保存写信框。
+    on_view: EventHandler<Vec<bool>>,
+    view_menu: Signal<bool>,
     on_restore: EventHandler<MessageKey>,
     mut calendar_open: Signal<bool>,
     calendar_revision: u64,
@@ -1728,15 +1821,11 @@ fn MailboxView(
                 }
             }
         });
-    let account_label = if !origins.is_empty() {
-        Some(tr("全部邮箱", "All mailboxes").to_owned())
-    } else {
-        session
-            .peek()
-            .account
-            .as_ref()
-            .map(|a| a.address().to_owned())
-    };
+    let account_label = session
+        .peek()
+        .account
+        .as_ref()
+        .map(|a| a.address().to_owned());
     rsx! {
         style { {STYLE} }
         div { class: "app",
@@ -1745,13 +1834,26 @@ fn MailboxView(
                 on_settings: move |_| open_settings(None),
             }
             if calendar_open() {
-                calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), revision: calendar_revision, managed }
+                calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: calendar_revision, managed }
             }
             div { class: "conv-col", hidden: calendar_open(),
                 if can_sync || !args.selftest {
                     SyncBar {
                         account: account_label.clone(),
-                        account_title: (!source_labels.is_empty()).then(|| source_labels.join(", ")),
+                        marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
+                        view_disabled: sending() || ai_busy() || new_busy(),
+                        on_view: move |next: Vec<bool>| {
+                            if sending() || ai_busy() || new_busy() { return; }
+                            // 同步中写信框已保存并锁定，直接切换。
+                            if syncing { on_view.call(next); return; }
+                            spawn(async move {
+                                if save_editors(false).await {
+                                    on_view.call(next);
+                                } else {
+                                    save_error.set(Some(tr("保存当前草稿失败，未切换邮箱", "Could not save the current draft, so the mailbox view was not changed").into()));
+                                }
+                            });
+                        },
                         syncing,
                         can_sync,
                         sync_disabled: syncing || sending() || ai_busy() || new_busy(),
@@ -1802,6 +1904,8 @@ fn MailboxView(
                         drafts: drafts.clone(),
                         conversations: conversations.clone(),
                         emails: emails.clone(),
+                        keys: keys.clone(),
+                        marks: source_labels.clone(),
                         me: me.peek().clone(),
                         selected,
                         on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation)); } },
@@ -1900,7 +2004,7 @@ fn MailboxView(
             // 查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
             section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
                 h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
-                if let Some(address) = origins.get(active) { div {class:"meta", {t!("发件邮箱 {address}", "From {address}")}} }
+                if let Some(mark) = origins.get(active) { div {class:"meta msg-origin", span { {tr("发件邮箱", "From")} } account_view::AccountTag { mark: mark.clone(), full: true } } }
                 if let Some(err) = save_error.read().as_ref() {
                     div { class: "send-status error", {t!("本地草稿保存失败：{err}", "Could not save the local draft: {err}")} }
                 }

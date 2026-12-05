@@ -1,4 +1,5 @@
-use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
+use crate::account_view::AccountDot;
+use crate::accounts::{Accounts, PALETTE, Profile, color_indexes};
 use crate::lang::tr;
 use dioxus::prelude::*;
 use mail_sync::account::{AccountConfig, GoogleClient};
@@ -7,7 +8,6 @@ use mail_sync::credentials::KeyringStore;
 #[component]
 pub fn AccountPanel(
     accounts: Accounts,
-    active: Option<String>,
     suggested: Option<Profile>,
     /// 正在连接账号；设置窗口据此禁止关闭和切换设置项。
     busy: Signal<bool>,
@@ -19,33 +19,23 @@ pub fn AccountPanel(
     // 正在确认是否断开的账号。
     let mut disconnecting = use_signal(|| None::<String>);
     let form = rsx! { AccountForm {key:"{form_version}",source:source(),busy,error,on_selected} };
+    let colors = color_indexes(&accounts.profiles);
+    let several = accounts.profiles.len() > 1;
     rsx! {
-                if accounts.profiles.len() >= 2 {
-                    div { class:"account-item",
-                        span { {tr("全部邮箱", "All mailboxes")} }
-                        if active.as_deref()==Some(ALL_MAILBOXES) {
-                            span { class:"ai-note", {tr("当前视图", "Current view")} }
-                        } else {
-                            button { class:"ghost small", disabled:busy(), onclick:move |_| {
-                                match Accounts::activate(ALL_MAILBOXES) {Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
-                            }, {tr("查看全部邮箱", "View all mailboxes")} }
-                        }
-                    }
+                if several {
+                    p { class:"ai-note", {tr("在邮件栏顶部的邮箱切换器中选择显示哪些邮箱。", "Choose which mailboxes to show with the switcher at the top of the mail list.")} }
                 }
-                for profile in accounts.profiles {
+                for (profile, color) in accounts.profiles.clone().into_iter().zip(colors) {
                   div { class:"account-entry", key:"{profile.key()}",
                     div { class:"account-item",
-                        span {
+                        span { class:"account-title",
+                            if several { AccountDot { color: PALETTE[color].0 } }
+                            if !profile.name.is_empty() { b { "{profile.name}" } " " }
                             "{profile.account.address()}"
                             small {class:"account-provider", "{profile.provider()}"}
                         }
-                        if active.as_ref()==Some(&profile.key()) {
-                            span { class:"ai-note", {tr("当前邮箱", "Current mailbox")} }
-                        } else {
-                            button { class:"ghost small", disabled:busy(), onclick:{
-                                let p=profile.clone();
-                                move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
-                            },{tr("切换", "Switch")} }
+                        if several {
+                            ProfileLook { profile: profile.clone(), color, others: accounts.profiles.clone(), busy, on_selected, error }
                         }
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
@@ -139,6 +129,73 @@ fn DisconnectConfirm(
                     if busy() { {tr("正在断开…", "Disconnecting…")} } else { {tr("断开连接", "Disconnect")} } }
             }
             if let Some(message)=failure() { p {class:"send-status error",role:"alert","{message}"} }
+        }
+    }
+}
+
+/// 账号的简称和颜色，用来在合并的邮件列表中区分各个邮箱。
+#[component]
+fn ProfileLook(
+    profile: Profile,
+    /// 当前使用的颜色（用户选的或自动分配的）。
+    color: usize,
+    others: Vec<Profile>,
+    busy: Signal<bool>,
+    on_selected: EventHandler<Accounts>,
+    mut error: Signal<Option<String>>,
+) -> Element {
+    let key = profile.key();
+    let mut picked = use_signal(|| color);
+    let placeholder = {
+        let mut unnamed = profile.clone();
+        unnamed.name.clear();
+        let others: Vec<Profile> = others
+            .iter()
+            .map(|p| {
+                if p.key() == key {
+                    unnamed.clone()
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
+        unnamed.short_name(&others)
+    };
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        let name = match event.get_first("name") {
+            Some(FormValue::Text(value)) => value.trim().to_owned(),
+            _ => String::new(),
+        };
+        let chosen = picked();
+        match Accounts::edit_profile(&key, |profile| {
+            profile.name = name.chars().take(40).collect();
+            profile.color = Some(chosen);
+            Ok(())
+        }) {
+            Ok(all) => on_selected.call(all),
+            Err(message) => error.set(Some(message)),
+        }
+    };
+    rsx! {
+        details {
+            summary { aria_label: t!("编辑 {} 的名称和颜色", "Edit name and color for {}", profile.account.address()), {tr("名称和颜色", "Name and color")} }
+            form { onsubmit: save,
+                label { {tr("简称（如“工作”“个人”）", "Short name (like Work or Personal)")}
+                    input { name: "name", disabled: busy(), initial_value: profile.name.clone(), placeholder: "{placeholder}", maxlength: "40" }
+                }
+                fieldset { class: "color-choices", disabled: busy(),
+                    legend { {tr("颜色", "Color")} }
+                    for (i, &(hex, zh, en)) in PALETTE.iter().enumerate() {
+                        label { key: "{i}", class: if picked() == i { "color-choice picked" } else { "color-choice" }, title: tr(zh, en),
+                            input { r#type: "radio", name: "color", checked: picked() == i, aria_label: tr(zh, en),
+                                onchange: move |_| picked.set(i) }
+                            AccountDot { color: hex }
+                        }
+                    }
+                }
+                button { r#type: "submit", class: "ghost small", disabled: busy(), {tr("保存名称和颜色", "Save name and color")} }
+            }
         }
     }
 }

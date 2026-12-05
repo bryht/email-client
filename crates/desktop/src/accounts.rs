@@ -1,4 +1,4 @@
-//! 桌面账号清单只记录连接参数、缓存目录及上次打开的账号。
+//! 桌面账号清单只记录连接参数、缓存目录、每个账号的简称和颜色，以及“全部邮箱”中暂时隐藏的账号。
 use crate::lang::tr;
 use crate::settings::config_dir;
 use mail_sync::account::AccountConfig;
@@ -15,6 +15,81 @@ pub struct Profile {
     pub signature: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// 用户起的简称，如“工作”“个人”；为空时按服务商或地址显示。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// `PALETTE` 中的序号；为空时自动分配。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<usize>,
+}
+
+/// 账号颜色：在浅色和深色界面上都看得清的中等亮度。Gmail 默认红色，Outlook 默认蓝色。
+pub const PALETTE: [(&str, &str, &str); 8] = [
+    ("#2f6fde", "蓝", "Blue"),
+    ("#d9473f", "红", "Red"),
+    ("#2e9e6a", "绿", "Green"),
+    ("#e39b1a", "橙", "Orange"),
+    ("#8a5cd6", "紫", "Purple"),
+    ("#d95c9a", "粉", "Pink"),
+    ("#1a9bb5", "青", "Teal"),
+    ("#8b7355", "棕", "Brown"),
+];
+
+/// 界面上区分账号用的标记：颜色、简称和完整地址。
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mark {
+    /// 简称；没有起名时为服务商（同一服务商有多个账号时为地址）。
+    pub name: String,
+    /// 完整地址；同一地址同时连接了 Gmail 和 Outlook 时附上服务商。
+    pub address: String,
+    pub color: &'static str,
+}
+
+impl Mark {
+    /// 只有一个邮箱时不需要区分，返回空列表。
+    pub fn for_profiles(profiles: &[Profile]) -> Vec<Mark> {
+        if profiles.len() < 2 {
+            return Vec::new();
+        }
+        let colors = color_indexes(profiles);
+        profiles
+            .iter()
+            .zip(colors)
+            .map(|(p, color)| Mark {
+                name: p.short_name(profiles),
+                address: p.label(profiles),
+                color: PALETTE[color].0,
+            })
+            .collect()
+    }
+}
+
+/// 每个账号的颜色序号：先保留用户选的颜色，其余账号按服务商的默认色分配，
+/// 已被占用时依次取下一个没用过的颜色；八种都用完后再循环。
+pub fn color_indexes(profiles: &[Profile]) -> Vec<usize> {
+    let mut used: Vec<usize> = profiles
+        .iter()
+        .filter_map(|p| p.color)
+        .filter(|&c| c < PALETTE.len())
+        .collect();
+    profiles
+        .iter()
+        .map(|p| {
+            if let Some(c) = p.color.filter(|&c| c < PALETTE.len()) {
+                return c;
+            }
+            let preferred = match p.account {
+                AccountConfig::Outlook { .. } => 0,
+                AccountConfig::Gmail { .. } => 1,
+            };
+            let free = (0..PALETTE.len())
+                .map(|step| (preferred + step) % PALETTE.len())
+                .find(|c| !used.contains(c))
+                .unwrap_or(used.len() % PALETTE.len());
+            used.push(free);
+            free
+        })
+        .collect()
 }
 
 impl Profile {
@@ -47,6 +122,23 @@ impl Profile {
         match self.account {
             AccountConfig::Gmail { .. } => "Gmail",
             AccountConfig::Outlook { .. } => "Outlook",
+        }
+    }
+
+    /// 界面上显示的简称：用户起的名字；否则是服务商，同一服务商有多个账号时用地址。
+    pub fn short_name(&self, profiles: &[Profile]) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            name.to_owned()
+        } else if profiles
+            .iter()
+            .filter(|p| p.provider() == self.provider())
+            .count()
+            > 1
+        {
+            self.account.address().to_owned()
+        } else {
+            self.provider().to_owned()
         }
     }
 
@@ -197,6 +289,8 @@ impl Profile {
             dir,
             signature: String::new(),
             aliases: Vec::new(),
+            name: String::new(),
+            color: None,
         })
     }
 }
@@ -220,7 +314,12 @@ fn is_inside(dir: &Path, root: &Path) -> bool {
 #[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Accounts {
     pub profiles: Vec<Profile>,
+    /// 旧版本的视图设置：单个账号的标识或 `ALL_MAILBOXES`。新版本只在没有 `hidden` 时读取它，
+    /// 写入时按 `hidden` 换算，降级到旧版本时大致保持同样的视图。
     pub active: Option<String>,
+    /// 合并视图中暂时不显示的账号。这些账号照常在后台同步和通知新邮件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Vec<String>>,
 }
 
 impl Accounts {
@@ -250,17 +349,31 @@ impl Accounts {
         }
     }
 
-    pub fn current(&self) -> Option<&Profile> {
-        self.profiles
+    /// 每个账号是否显示在邮件列表中，与 `profiles` 一一对应。至少显示一个账号。
+    pub fn shown(&self) -> Vec<bool> {
+        let hidden: Vec<String> = match (&self.hidden, self.active.as_deref()) {
+            (Some(hidden), _) => hidden.clone(),
+            // 旧版本只看一个账号时，其余账号算作隐藏。
+            (None, Some(active))
+                if active != ALL_MAILBOXES && self.profiles.iter().any(|p| p.key() == active) =>
+            {
+                self.profiles
+                    .iter()
+                    .map(Profile::key)
+                    .filter(|k| k != active)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let shown: Vec<bool> = self
+            .profiles
             .iter()
-            .find(|p| self.active.as_ref() == Some(&p.key()))
-    }
-
-    pub fn selected_profiles(&self) -> Vec<Profile> {
-        if self.active.as_deref() == Some(ALL_MAILBOXES) {
-            self.profiles.clone()
+            .map(|p| !hidden.contains(&p.key()))
+            .collect();
+        if shown.iter().any(|&s| s) {
+            shown
         } else {
-            self.current().cloned().into_iter().collect()
+            vec![true; self.profiles.len()]
         }
     }
 
@@ -268,10 +381,33 @@ impl Accounts {
         Self::update(&Self::path()?, &profile.key(), Some(profile))
     }
 
-    pub fn activate(key: &str) -> Result<Self, String> {
-        Self::update(&Self::path()?, key, None)
+    /// 保存邮件列表中显示哪些账号（与 `profiles` 一一对应）。
+    pub fn show(shown: &[bool]) -> Result<Self, String> {
+        Self::show_at(&Self::path()?, shown)
     }
 
+    fn show_at(path: &Path, shown: &[bool]) -> Result<Self, String> {
+        Self::edit(path, |all| {
+            if shown.len() != all.profiles.len() {
+                return Err(tr(
+                    "账号清单已在别处更改，请重试",
+                    "The account list changed elsewhere. Please try again",
+                )
+                .into());
+            }
+            all.hidden = Some(
+                all.profiles
+                    .iter()
+                    .zip(shown)
+                    .filter(|(_, shown)| !**shown)
+                    .map(|(p, _)| p.key())
+                    .collect(),
+            );
+            Ok(())
+        })
+    }
+
+    /// 添加或重新连接账号。刚连接的账号总是显示出来。
     fn update(path: &Path, key: &str, profile: Option<&Profile>) -> Result<Self, String> {
         Self::edit(path, |all| {
             if let Some(profile) = profile {
@@ -281,35 +417,64 @@ impl Accounts {
                 } else {
                     all.profiles.push(profile.clone())
                 }
-            } else if !(all.profiles.iter().any(|p| p.key() == key)
-                || key == ALL_MAILBOXES && all.profiles.len() >= 2)
-            {
+            } else if !all.profiles.iter().any(|p| p.key() == key) {
                 return Err(tr(
                     "此账号已从账号清单移除，请重新连接",
                     "This account was removed from the account list. Please connect it again",
                 )
                 .into());
             }
-            all.active = Some(key.to_owned());
+            let shown = all.shown();
+            all.hidden = Some(
+                all.profiles
+                    .iter()
+                    .zip(shown)
+                    .filter(|(p, shown)| !shown && p.key() != key)
+                    .map(|(p, _)| p.key())
+                    .collect(),
+            );
             Ok(())
         })
     }
 
-    /// 从清单中移除账号（由 `Profile::disconnect` 调用）。正在使用的账号被移除后改为清单中的
-    /// 第一个账号；“全部邮箱”视图在剩下不到两个账号时同样如此，没有账号时为空。
+    /// 从清单中移除账号（由 `Profile::disconnect` 调用）。剩下的账号都被隐藏时全部显示。
     fn remove_at(path: &Path, key: &str) -> Result<Self, String> {
         Self::edit(path, |all| {
+            let shown = all.shown();
+            let hidden = all
+                .profiles
+                .iter()
+                .zip(shown)
+                .filter(|(p, shown)| !shown && p.key() != key)
+                .map(|(p, _)| p.key())
+                .collect();
             all.profiles.retain(|p| p.key() != key);
-            let stale = match all.active.as_deref() {
-                Some(ALL_MAILBOXES) => all.profiles.len() < 2,
-                Some(active) => !all.profiles.iter().any(|p| p.key() == active),
-                None => false,
-            };
-            if stale {
-                all.active = all.profiles.first().map(Profile::key);
-            }
+            all.hidden = Some(hidden);
             Ok(())
         })
+    }
+
+    /// 写入前整理：去掉已不存在的隐藏账号，并按显示的账号换算旧版本的 `active`。
+    fn normalize(&mut self) {
+        let shown = self.shown();
+        let keys: Vec<String> = self.profiles.iter().map(Profile::key).collect();
+        if let Some(hidden) = &mut self.hidden {
+            hidden.retain(|k| keys.contains(k));
+            if shown.iter().all(|&s| s) {
+                hidden.clear();
+            }
+        }
+        let visible: Vec<&String> = keys
+            .iter()
+            .zip(&shown)
+            .filter(|(_, s)| **s)
+            .map(|(k, _)| k)
+            .collect();
+        self.active = match visible.as_slice() {
+            [] => None,
+            [one] => Some((*one).clone()),
+            _ => Some(ALL_MAILBOXES.to_owned()),
+        };
     }
 
     pub fn edit_profile(
@@ -342,6 +507,7 @@ impl Accounts {
         lock.lock().map_err(|e| e.to_string())?;
         let mut all = Self::read(path)?;
         change(&mut all)?;
+        all.normalize();
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(&mut temp, &all).map_err(|e| e.to_string())?;
         temp.flush()
@@ -374,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn account_registry_keeps_both_profiles_and_the_last_selection() {
+    fn account_registry_keeps_both_profiles_names_and_colors() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("accounts.json");
         let first =
@@ -382,21 +548,20 @@ mod tests {
         let mut second = Profile::form(true, "second@example.com", "application-id", "").unwrap();
         Accounts::update(&path, &first.key(), Some(&first)).unwrap();
         Accounts::update(&path, &second.key(), Some(&second)).unwrap();
+        Accounts::edit(&path, |all| {
+            all.profiles[1].name = "Work".into();
+            all.profiles[1].color = Some(4);
+            Ok(())
+        })
+        .unwrap();
+        // 重新连接只更新连接参数，保留简称和颜色。
         second.dir = tmp.path().join("changed");
         Accounts::update(&path, &second.key(), Some(&second)).unwrap();
-        Accounts::update(&path, &first.key(), None).unwrap();
         let restored = Accounts::read(&path).unwrap();
+        second.name = "Work".into();
+        second.color = Some(4);
         assert_eq!(restored.profiles, vec![first.clone(), second.clone()]);
-        assert_eq!(restored.current(), Some(&first));
-        assert_eq!(
-            restored.selected_profiles().as_slice(),
-            std::slice::from_ref(&first)
-        );
-        Accounts::update(&path, ALL_MAILBOXES, None).unwrap();
-        assert_eq!(
-            Accounts::read(&path).unwrap().selected_profiles(),
-            [first.clone(), second]
-        );
+        assert_eq!(restored.shown(), [true, true]);
         std::fs::write(&path, b"{").unwrap();
         assert!(Accounts::update(&path, &first.key(), None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
@@ -416,35 +581,91 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_active_account_selects_a_remaining_one() {
+    fn hidden_accounts_are_saved_and_never_hide_everything() {
         let (_tmp, path, p) = registry(&["a@example.com", "b@example.com", "c@example.com"]);
-        // 移除没有在用的账号：当前账号不变。
-        Accounts::update(&path, &p[0].key(), None).unwrap();
-        let all = Accounts::remove_at(&path, &p[2].key()).unwrap();
-        assert_eq!(all.profiles, [p[0].clone(), p[1].clone()]);
-        assert_eq!(all.active, Some(p[0].key()));
-        // 移除正在用的账号：改用剩下的第一个。
-        let all = Accounts::remove_at(&path, &p[0].key()).unwrap();
-        assert_eq!(all.active, Some(p[1].key()));
-        assert_eq!(Accounts::read(&path).unwrap(), all);
-        // 移除最后一个：清单和当前账号都为空。
-        let all = Accounts::remove_at(&path, &p[1].key()).unwrap();
-        assert!(all.profiles.is_empty() && all.active.is_none());
-        assert!(all.selected_profiles().is_empty());
-        // 再移除一次不报错。
-        assert_eq!(Accounts::remove_at(&path, &p[1].key()).unwrap(), all);
+        let all = Accounts::show_at(&path, &[false, true, false]).unwrap();
+        assert_eq!(all.shown(), [false, true, false]);
+        assert_eq!(all.active, Some(p[1].key()), "旧版本只看 b");
+        assert_eq!(Accounts::read(&path).unwrap().shown(), [false, true, false]);
+        let all = Accounts::show_at(&path, &[true, true, false]).unwrap();
+        assert_eq!(all.active.as_deref(), Some(ALL_MAILBOXES));
+        // 全部隐藏等于全部显示。
+        let all = Accounts::show_at(&path, &[false, false, false]).unwrap();
+        assert_eq!(all.shown(), [true, true, true]);
+        assert_eq!(all.hidden, Some(Vec::new()));
+        // 清单在别处变了：不按错位的序号保存。
+        assert!(Accounts::show_at(&path, &[true, false]).is_err());
     }
 
     #[test]
-    fn the_all_mailboxes_view_survives_only_while_two_accounts_remain() {
+    fn a_newly_connected_account_is_shown() {
+        let (tmp, path, p) = registry(&["a@example.com", "b@example.com"]);
+        Accounts::show_at(&path, &[false, true]).unwrap();
+        let c = Profile::form(
+            false,
+            "c@example.com",
+            "",
+            tmp.path().join("c").to_str().unwrap(),
+        )
+        .unwrap();
+        let all = Accounts::update(&path, &c.key(), Some(&c)).unwrap();
+        assert_eq!(all.shown(), [false, true, true]);
+        // 重新连接被隐藏的账号也会显示它。
+        let all = Accounts::update(&path, &p[0].key(), Some(&p[0])).unwrap();
+        assert_eq!(all.shown(), [true, true, true]);
+    }
+
+    #[test]
+    fn the_view_saved_by_an_older_version_is_migrated() {
         let (_tmp, path, p) = registry(&["a@example.com", "b@example.com", "c@example.com"]);
-        Accounts::update(&path, ALL_MAILBOXES, None).unwrap();
+        let mut old = Accounts::read(&path).unwrap();
+        old.hidden = None;
+        old.active = Some(p[1].key());
+        assert_eq!(old.shown(), [false, true, false]);
+        old.active = Some(ALL_MAILBOXES.into());
+        assert_eq!(old.shown(), [true, true, true]);
+        old.active = Some("gmail-gone@example.com".into());
+        assert_eq!(old.shown(), [true, true, true]);
+    }
+
+    #[test]
+    fn removing_an_account_keeps_the_others_hidden_or_shown() {
+        let (_tmp, path, p) = registry(&["a@example.com", "b@example.com", "c@example.com"]);
+        Accounts::show_at(&path, &[false, true, false]).unwrap();
+        let all = Accounts::remove_at(&path, &p[2].key()).unwrap();
+        assert_eq!(all.profiles, [p[0].clone(), p[1].clone()]);
+        assert_eq!(all.shown(), [false, true]);
+        assert_eq!(Accounts::read(&path).unwrap(), all);
+        // 移除唯一显示的账号：剩下的账号全部显示。
         let all = Accounts::remove_at(&path, &p[1].key()).unwrap();
-        assert_eq!(all.active.as_deref(), Some(ALL_MAILBOXES));
-        assert_eq!(all.selected_profiles(), [p[0].clone(), p[2].clone()]);
+        assert_eq!(all.shown(), [true]);
+        assert_eq!(all.active, Some(p[0].key()));
         let all = Accounts::remove_at(&path, &p[0].key()).unwrap();
-        assert_eq!(all.active, Some(p[2].key()));
-        assert_eq!(all.selected_profiles(), [p[2].clone()]);
+        assert!(all.profiles.is_empty() && all.active.is_none());
+        // 再移除一次不报错。
+        assert_eq!(Accounts::remove_at(&path, &p[0].key()).unwrap(), all);
+    }
+
+    #[test]
+    fn marks_use_provider_colors_names_and_avoid_clashes() {
+        let gmail = Profile::form(false, "me@gmail.com", "", "/tmp/g").unwrap();
+        let outlook = Profile::form(true, "me@outlook.com", "id", "/tmp/o").unwrap();
+        assert!(Mark::for_profiles(std::slice::from_ref(&gmail)).is_empty());
+        let marks = Mark::for_profiles(&[gmail.clone(), outlook.clone()]);
+        assert_eq!(marks[0].name, "Gmail");
+        assert_eq!(marks[0].color, PALETTE[1].0);
+        assert_eq!(marks[1].name, "Outlook");
+        assert_eq!(marks[1].color, PALETTE[0].0);
+        assert_eq!(marks[1].address, "me@outlook.com");
+        // 两个 Gmail：用地址区分，颜色不同；用户选的颜色优先，自动分配的颜色让开。
+        let mut second = Profile::form(false, "other@gmail.com", "", "/tmp/g2").unwrap();
+        second.color = Some(1);
+        second.name = " Personal ".into();
+        let profiles = [gmail, second, outlook];
+        assert_eq!(color_indexes(&profiles), [2, 1, 0]);
+        let marks = Mark::for_profiles(&profiles);
+        assert_eq!(marks[0].name, "me@gmail.com");
+        assert_eq!(marks[1].name, "Personal");
     }
 
     #[test]

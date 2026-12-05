@@ -1,7 +1,7 @@
 //! “设置”窗口：左侧列出各个设置项（邮箱账号、AI 设置），右侧显示所选的一项。
 //!
 //! 打开设置时暂停后台同步。更改邮箱账号会重新载入邮箱界面，所以只有打开前写信框已保存、
-//! 也没有进行中的同步或发送时，才能在“邮箱账号”中切换或连接账号。
+//! 也没有进行中的同步或发送时，才能在“邮箱账号”中连接账号或更改名称、颜色。
 
 use crate::account_panel::AccountPanel;
 use crate::accounts::{Accounts, Profile};
@@ -61,7 +61,6 @@ pub fn SettingsWindow(
     /// 读取账号清单失败时的错误。
     load_error: Option<String>,
     accounts: Accounts,
-    active: Option<String>,
     suggested: Option<Profile>,
     on_selected: EventHandler<Accounts>,
 ) -> Element {
@@ -85,7 +84,7 @@ pub fn SettingsWindow(
                     )}
                 }
             },
-            None => rsx! { AccountPanel { accounts, active, suggested, busy, on_selected } },
+            None => rsx! { AccountPanel { accounts, suggested, busy, on_selected } },
         },
         SettingsTab::Ai => rsx! { AiSettingsPanel { busy } },
         SettingsTab::General => rsx! { GeneralPanel {} },
