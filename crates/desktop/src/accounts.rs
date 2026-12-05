@@ -648,8 +648,11 @@ mod tests {
 
     #[test]
     fn marks_use_provider_colors_names_and_avoid_clashes() {
-        let gmail = Profile::form(false, "me@gmail.com", "", "/tmp/g").unwrap();
-        let outlook = Profile::form(true, "me@outlook.com", "id", "/tmp/o").unwrap();
+        // 缓存目录必须是绝对路径；"/tmp/…" 在 Windows 上不是。
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+        let gmail = Profile::form(false, "me@gmail.com", "", &dir("g")).unwrap();
+        let outlook = Profile::form(true, "me@outlook.com", "id", &dir("o")).unwrap();
         assert!(Mark::for_profiles(std::slice::from_ref(&gmail)).is_empty());
         let marks = Mark::for_profiles(&[gmail.clone(), outlook.clone()]);
         assert_eq!(marks[0].name, "Gmail");
@@ -658,7 +661,7 @@ mod tests {
         assert_eq!(marks[1].color, PALETTE[0].0);
         assert_eq!(marks[1].address, "me@outlook.com");
         // 两个 Gmail：用地址区分，颜色不同；用户选的颜色优先，自动分配的颜色让开。
-        let mut second = Profile::form(false, "other@gmail.com", "", "/tmp/g2").unwrap();
+        let mut second = Profile::form(false, "other@gmail.com", "", &dir("g2")).unwrap();
         second.color = Some(1);
         second.name = " Personal ".into();
         let profiles = [gmail, second, outlook];
