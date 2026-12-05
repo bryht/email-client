@@ -251,7 +251,7 @@ impl TimelinePlace {
     }
 
     /// 一封未读邮件的卡片底部滚入了时间线的可见区域（浏览到了这封邮件的底部）。
-    /// 卡片的可见事件可能先于时间线的 `onmounted` 到达，所以这里也先确认对话。
+    /// 检查可能先于时间线的 `onmounted` 完成，所以这里也先确认对话。
     fn saw_bottom(&mut self, conversation: Option<MessageKey>, key: MessageKey) {
         self.visit(conversation);
         if !self.kept_unread.contains(&key) && !self.bottom_seen.contains(&key) {
@@ -281,6 +281,32 @@ impl TimelinePlace {
         self.found = focus;
         fresh
     }
+}
+
+/// 找出卡片底部完整显示在时间线可见区域内的未读邮件，返回它们的 `data-key`。
+/// 隐藏的时间线（日历、文件夹区）没有布局，不算可见。等一帧，让刚渲染的标记先排好版。
+/// 不用 IntersectionObserver（Dioxus 的 `onvisible`）：在 WebKitGTK 中它会让网页进程在重建时间线后崩溃。
+const BOTTOMS_IN_VIEW_JS: &str = r#"
+await new Promise(resolve => requestAnimationFrame(() => resolve()));
+return [...document.querySelectorAll('.timeline .msg-end[data-key]')].filter(end => {
+  if (end.getClientRects().length === 0) return false;
+  const r = end.getBoundingClientRect();
+  const view = end.closest('.timeline').getBoundingClientRect();
+  return r.top >= view.top - 1 && r.bottom <= view.bottom + 1;
+}).map(end => end.dataset.key);
+"#;
+
+/// 时间线标记里的邮件标识：`来源序号:邮件 ID`。
+fn bottom_key(key: &MessageKey) -> String {
+    format!("{}:{}", key.source, key.id)
+}
+
+fn parse_bottom_key(text: &str) -> Option<MessageKey> {
+    let (source, id) = text.split_once(':')?;
+    Some(MessageKey {
+        source: source.parse().ok()?,
+        id: id.to_owned(),
+    })
 }
 
 /// 点击邮件正文（iframe）时，外层页面收不到点击事件，只能看到焦点落进了那个 iframe：
@@ -392,6 +418,46 @@ pub fn Timeline(props: TimelineProps) -> Element {
     use_effect(|| {
         document::eval(FRAME_FOCUS_JS);
     });
+    // 检查哪些未读邮件的底部在视野内。滚动时一次只查一次，查的期间又滚动了就再查一次。
+    let mut checking = use_signal(|| (false, false));
+    let check_bottoms = use_callback(move |conversation: Option<MessageKey>| {
+        if checking.peek().0 {
+            checking.write().1 = true;
+            return;
+        }
+        checking.set((true, false));
+        spawn(async move {
+            loop {
+                if let Ok(found) = document::eval(BOTTOMS_IN_VIEW_JS)
+                    .join::<Vec<String>>()
+                    .await
+                {
+                    for key in found.iter().filter_map(|k| parse_bottom_key(k)) {
+                        place.write().saw_bottom(conversation.clone(), key);
+                    }
+                }
+                if !checking.peek().1 {
+                    break;
+                }
+                checking.set((true, false));
+            }
+            checking.set((false, false));
+        });
+    });
+    // 未读邮件变化后（例如新邮件、标回未读的邮件），视野内的底部要重新检查。
+    let unread_here: Vec<MessageKey> = conv
+        .messages
+        .iter()
+        .filter(|&&i| props.unread.get(i).copied().unwrap_or(false))
+        .filter_map(|&i| props.keys.get(i).cloned())
+        .collect();
+    let check_conversation = conversation_key.clone();
+    use_effect(use_reactive!(|unread_here| {
+        let _ = unread_here;
+        if props.can_mark_read {
+            check_bottoms.call(check_conversation.clone());
+        }
+    }));
     let summary = if conv.threads.len() > 1 {
         t!(
             "{} 封邮件 · {} 个话题",
@@ -415,12 +481,27 @@ pub fn Timeline(props: TimelineProps) -> Element {
             RemoteImagesToggle { remote_images }
         }
         div { class: "timeline",
-            onscroll: move |event| place.write().top = event.scroll_top(),
-            onmounted: move |event| {
-                let top = place.write().enter(conversation_key.clone());
-                async move {
-                    if top > 0.0 {
-                        let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
+            onscroll: {
+                let conversation = conversation_key.clone();
+                move |event: ScrollEvent| {
+                    place.write().top = event.scroll_top();
+                    if props.can_mark_read {
+                        check_bottoms.call(conversation.clone());
+                    }
+                }
+            },
+            onmounted: {
+                let conversation = conversation_key.clone();
+                move |event: MountedEvent| {
+                    let top = place.write().enter(conversation.clone());
+                    let conversation = conversation.clone();
+                    async move {
+                        if top > 0.0 {
+                            let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
+                        }
+                        if props.can_mark_read {
+                            check_bottoms.call(conversation);
+                        }
                     }
                 }
             },
@@ -450,9 +531,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 只有收件箱中的来信有已读状态；自己发出的邮件不能标为未读。
                     let can_unread = props.can_mark_read && !unread && !mine && key.is_some();
                     let read_disabled = props.disabled || props.read_busy;
-                    let seen_key = key.clone().filter(|_| unread && props.can_mark_read);
+                    let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key);
                     let unread_key = key.clone();
-                    let seen_conversation = conversation_key.clone();
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
                     class.push_str(if mine { " mine" } else { " received" });
@@ -554,14 +634,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 }
                                 // 卡片底部的标记：滚入时间线的可见区域就算浏览到了这封邮件的底部，自动标为已读。
                                 // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
-                                if let Some(seen_key) = seen_key {
-                                    div { class: "msg-end", aria_hidden: "true",
-                                        onvisible: move |event| {
-                                            if event.is_intersecting().unwrap_or(false) {
-                                                place.write().saw_bottom(seen_conversation.clone(), seen_key.clone());
-                                            }
-                                        },
-                                    }
+                                if let Some(bottom) = bottom {
+                                    div { class: "msg-end", aria_hidden: "true", "data-key": "{bottom}" }
                                 }
                             }
                         }
@@ -670,6 +744,16 @@ mod tests {
         assert!(!place.has_seen());
         place.saw_bottom(key("a"), one.clone());
         assert_eq!(place.take_seen(), Some(one));
+    }
+
+    #[test]
+    fn bottom_keys_round_trip() {
+        let key = MessageKey {
+            source: 2,
+            id: "gm-1:2:3".into(),
+        };
+        assert_eq!(parse_bottom_key(&bottom_key(&key)), Some(key));
+        assert_eq!(parse_bottom_key("x:1"), None);
     }
 
     #[test]
