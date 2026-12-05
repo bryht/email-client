@@ -690,7 +690,7 @@ fn MailboxSession(
     // 切换原信会重建 MailboxView，联系人列表的位置属于当前邮箱。
     let contact_scroll_top = use_signal(|| 0.0);
     // 中间邮件列表的滚动位置和“只看纯文本”的邮件同理：点击邮件重建界面后接着原来的地方看。
-    let timeline_place = use_signal(inbox::TimelinePlace::default);
+    let mut timeline_place = use_signal(inbox::TimelinePlace::default);
     let plain_view = use_signal(std::collections::HashSet::<MessageKey>::new);
     // 搜索词、结果和从结果打开的原信放在这一层，切换原信重建界面时保留。
     let search_query = use_signal(String::new);
@@ -781,16 +781,21 @@ fn MailboxSession(
             .collect::<Vec<bool>>()
     });
     let managed = !profiles.is_empty();
-    let mark_read = use_callback(move |index: usize| {
-        if syncing() || dialog.peek().is_some() {
+    // 正在修改已读状态。与同步分开：自动标为已读发生在浏览时，不能让阅读区变为不可操作。
+    // 两者写同一个检查点，所以同步进行时不改，正在改时也不开始新的修改。
+    let mut marking = use_signal(|| false);
+    let set_read = use_callback(move |(index, read): (usize, bool)| {
+        if syncing() || marking() || dialog.peek().is_some() {
             return;
         }
-        let key = mail.peek().keys[index].clone();
+        let Some(key) = mail.peek().keys.get(index).cloned() else {
+            return;
+        };
         let source = collection.peek().sources[key.source].clone();
         let (Some(account), Some(dir)) = (source.account, source.directory) else {
             return;
         };
-        syncing.set(true);
+        marking.set(true);
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
@@ -798,7 +803,7 @@ fn MailboxSession(
                     mail_sync::credentials::KeyringStore::for_desktop_account(managed);
                 let result = account
                     .connection(credentials, LoginMode::Interactive)
-                    .and_then(|mut c| c.mark_read(&dir, &key.id));
+                    .and_then(|mut c| c.set_read(&dir, &key.id, read));
                 let _ = tx.send(result);
             });
             match rx.await {
@@ -806,19 +811,43 @@ fn MailboxSession(
                     read_revision += 1;
                     sync_status.set(None);
                 }
-                Ok(Err(e)) => {
-                    sync_status.set(Some(t!("标为已读失败：{e}", "Could not mark as read: {e}")))
-                }
+                Ok(Err(e)) => sync_status.set(Some(if read {
+                    t!("标为已读失败：{e}", "Could not mark as read: {e}")
+                } else {
+                    t!("标为未读失败：{e}", "Could not mark as unread: {e}")
+                })),
                 Err(_) => sync_status.set(Some(
-                    tr(
-                        "标为已读的后台任务意外结束",
-                        "Marking as read stopped unexpectedly",
-                    )
+                    if read {
+                        tr(
+                            "标为已读的后台任务意外结束",
+                            "Marking as read stopped unexpectedly",
+                        )
+                    } else {
+                        tr(
+                            "标为未读的后台任务意外结束",
+                            "Marking as unread stopped unexpectedly",
+                        )
+                    }
                     .into(),
                 )),
             }
-            syncing.set(false);
+            marking.set(false);
         });
+    });
+    // 浏览到底部的未读邮件逐封自动标为已读；同步或正在修改时等它结束再继续。
+    use_effect(move || {
+        let busy = syncing() || marking() || dialog().is_some();
+        if busy || !timeline_place.read().has_seen() {
+            return;
+        }
+        let Some(key) = timeline_place.write().take_seen() else {
+            return;
+        };
+        let index = mail.peek().keys.iter().position(|k| *k == key);
+        let (flags, _, _) = unread.peek().clone();
+        if let Some(index) = index.filter(|&i| flags.get(i).copied().unwrap_or(false)) {
+            set_read.call((index, true));
+        }
     });
     // 把文件夹区中的一封邮件移回收件箱：服务商确认后同步该邮箱并重新读取。
     let restore = use_callback(move |(key, anchor): (MessageKey, Option<MessageKey>)| {
@@ -1480,7 +1509,7 @@ fn MailboxSession(
     };
     let view = rsx! {
         MailboxView {
-            unread:flags, drafts: drafted(), read_error, on_read:move |index|mark_read.call(index),
+            unread:flags, drafts: drafted(), read_error, on_read:move |change|set_read.call(change), read_busy: marking(),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
@@ -1583,7 +1612,8 @@ fn MailboxView(
     unread: Vec<bool>,
     drafts: Vec<bool>,
     read_error: String,
-    on_read: EventHandler<usize>,
+    on_read: EventHandler<(usize, bool)>,
+    read_busy: bool,
     selected: usize,
     contact_scroll_top: Signal<f64>,
     timeline_place: Signal<inbox::TimelinePlace>,
@@ -2153,7 +2183,7 @@ fn MailboxView(
                     }),
                     on_translate: move |i: usize| translate.call(i),
                     on_analyze: move |i: usize| analyze.call(i),
-                    unread:unread.clone(), on_read, can_mark_read:can_sync,
+                    unread:unread.clone(), on_read, read_busy, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
                     keys: keys.clone(),
