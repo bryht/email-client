@@ -4,7 +4,9 @@
 //! 用户给出决定后，[`Assistant::draft`] 生成回信草稿；
 //! 用户再改选项时，[`Assistant::revise`] 以当前草稿（含手改内容）为基础整篇改写，
 //! 并返回修改对比，由用户决定是否采用。
-//! 阅读时可用 [`Assistant::translate`] 把来信正文逐段译成界面语言。
+//! 阅读时可用 [`Assistant::translate`] 把来信正文逐段译成界面语言，
+//! 用 [`Assistant::extract_events`] 只提取来信中的日程，
+//! 或用 [`Assistant::run_instruction`] 按用户自己写的说明处理来信。
 //!
 //! 模型通过 [`Backend`] 调用。主要实现是 [`cli::CliBackend`]，
 //! 它在隔离条件下调用用户本机安装的 Claude Code、Codex 或 Ollama；
@@ -107,6 +109,26 @@ impl<B: Backend> Assistant<B> {
         let prompt = prompt::analyze(email, &self.ui_lang);
         let value = self.backend.complete(&prompt)?;
         parse::analysis(value, email)
+    }
+
+    /// 只提取来信中可以加入日历的日程（“生成日程”）。
+    pub fn extract_events(&self, email: &Email) -> Result<Vec<EventProposal>, AiError> {
+        let prompt = prompt::events(email, &self.ui_lang);
+        let value = self.backend.complete(&prompt)?;
+        parse::events(value, email)
+    }
+
+    /// 按用户自己写的说明处理来信，返回一段文字（用于自定义的邮件操作）。
+    pub fn run_instruction(&self, email: &Email, instruction: &str) -> Result<String, AiError> {
+        if instruction.trim().is_empty() {
+            return Err(AiError::Config(
+                mail_core::i18n::tr("这个操作还没有写说明", "This action has no instruction yet")
+                    .into(),
+            ));
+        }
+        let prompt = prompt::instruction(email, &self.ui_lang, instruction);
+        let value = self.backend.complete(&prompt)?;
+        parse::instruction(value)
     }
 
     /// 按用户的决定生成回信草稿。

@@ -295,6 +295,20 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .ai-translate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ai-translate .ghost.small, .ai-panel .ai-actions .ghost.small { display: inline-flex; align-items: center; gap: 5px; }
 
+/* ───────────── 邮件操作（“生成日程”、自定义操作的结果和设置） ───────────── */
+.action-result .ai-head .ghost.small { height: 26px; padding: 0 9px; align-self: center; }
+.ghost.small.icon-only { padding: 0 5px; }
+.action-text { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; user-select: text; }
+.action-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.action-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.action-item .ai-note { margin: 4px 0 0; line-height: 1.5; }
+.action-item label { margin: 10px 0 0; }
+.action-item textarea { resize: vertical; min-height: 60px; font: inherit; }
+.action-row { display: flex; align-items: center; gap: 6px; }
+.action-row .ghost.small { align-self: center; min-width: 28px; }
+.ghost.small.danger { color: var(--danger); }
+.settings-body .action-list + .ai-actions { margin-top: 12px; }
+
 /* ───────────── 翻译 ───────────── */
 .translate-note { display: flex; align-items: center; gap: 6px; }
 .translate-note .icon { flex: none; }

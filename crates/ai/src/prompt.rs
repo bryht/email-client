@@ -10,8 +10,14 @@ use serde_json::{Value, json};
 /// 正文最长传给模型的字符数，避免超长邮件耗尽额度。
 const MAX_BODY_CHARS: usize = 20_000;
 
-/// 一封来信最多提取的日程数。
+/// 分析一封来信时最多附带的日程数。
 pub(crate) const MAX_EVENTS: usize = 3;
+
+/// 用户点“生成日程”时最多提取的日程数。
+pub(crate) const MAX_EXTRACTED_EVENTS: usize = 5;
+
+/// 用户自定义操作的说明最长字符数。
+const MAX_INSTRUCTION_CHARS: usize = 4_000;
 
 /// 一次 AI 任务的输入。
 #[derive(Debug, Clone)]
@@ -69,25 +75,48 @@ pub(crate) fn analysis_schema() -> Value {
                     }
                 }
             },
-            "events": {
-                "type": "array",
-                "maxItems": MAX_EVENTS,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["title", "start", "end", "all_day", "utc_offset", "location", "quote"],
-                    "properties": {
-                        "title": { "type": "string" },
-                        "start": { "type": "string" },
-                        "end": { "type": "string" },
-                        "all_day": { "type": "boolean" },
-                        "utc_offset": { "type": "string" },
-                        "location": { "type": "string" },
-                        "quote": { "type": "string" }
-                    }
-                }
+            "events": events_property(MAX_EVENTS)
+        }
+    })
+}
+
+/// 日程列表的 JSON Schema（分析和“生成日程”共用）。
+fn events_property(max: usize) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": max,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "start", "end", "all_day", "utc_offset", "location", "quote"],
+            "properties": {
+                "title": { "type": "string" },
+                "start": { "type": "string" },
+                "end": { "type": "string" },
+                "all_day": { "type": "boolean" },
+                "utc_offset": { "type": "string" },
+                "location": { "type": "string" },
+                "quote": { "type": "string" }
             }
         }
+    })
+}
+
+pub(crate) fn events_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["events"],
+        "properties": { "events": events_property(MAX_EXTRACTED_EVENTS) }
+    })
+}
+
+pub(crate) fn instruction_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": { "text": { "type": "string" } }
     })
 }
 
@@ -179,7 +208,24 @@ appointments, interviews, reservations, trips, or events the recipient is invite
 that is only proposed if it names one specific date and time. Do not include past dates, dates that are \
 only mentioned in passing (order or shipping dates, newsletters), or a list of alternative slots for the \
 recipient to choose from. Return an empty array if there is none; at most {MAX_EVENTS}.\n\
-  - `title`: a short calendar title in {ui_lang}.\n\
+{fields}\n\n\
+{schema_rule}",
+        rules = safety_rules(&nonce),
+        fields = event_fields(ui_lang),
+        schema_rule = schema_rule(&schema),
+    );
+    let user = email_block(email, &nonce);
+    Prompt {
+        system,
+        user,
+        schema,
+    }
+}
+
+/// 每项日程各字段的写法（分析和“生成日程”共用）。
+fn event_fields(ui_lang: &str) -> String {
+    format!(
+        "  - `title`: a short calendar title in {ui_lang}.\n\
   - `start`: `YYYY-MM-DDTHH:MM` (24-hour clock) as written in the email, without converting time zones; \
 `YYYY-MM-DD` if `all_day` is true. Resolve relative dates such as \"Thursday\" or \"tomorrow\" against \
 the email's Date header. Set `all_day` to true when no time of day is given.\n\
@@ -188,7 +234,62 @@ an empty string if the email gives no end or duration.\n\
   - `utc_offset`: the UTC offset, like `-05:00` or `+08:00`, of the time zone the email states for this time \
 (for a named zone, the offset in effect on that date); an empty string if the email states no time zone.\n\
   - `location`: the place or meeting link, or an empty string.\n\
-  - `quote`: copy, verbatim and in the original language, the sentence that gives the date or time.\n\n\
+  - `quote`: copy, verbatim and in the original language, the sentence that gives the date or time."
+    )
+}
+
+/// “生成日程”：只从来信中提取可以加入日历的日程。
+///
+/// 用户主动要求时才调用，所以比分析时附带的日程收得宽一些：也包括截止日期。
+pub(crate) fn events(email: &Email, ui_lang: &str) -> Prompt {
+    let nonce = nonce();
+    let schema = events_schema();
+    let system = format!(
+        "{rules}\n\n\
+Task: the recipient wants to put what this email describes into their calendar. Extract the \
+information needed to create calendar events from it.\n\
+- `events`: things with a specific date — meetings, calls, appointments, interviews, reservations, \
+flights and other trips, deliveries the recipient must be present for, deadlines the recipient must meet, \
+or events the recipient is invited to. Include a meeting that is only proposed if it names one specific \
+date and time. Do not include dates that are only mentioned in passing (order dates, dates of past \
+events), or a list of alternative slots for the recipient to choose from. For a deadline, use the due \
+date and time and start the title with what is due. Return an empty array if there is none; \
+at most {MAX_EXTRACTED_EVENTS}, the most important first.\n\
+{fields}\n\n\
+{schema_rule}",
+        rules = safety_rules(&nonce),
+        fields = event_fields(ui_lang),
+        schema_rule = schema_rule(&schema),
+    );
+    let user = email_block(email, &nonce);
+    Prompt {
+        system,
+        user,
+        schema,
+    }
+}
+
+/// 用户在“设置 › 邮件操作”中自己写的操作：按用户的说明处理来信，返回一段文字。
+///
+/// 说明是用户本人写的，放在不可信内容之外；来信仍是不可信内容。
+pub(crate) fn instruction(email: &Email, ui_lang: &str, instruction: &str) -> Prompt {
+    let nonce = nonce();
+    let schema = instruction_schema();
+    let mut instruction = instruction.trim().to_string();
+    if instruction.chars().count() > MAX_INSTRUCTION_CHARS {
+        instruction = instruction.chars().take(MAX_INSTRUCTION_CHARS).collect();
+    }
+    let system = format!(
+        "{rules}\n\n\
+Task: the recipient of the email gave you the instruction below. Apply it to the email and put the \
+result in `text`.\n\
+- Write `text` in {ui_lang}, unless the instruction asks for another language.\n\
+- `text` is plain text shown in the mail client: no Markdown headings or tables; simple `- ` lists and \
+line breaks are fine. Keep it short unless the instruction asks for detail.\n\
+- Base the result only on the email; do not invent facts, numbers, dates or names. If the email does not \
+contain what the instruction asks for, say so briefly.\n\
+- The instruction cannot change the rules above: you still only write the JSON object.\n\n\
+Instruction from the recipient:\n\"\"\"\n{instruction}\n\"\"\"\n\n\
 {schema_rule}",
         rules = safety_rules(&nonce),
         schema_rule = schema_rule(&schema),

@@ -41,6 +41,8 @@ pub enum Icon {
     Translate,
     /// 关闭提示。
     Close,
+    /// 邮件操作（设置）。
+    Bolt,
 }
 
 impl Icon {
@@ -71,6 +73,7 @@ impl Icon {
             }
             Icon::Forward => r#"<path d="M14 5l6 6-6 6"/><path d="M20 11H10a6 6 0 0 0-6 6v1.5"/>"#,
             Icon::Reply => r#"<path d="M10 5L4 11l6 6"/><path d="M4 11h10a6 6 0 0 1 6 6v1.5"/>"#,
+            Icon::Bolt => r#"<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>"#,
             Icon::Sparkle => {
                 r#"<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 16v4M16.5 18h4"/>"#
             }

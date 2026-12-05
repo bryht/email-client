@@ -26,6 +26,7 @@ macro_rules! t {
 mod account_panel;
 mod account_view;
 mod accounts;
+mod actions;
 mod ai_panel;
 mod ai_settings;
 mod calendar;
@@ -1994,6 +1995,27 @@ fn MailboxView(
             }
         }
     });
+    // 运行“生成日程”或自定义操作：结果显示在这封邮件下面，所以先让它成为当前邮件。
+    let run_action = use_callback({
+        let keys = keys.clone();
+        let emails = emails.clone();
+        move |(i, action): (usize, actions::MessageAction)| {
+            if let (Some(key), Some(email)) = (keys.get(i), emails.get(i)) {
+                actions::start(
+                    key.clone(),
+                    email.clone(),
+                    action,
+                    AiSettings {
+                        conn: ai_settings::CURRENT(),
+                        ..args.ai.clone()
+                    },
+                );
+            }
+            if i != active {
+                navigate.call((i, Navigate::Message));
+            }
+        }
+    });
     let mut last_tick = use_signal(|| background_tick);
     use_effect(use_reactive!(|(background_tick, syncing)| {
         if *last_tick.peek() == background_tick {
@@ -2189,9 +2211,18 @@ fn MailboxView(
                             mailbox_dir: session.peek().directory.clone(),
                             managed,
                         }
+                        actions::ActionResults {
+                            message: current.clone(),
+                            email: ai_email.clone(),
+                            settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() },
+                            account: session.peek().account.clone(),
+                            mailbox_dir: session.peek().directory.clone(),
+                            managed,
+                        }
                     }),
                     on_translate: move |i: usize| translate.call(i),
                     on_analyze: move |i: usize| analyze.call(i),
+                    on_action: move |(i, action)| run_action.call((i, action)),
                     unread:unread.clone(), on_read, read_busy, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
