@@ -432,7 +432,7 @@ fn GoogleClientFields(
                     {tr("打开 Google Cloud 控制台", "Open Google Cloud Console")} }
             }
             li { {tr("填写客户端 ID 和密钥，或选择下载的 JSON 文件。", "Enter its client ID and secret, or choose the JSON file you downloaded.")} }
-            li { {tr("点“连接”，在浏览器中授予 Gmail 和只读日历权限。", "Select Connect, then grant Gmail and read-only calendar access in your browser.")} }
+            li { {tr("点“连接”，在浏览器中授予 Gmail 和日历权限（读取全部日历，并把邮件中的日程加入主日历）。", "Select Connect, then grant Gmail and calendar access in your browser (read every calendar and add events from mail to the primary calendar).")} }
         }
         div { class: "segmented", role: "radiogroup", aria_label: tr("客户端信息", "Client details"),
             for (mode, text) in [(GoogleInput::Manual, tr("填写 ID 和密钥", "Enter ID and secret")), (GoogleInput::File, tr("使用 JSON 文件", "Use JSON file"))] {
