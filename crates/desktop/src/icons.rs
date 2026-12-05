@@ -27,6 +27,16 @@ pub enum Icon {
     Outgoing,
     /// 收到的邮件。
     Incoming,
+    Plus,
+    Back,
+    /// 应用专用密码、API 密钥。
+    Key,
+    /// 本机运行（Ollama 等）。
+    Computer,
+    /// 命令行工具（Claude Code）。
+    Terminal,
+    /// 网络接口。
+    Globe,
 }
 
 impl Icon {
@@ -78,6 +88,20 @@ impl Icon {
             }
             Icon::Outgoing => r#"<path d="M7 17L17 7"/><path d="M9 7h8v8"/>"#,
             Icon::Incoming => r#"<path d="M17 7L7 17"/><path d="M15 17H7V9"/>"#,
+            Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+            Icon::Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
+            Icon::Key => {
+                r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>"#
+            }
+            Icon::Computer => {
+                r#"<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>"#
+            }
+            Icon::Terminal => {
+                r#"<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/>"#
+            }
+            Icon::Globe => {
+                r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/>"#
+            }
         }
     }
 

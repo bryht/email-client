@@ -22,6 +22,15 @@ pub fn route(url: &str) -> bool {
     true
 }
 
+/// 在系统默认浏览器中打开设置里的帮助链接（如 Google Cloud 控制台）。放到后台线程，避免卡住界面。
+pub fn open_external(url: &'static str) {
+    std::thread::spawn(move || {
+        if let Err(e) = webbrowser::open(url) {
+            eprintln!("Could not open the link in the browser: {e}");
+        }
+    });
+}
+
 /// 是否为外部网页地址。应用自己的页面在 Windows 上以 `http://dioxus.` 开头，不算外部链接。
 fn is_web_link(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();

@@ -1,8 +1,109 @@
+//! “设置 › 邮箱账号”：上方是已连接的账号，下方的“添加邮箱账号”按步骤进行：
+//! 先选服务商，再只填写这个服务商需要的内容；不常用的选项收在“高级选项”里。
+
 use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
+use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use dioxus::prelude::*;
 use mail_sync::account::{AccountConfig, GoogleClient};
 use mail_sync::credentials::KeyringStore;
+
+/// 添加账号时可选的服务商。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    /// Google OAuth：邮件和日历。
+    Google,
+    Outlook,
+    /// Gmail 应用专用密码：只有邮件。
+    GmailPassword,
+}
+
+impl Provider {
+    const ALL: [Provider; 3] = [Provider::Google, Provider::Outlook, Provider::GmailPassword];
+
+    fn of(account: &AccountConfig) -> Self {
+        match account {
+            AccountConfig::Outlook { .. } => Provider::Outlook,
+            AccountConfig::Gmail {
+                google_oauth: false,
+                ..
+            } => Provider::GmailPassword,
+            AccountConfig::Gmail { .. } => Provider::Google,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Provider::Google => tr("Google（邮箱和日历）", "Google (mail and calendar)"),
+            Provider::Outlook => "Outlook / Microsoft 365",
+            Provider::GmailPassword => tr("Gmail（应用专用密码）", "Gmail (app password)"),
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Provider::Google => tr(
+                "Gmail 和 Google Workspace，同时显示 Google 日历。需要你自己的 Google Cloud OAuth 客户端，在浏览器中授权。",
+                "Gmail and Google Workspace, with Google Calendar. Uses your own Google Cloud OAuth client; you sign in through your browser.",
+            ),
+            Provider::Outlook => tr(
+                "Outlook.com、Hotmail、Live 以及工作或学校账号。在浏览器中登录即可。",
+                "Outlook.com, Hotmail, Live, and work or school accounts. Just sign in through your browser.",
+            ),
+            Provider::GmailPassword => tr(
+                "只收发邮件。使用 Google 账号中生成的应用专用密码，需要先开启两步验证。",
+                "Mail only. Uses an app password from your Google Account, which needs 2-Step Verification.",
+            ),
+        }
+    }
+
+    /// 选项卡片左侧的标记（不使用服务商的商标图案）。
+    fn badge(self) -> Element {
+        match self {
+            Provider::Google => {
+                rsx! { span { class: "choice-badge google", aria_hidden: "true", "G" } }
+            }
+            Provider::Outlook => {
+                rsx! { span { class: "choice-badge outlook", aria_hidden: "true", "O" } }
+            }
+            Provider::GmailPassword => {
+                rsx! { span { class: "choice-badge gmail", aria_hidden: "true", Glyph { icon: Icon::Key } } }
+            }
+        }
+    }
+
+    fn is_google(self) -> bool {
+        self != Provider::Outlook
+    }
+
+    /// 由常见的个人邮箱域名猜服务商；猜不出（例如自己的域名）时为空。
+    fn guess(address: &str) -> Option<Self> {
+        let domain = address.trim().rsplit_once('@')?.1.to_ascii_lowercase();
+        let first = domain.split('.').next().unwrap_or_default();
+        if matches!(domain.as_str(), "gmail.com" | "googlemail.com") {
+            Some(Provider::Google)
+        } else if matches!(
+            first,
+            "outlook" | "hotmail" | "live" | "msn" | "windowslive"
+        ) && domain.contains('.')
+        {
+            Some(Provider::Outlook)
+        } else {
+            None
+        }
+    }
+}
+
+/// 账号列表与添加流程之间的切换。
+#[derive(Clone, PartialEq, Debug)]
+enum View {
+    List,
+    Add {
+        /// 重新连接的账号，或命令行 `--account` 指定、尚未保存的账号。
+        source: Option<Profile>,
+        reconnect: bool,
+    },
+}
 
 #[component]
 pub fn AccountPanel(
@@ -13,64 +114,168 @@ pub fn AccountPanel(
     busy: Signal<bool>,
     on_selected: EventHandler<Accounts>,
 ) -> Element {
-    let mut source = use_signal(|| suggested);
-    let mut form_version = use_signal(|| 0u64);
+    let empty = accounts.profiles.is_empty();
+    let mut view = use_signal(|| match (&suggested, empty) {
+        (Some(_), _) | (None, true) => View::Add {
+            source: suggested.clone(),
+            reconnect: false,
+        },
+        _ => View::List,
+    });
     let mut error = use_signal(|| None::<String>);
     // 正在确认是否断开的账号。
     let mut disconnecting = use_signal(|| None::<String>);
-    let form = rsx! { AccountForm {key:"{form_version}",source:source(),busy,error,on_selected} };
+
+    if let View::Add { source, reconnect } = view() {
+        return rsx! {
+            AddFlow { source, reconnect, can_cancel: !empty, busy, error, on_selected,
+                on_cancel: move |_| { error.set(None); view.set(View::List); } }
+        };
+    }
     rsx! {
-                if accounts.profiles.len() >= 2 {
-                    div { class:"account-item",
-                        span { {tr("全部邮箱", "All mailboxes")} }
-                        if active.as_deref()==Some(ALL_MAILBOXES) {
-                            span { class:"ai-note", {tr("当前视图", "Current view")} }
+        p { class: "ai-note settings-intro", {tr(
+            "已连接的邮箱会定时同步。可以设置每个账号的签名和别名，或在登录失效时重新连接。",
+            "Connected mailboxes sync in the background. Set a signature and aliases for each one, or reconnect when its sign-in expires.",
+        )} }
+        div { class: "settings-cards",
+            if accounts.profiles.len() >= 2 {
+                div { class: if active.as_deref() == Some(ALL_MAILBOXES) { "settings-card current" } else { "settings-card" },
+                    div { class: "card-main",
+                        span { class: "card-avatar all", aria_hidden: "true", Glyph { icon: Icon::Mail } }
+                        span { class: "card-text",
+                            strong { {tr("全部邮箱", "All mailboxes")} }
+                            small { {tr("把各账号的往来合并到同一条时间线", "Combine every account into one timeline")} }
+                        }
+                        if active.as_deref() == Some(ALL_MAILBOXES) {
+                            span { class: "card-badge", {tr("当前视图", "Current view")} }
                         } else {
-                            button { class:"ghost small", disabled:busy(), onclick:move |_| {
-                                match Accounts::activate(ALL_MAILBOXES) {Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
+                            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+                                match Accounts::activate(ALL_MAILBOXES) { Ok(all) => on_selected.call(all), Err(e) => error.set(Some(e)) }
                             }, {tr("查看全部邮箱", "View all mailboxes")} }
                         }
                     }
                 }
-                for profile in accounts.profiles {
-                  div { class:"account-entry", key:"{profile.key()}",
-                    div { class:"account-item",
-                        span {
-                            "{profile.account.address()}"
-                            small {class:"account-provider", "{profile.provider()}"}
+            }
+            for profile in accounts.profiles {
+                div { class: if active.as_ref() == Some(&profile.key()) { "settings-card current" } else { "settings-card" }, key: "{profile.key()}",
+                    div { class: "card-main",
+                        span { class: "card-avatar", aria_hidden: "true",
+                            {profile.account.address().chars().next().unwrap_or('?').to_uppercase().to_string()} }
+                        span { class: "card-text",
+                            strong { "{profile.account.address()}" }
+                            small { "{Provider::of(&profile.account).name()}" }
                         }
-                        if active.as_ref()==Some(&profile.key()) {
-                            span { class:"ai-note", {tr("当前邮箱", "Current mailbox")} }
+                        if active.as_ref() == Some(&profile.key()) {
+                            span { class: "card-badge", {tr("当前邮箱", "Current mailbox")} }
                         } else {
-                            button { class:"ghost small", disabled:busy(), onclick:{
-                                let p=profile.clone();
-                                move |_| match Accounts::activate(&p.key()){Ok(all)=>on_selected.call(all),Err(e)=>error.set(Some(e))}
-                            },{tr("切换", "Switch")} }
+                            button { class: "ghost small", disabled: busy(), onclick: {
+                                let p = profile.clone();
+                                move |_| match Accounts::activate(&p.key()) { Ok(all) => on_selected.call(all), Err(e) => error.set(Some(e)) }
+                            }, {tr("切换", "Switch")} }
                         }
+                    }
+                    div { class: "card-actions",
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
-                        button { class:"ghost small", disabled:busy(), onclick:{
-                            let p=profile.clone();
-                            move |_| {
-                                source.set(Some(p.clone()));
-                                form_version+=1;
-                                error.set(None);
-                            }
-                        }, {tr("重新连接", "Reconnect")} }
-                        button { class:"ghost small disconnect-trigger", disabled:busy(),
+                        button { class: "link-button", disabled: busy(),
+                            aria_label: t!("重新连接 {}", "Reconnect {}", profile.account.address()),
+                            onclick: {
+                                let p = profile.clone();
+                                move |_| {
+                                    error.set(None);
+                                    view.set(View::Add { source: Some(p.clone()), reconnect: true });
+                                }
+                            }, {tr("重新连接", "Reconnect")} }
+                        button { class: "link-button disconnect-trigger", disabled: busy(),
                             aria_label: t!("断开 {} 的连接", "Disconnect {}", profile.account.address()),
-                            onclick:{
-                                let key=profile.key();
+                            onclick: {
+                                let key = profile.key();
                                 move |_| disconnecting.set(Some(key.clone()))
                             }, {tr("断开连接", "Disconnect")} }
                     }
-                    if disconnecting().as_ref()==Some(&profile.key()) {
+                    if disconnecting().as_ref() == Some(&profile.key()) {
                         DisconnectConfirm { profile: profile.clone(), busy, on_selected,
                             on_cancel: move |_| disconnecting.set(None) }
                     }
-                  }
                 }
-                {form}
+            }
+            button { class: "add-card", disabled: busy(), onclick: move |_| {
+                    error.set(None);
+                    view.set(View::Add { source: None, reconnect: false });
+                },
+                Glyph { icon: Icon::Plus }
+                {tr("添加邮箱账号", "Add mail account")}
+            }
+        }
+        if let Some(message) = error() { p { class: "send-status error", role: "alert", "{message}" } }
+    }
+}
+
+/// 添加或重新连接账号：第一步选服务商，第二步填写该服务商需要的内容。
+#[component]
+fn AddFlow(
+    source: Option<Profile>,
+    reconnect: bool,
+    /// 已有账号时可以返回账号列表。
+    can_cancel: bool,
+    busy: Signal<bool>,
+    error: Signal<Option<String>>,
+    on_selected: EventHandler<Accounts>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let mut provider = use_signal(|| source.as_ref().map(|p| Provider::of(&p.account)));
+    let address = use_signal(|| {
+        source
+            .as_ref()
+            .map(|p| p.account.address().to_owned())
+            .unwrap_or_default()
+    });
+    let mut error = error;
+    let title = match (reconnect, provider()) {
+        (true, _) => t!("重新连接 {}", "Reconnect {}", address.peek()),
+        (false, None) => tr("添加邮箱账号", "Add mail account").to_owned(),
+        (false, Some(p)) => t!("连接 {}", "Connect {}", p.name()),
+    };
+    let can_go_back = provider().is_some() || can_cancel;
+    rsx! {
+        div { class: "flow",
+            div { class: "flow-head",
+                if can_go_back {
+                    button { class: "ghost small icon-button", r#type: "button", disabled: busy(),
+                        aria_label: tr("返回", "Back"),
+                        onclick: move |_| {
+                            error.set(None);
+                            if provider().is_some() { provider.set(None) } else { on_cancel.call(()) }
+                        },
+                        Glyph { icon: Icon::Back }
+                    }
+                }
+                h4 { "{title}" }
+            }
+            match provider() {
+                None => rsx! {
+                    p { class: "ai-note", {tr("选择你的邮箱服务：", "Choose your email provider:")} }
+                    div { class: "choice-list",
+                        for p in Provider::ALL {
+                            button { class: "choice-card", r#type: "button", key: "{p:?}",
+                                aria_label: p.name(), aria_describedby: "provider-{p:?}",
+                                onclick: move |_| { error.set(None); provider.set(Some(p)); },
+                                {p.badge()}
+                                span { class: "choice-text",
+                                    strong { "{p.name()}" }
+                                    span { id: "provider-{p:?}", "{p.summary()}" }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(p) => rsx! {
+                    AccountForm { key: "{p:?}", provider: p, source: source.clone(), address, busy, error, on_selected,
+                        on_provider: move |p| { error.set(None); provider.set(Some(p)); },
+                        on_cancel: can_cancel.then_some(on_cancel) }
+                },
+            }
+        }
     }
 }
 
@@ -206,32 +411,88 @@ fn ProfileSetting(
     }
 }
 
+/// Google OAuth 客户端：操作步骤，以及“ID 和密钥”或“JSON 文件”两种填写方式。
+#[component]
+fn GoogleClientFields(
+    google_input: Signal<GoogleInput>,
+    google_json: Signal<String>,
+    password_version: Signal<u64>,
+) -> Element {
+    let mut google_input = google_input;
+    let mut google_json = google_json;
+    rsx! {
+        ol { class: "setup-steps",
+            li {
+                {tr(
+                    "在 Google Cloud 中启用 Gmail API 和 Google Calendar API，并创建“桌面应用”类型的 OAuth 客户端。",
+                    "In Google Cloud, turn on the Gmail API and Google Calendar API, and create an OAuth client of type “Desktop app”.",
+                )}
+                " "
+                button { class: "link-button", r#type: "button", onclick: move |_| crate::links::open_external(GOOGLE_CONSOLE),
+                    {tr("打开 Google Cloud 控制台", "Open Google Cloud Console")} }
+            }
+            li { {tr("填写客户端 ID 和密钥，或选择下载的 JSON 文件。", "Enter its client ID and secret, or choose the JSON file you downloaded.")} }
+            li { {tr("点“连接”，在浏览器中授予 Gmail 和日历权限（读取全部日历，并把邮件中的日程加入主日历）。", "Select Connect, then grant Gmail and calendar access in your browser (read every calendar and add events from mail to the primary calendar).")} }
+        }
+        div { class: "segmented", role: "radiogroup", aria_label: tr("客户端信息", "Client details"),
+            for (mode, text) in [(GoogleInput::Manual, tr("填写 ID 和密钥", "Enter ID and secret")), (GoogleInput::File, tr("使用 JSON 文件", "Use JSON file"))] {
+                button { key: "{mode:?}", r#type: "button", role: "radio",
+                    class: if google_input() == mode { "active" } else { "" },
+                    aria_checked: if google_input() == mode { "true" } else { "false" },
+                    onclick: move |_| google_input.set(mode),
+                    "{text}" }
+            }
+        }
+        if google_input() == GoogleInput::Manual {
+            label { {tr("客户端 ID", "Client ID")}
+                input { name: "google_client_id", autocomplete: "off", spellcheck: false, placeholder: "…apps.googleusercontent.com" }
+            }
+            label { {tr("客户端密钥", "Client secret")}
+                input { key: "{password_version}", name: "google_client_secret", r#type: "password", autocomplete: "off" }
+            }
+        } else {
+            label { {tr("下载的客户端 JSON 文件", "Downloaded client JSON file")}
+                input { name: "google_client", r#type: "file", accept: ".json", onchange: move |e| {
+                    if let Some(file) = e.files().first() {
+                        google_json.set(file.path().to_string_lossy().into_owned());
+                    }
+                } }
+            }
+            label { {tr("或粘贴文件路径", "Or paste its path")}
+                input { key: "{google_json}", name: "google_client_path", spellcheck: false,
+                    placeholder: "client_secret_….json", initial_value: google_json() }
+            }
+        }
+    }
+}
+
+/// Google OAuth 客户端的两种填写方式。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GoogleInput {
+    Manual,
+    File,
+}
+
+const GOOGLE_CONSOLE: &str = "https://console.cloud.google.com/apis/credentials";
+const GOOGLE_APP_PASSWORDS: &str = "https://myaccount.google.com/apppasswords";
+
 #[component]
 fn AccountForm(
+    provider: Provider,
     source: Option<Profile>,
+    /// 邮箱地址；切换服务商时保留已填写的内容。
+    address: Signal<String>,
     mut busy: Signal<bool>,
     mut error: Signal<Option<String>>,
     on_selected: EventHandler<Accounts>,
+    /// 地址看起来属于另一个服务商时，用户可以一键改选。
+    on_provider: EventHandler<Provider>,
+    on_cancel: Option<EventHandler<()>>,
 ) -> Element {
     let source = use_signal(|| source);
-    let mut provider = use_signal(|| match source.peek().as_ref().map(|p| &p.account) {
-        Some(AccountConfig::Outlook { .. }) => "outlook",
-        Some(AccountConfig::Gmail {
-            google_oauth: false,
-            ..
-        }) => "gmail",
-        _ => "google",
-    });
-    let outlook = move || provider() == "outlook";
-    let mut google_json = use_signal(String::new);
-    let mut address = use_signal(|| {
-        source
-            .peek()
-            .as_ref()
-            .map(|p| p.account.address().to_owned())
-            .unwrap_or_default()
-    });
-
+    let mut address = address;
+    let google_input = use_signal(|| GoogleInput::Manual);
+    let google_json = use_signal(String::new);
     let mut downloaded = use_signal(|| None::<usize>);
     let mut password_version = use_signal(|| 0u64);
     let client_id = use_hook(|| match source.peek().as_ref().map(|p| &p.account) {
@@ -245,6 +506,30 @@ fn AccountForm(
             .map(|p| p.dir.to_string_lossy().into_owned())
             .unwrap_or_default()
     });
+    // 用过自己的应用 ID 或自己的邮箱目录时，默认展开“高级选项”。
+    let advanced_open = use_hook(|| {
+        source.peek().as_ref().is_some_and(|p| !p.has_default_dir())
+            || client_id != mail_sync::oauth::DEFAULT_OUTLOOK_CLIENT_ID
+    });
+    // 重新连接同一个 Google 账号时可以沿用保存的客户端。
+    let same_source = source
+        .read()
+        .as_ref()
+        .filter(|p| p.account.address().eq_ignore_ascii_case(address().trim()))
+        .cloned();
+    let saved_google_client = matches!(
+        same_source.as_ref().map(|p| &p.account),
+        Some(AccountConfig::Gmail {
+            google_oauth: true,
+            ..
+        })
+    ) && provider == Provider::Google;
+    let mock_endpoint = same_source.as_ref().and_then(|p| match &p.account {
+        AccountConfig::Gmail { mock, .. } if provider.is_google() => mock.clone(),
+        AccountConfig::Outlook { base, .. } if provider == Provider::Outlook => base.clone(),
+        _ => None,
+    });
+    let hint = Provider::guess(&address()).filter(|g| g.is_google() != provider.is_google());
 
     let connect = move |event: FormEvent| {
         event.prevent_default();
@@ -255,8 +540,9 @@ fn AccountForm(
             Some(FormValue::Text(value)) => value,
             _ => String::new(),
         };
+        let outlook = provider == Provider::Outlook;
         let mut profile = match Profile::form(
-            outlook(),
+            outlook,
             &field("address"),
             &field("client_id"),
             &field("directory"),
@@ -296,7 +582,7 @@ fn AccountForm(
                 _ => (),
             }
         }
-        let google = if provider() == "google" {
+        let google = if provider == Provider::Google {
             if let AccountConfig::Gmail { google_oauth, .. } = &mut profile.account {
                 *google_oauth = true;
             }
@@ -305,6 +591,22 @@ fn AccountForm(
                 &field("google_client_id"),
                 &field("google_client_secret"),
             ) {
+                Ok(GoogleClient::Saved) if !saved_google_client => {
+                    error.set(Some(
+                        match google_input() {
+                            GoogleInput::Manual => tr(
+                                "请填写 OAuth 客户端的 ID 和密钥",
+                                "Enter the OAuth client ID and secret",
+                            ),
+                            GoogleInput::File => tr(
+                                "请选择下载的客户端 JSON 文件",
+                                "Choose the downloaded client JSON file",
+                            ),
+                        }
+                        .into(),
+                    ));
+                    return;
+                }
                 Ok(client) => Some(client),
                 Err(e) => {
                     error.set(Some(e));
@@ -316,7 +618,7 @@ fn AccountForm(
         };
         let secret = field("password");
         password_version += 1;
-        if provider() == "gmail" && secret.trim().is_empty() {
+        if provider == Provider::GmailPassword && secret.trim().is_empty() {
             error.set(Some(
                 tr("请输入 Gmail 应用专用密码", "Enter a Gmail app password").into(),
             ));
@@ -369,59 +671,130 @@ fn AccountForm(
             }
         });
     };
+
+    let status = match (busy(), downloaded()) {
+        (false, _) => None,
+        (true, Some(count)) => Some(t!(
+            "已连接，正在下载邮件：本次已下载 {count} 封…",
+            "Connected. Downloading mail: {count} messages so far…"
+        )),
+        (true, None) if provider == Provider::GmailPassword => {
+            Some(tr("正在连接…", "Connecting…").to_owned())
+        }
+        (true, None) => Some(
+            tr(
+                "请在浏览器中完成登录和授权，完成后回到这里。",
+                "Finish signing in and granting access in your browser, then come back here.",
+            )
+            .to_owned(),
+        ),
+    };
+
     rsx! {
-                form { onsubmit:connect,
-                    fieldset { disabled:busy(),
-                        legend { {tr("连接邮箱", "Connect a mailbox")} }
-                        label { {tr("邮箱服务", "Provider")}
-                            select { value:provider(), onchange:move |e| {provider.set(match e.value().as_str() { "gmail" => "gmail", "outlook" => "outlook", _ => "google" });error.set(None);},
-                                option {value:"google",{tr("Google（邮箱和日历）","Google (mail and calendar)")} } option {value:"gmail",{tr("Gmail（应用专用密码）","Gmail (app password)")} } option {value:"outlook","Outlook / Microsoft 365"}
-                            }
-                        }
-                        label { {tr("邮箱地址", "Email address")}
-                            input { name:"address", r#type:"email", required:true, initial_value:address, oninput:move|e|address.set(e.value()) }
-                        }
-                        if outlook() {
-                            label { {tr("微软应用客户端 ID", "Microsoft application (client) ID")}
-                                input {name:"client_id",required:true, initial_value:client_id}
-                            }
-                            p { class:"ai-note",{tr("连接时会在系统浏览器打开微软登录页。单位账号可能需要管理员批准。", "Connecting opens the Microsoft sign-in page in your browser. Work or school accounts may need an administrator's approval.")} }
-                        } else if provider() == "google" {
-                            label { {tr("客户端 ID", "Client ID")}
-                                input {name:"google_client_id", autocomplete:"off", spellcheck:false, placeholder:"…apps.googleusercontent.com"}
-                            }
-                            label { {tr("客户端密钥", "Client secret")}
-                                input {key:"{password_version}", name:"google_client_secret", r#type:"password", autocomplete:"off"}
-                            }
-                            p { class:"ai-note", {tr("或者使用下载的 JSON 文件：", "Or use the downloaded JSON file instead:")} }
-                            label { {tr("Google 桌面应用 JSON 路径", "Google Desktop app JSON path")}
-                                input {key:"{google_json}", name:"google_client_path", initial_value:google_json()}
-                            }
-                            label { {tr("选择凭据文件", "Choose credentials file")}
-                                input {name:"google_client", r#type:"file", accept:".json", onchange:move |e| {
-                                    if let Some(file) = e.files().first() {
-                                        google_json.set(file.path().to_string_lossy().into_owned());
-                                    }
-                                }}
-                            }
-                            p { class:"ai-note", {tr("首次连接请填写 Google Cloud 中桌面应用 OAuth 客户端的 ID 和密钥，或选择下载的 JSON；再次连接同一账号可留空。连接后可在浏览器中授权 Gmail 和日历（读取全部日历，并把邮件中的日程加入主日历）。", "For the first connection, enter the client ID and secret of your Google Cloud Desktop app OAuth client, or choose its downloaded JSON. Leave them empty to reconnect the same account. Continue in your browser to grant Gmail and calendar access (read every calendar and add events from mail to the primary calendar).")} }
-                        } else {
-                            label { {tr("应用专用密码", "App password")}
-                                input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}
-                            }
-                            p { class:"ai-note",{tr("开启 Google 两步验证后可创建应用专用密码。部分单位账号和高级保护账号不支持此方式。", "You can create an app password once Google 2-Step Verification is on. Some work accounts and Advanced Protection accounts don't support this.")} }
-                        }
-                        if let Some(endpoint)=source.read().as_ref().filter(|p|p.account.address().eq_ignore_ascii_case(address().trim())).and_then(|p|match &p.account {
-                            AccountConfig::Gmail{mock,..} if !outlook()=>mock.as_ref(),
-                            AccountConfig::Outlook{base,..} if outlook()=>base.as_ref(),
-                            _=>None
-                        }) { p {class:"ai-note",{t!("使用账号文件指定的模拟服务 {endpoint}", "Using the mock service from the account file: {endpoint}")}} }
-                        label { {tr("本地邮箱目录（可选）", "Local mail folder (optional)")}
-                            input { name:"directory", initial_value:directory, placeholder: tr("默认使用此账号独立的数据目录", "Defaults to a separate data folder for this account") }
-                        }
-                        button { r#type:"submit", class:"primary", if busy() { if let Some(count) = downloaded() {{t!("本次已下载 {count} 封…", "Downloaded {count} messages…")}} else {{tr("正在连接并同步…", "Connecting and syncing…")}} } else {{tr("连接邮箱", "Connect")}} }
-                    }
-                    if let Some(message)=error() { p {class:"send-status error",role:"alert","{message}"} }
+        form { class: "flow-form", onsubmit: connect,
+            fieldset { disabled: busy(),
+                legend { class: "visually-hidden", "{provider.name()}" }
+                label { {tr("邮箱地址", "Email address")}
+                    input { name: "address", r#type: "email", required: true, autofocus: true,
+                        autocomplete: "email", spellcheck: false, placeholder: "name@example.com",
+                        initial_value: address.peek().clone(), oninput: move |e| address.set(e.value()) }
                 }
+                if let Some(other) = hint {
+                    p { class: "flow-hint",
+                        {match other {
+                            Provider::Outlook => tr("这看起来是微软的邮箱地址。", "This looks like a Microsoft address."),
+                            _ => tr("这看起来是 Gmail 地址。", "This looks like a Gmail address."),
+                        }}
+                        " "
+                        button { class: "link-button", r#type: "button", onclick: move |_| on_provider.call(other),
+                            {t!("改用 {}", "Use {} instead", other.name())} }
+                    }
+                }
+                match provider {
+                    Provider::Outlook => rsx! {
+                        p { class: "ai-note", {tr(
+                            "点“连接”后会在系统浏览器打开微软登录页。单位或学校账号可能需要管理员批准。",
+                            "After you select Connect, the Microsoft sign-in page opens in your browser. Work or school accounts may need an administrator's approval.",
+                        )} }
+                    },
+                    Provider::Google => rsx! {
+                        if saved_google_client {
+                            p { class: "ai-note", {tr(
+                                "已保存这个账号的 OAuth 客户端，直接点“连接”即可。",
+                                "This account's OAuth client is saved, so you can just select Connect.",
+                            )} }
+                            details { class: "advanced inline",
+                                summary { {tr("换用别的 OAuth 客户端", "Use a different OAuth client")} }
+                                GoogleClientFields { google_input, google_json, password_version }
+                            }
+                        } else {
+                            GoogleClientFields { google_input, google_json, password_version }
+                        }
+                    },
+                    Provider::GmailPassword => rsx! {
+                        label { {tr("应用专用密码", "App password")}
+                            input { key: "{password_version}", name: "password", r#type: "password", required: true,
+                                autocomplete: "off" }
+                        }
+                        p { class: "ai-note",
+                            {tr(
+                                "开启 Google 两步验证后可创建应用专用密码。部分单位账号和高级保护账号不支持此方式。",
+                                "You can create an app password once Google 2-Step Verification is on. Some work accounts and Advanced Protection accounts don't support this.",
+                            )}
+                            " "
+                            button { class: "link-button", r#type: "button", onclick: move |_| crate::links::open_external(GOOGLE_APP_PASSWORDS),
+                                {tr("创建应用专用密码", "Create an app password")} }
+                        }
+                    },
+                }
+                details { class: "advanced", open: advanced_open,
+                    summary { {tr("高级选项", "Advanced options")} }
+                    if provider == Provider::Outlook {
+                        label { {tr("微软应用（客户端）ID", "Microsoft application (client) ID")}
+                            input { name: "client_id", spellcheck: false, initial_value: client_id.clone() }
+                        }
+                        p { class: "ai-note", {tr("已预填 Parley 的应用 ID。使用自己的应用注册时可以改成自己的 ID。", "Parley's application ID is filled in. Change it only if you use your own app registration.")} }
+                    }
+                    label { {tr("本地邮箱目录", "Local mail folder")}
+                        input { name: "directory", spellcheck: false, initial_value: directory.clone(),
+                            placeholder: tr("留空时使用此账号独立的数据目录", "Leave empty for a separate data folder for this account") }
+                    }
+                    if let Some(endpoint) = mock_endpoint {
+                        p { class: "ai-note", {t!("使用账号文件指定的模拟服务 {endpoint}", "Using the mock service from the account file: {endpoint}")} }
+                    }
+                }
+                div { class: "flow-actions",
+                    if let Some(text) = status {
+                        p { class: "flow-status", role: "status", span { class: "spinner", aria_hidden: "true" } "{text}" }
+                    }
+                    if let Some(cancel) = on_cancel {
+                        button { r#type: "button", class: "ghost", onclick: move |_| cancel.call(()), {tr("取消", "Cancel")} }
+                    }
+                    button { r#type: "submit", class: "primary",
+                        if busy() { {tr("正在连接…", "Connecting…")} } else { {tr("连接", "Connect")} } }
+                }
+            }
+            if let Some(message) = error() { p { class: "send-status error", role: "alert", "{message}" } }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Provider;
+
+    #[test]
+    fn guesses_provider_from_common_domains() {
+        assert_eq!(Provider::guess("a@gmail.com"), Some(Provider::Google));
+        assert_eq!(
+            Provider::guess(" A@GoogleMail.com "),
+            Some(Provider::Google)
+        );
+        assert_eq!(Provider::guess("a@hotmail.co.uk"), Some(Provider::Outlook));
+        assert_eq!(Provider::guess("a@outlook.com"), Some(Provider::Outlook));
+        assert_eq!(Provider::guess("a@live.cn"), Some(Provider::Outlook));
+        assert_eq!(Provider::guess("a@example.com"), None);
+        assert_eq!(Provider::guess("a@livemail"), None);
+        assert_eq!(Provider::guess("gmail.com"), None);
     }
 }
