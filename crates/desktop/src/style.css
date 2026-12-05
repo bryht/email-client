@@ -552,11 +552,11 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .account-tag .account-address { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-origin { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* 邮件列表每行左边的邮箱颜色细线；选中时由背景色表示，不再画强调色竖线。 */
-.account-stripe { display: inline-block; flex: none; width: 3px; border-radius: 2px; }
+.account-stripe { display: inline-block; flex: none; width: 2px; border-radius: 1px; }
 .conv-accounts { position: absolute; left: 0; top: 6px; bottom: 6px; display: flex; }
-.conv-accounts .account-stripe { width: 3px; border-radius: 0 3px 3px 0; }
+.conv-accounts .account-stripe { width: 2px; border-radius: 0 2px 2px 0; }
 .conv-row.marked.selected::before { display: none; }
-.conv-row.marked.selected .conv-accounts .account-stripe { width: 4px; }
+.conv-row.marked.selected .conv-accounts .account-stripe { width: 3px; }
 .view-switch { position: relative; min-width: 0; }
 .view-switch-button { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 4px 8px; margin: -4px -8px; box-sizing: content-box;
   border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
