@@ -551,13 +551,18 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .account-tag .account-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-tag .account-address { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-origin { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.conv-accounts { display: inline-flex; gap: 3px; }
+/* 邮件列表每行左边的邮箱颜色细线；选中时由背景色表示，不再画强调色竖线。 */
+.account-stripe { display: inline-block; flex: none; width: 3px; border-radius: 2px; }
+.conv-accounts { position: absolute; left: 0; top: 6px; bottom: 6px; display: flex; }
+.conv-accounts .account-stripe { width: 3px; border-radius: 0 3px 3px 0; }
+.conv-row.marked.selected::before { display: none; }
+.conv-row.marked.selected .conv-accounts .account-stripe { width: 4px; }
 .view-switch { position: relative; min-width: 0; }
 .view-switch-button { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 4px 8px; margin: -4px -8px; box-sizing: content-box;
   border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
 .view-switch-button:hover { background: var(--accent-soft); }
 .view-switch-button[aria-expanded="true"] { border-color: var(--line); background: var(--panel); }
-.view-switch-dots { display: inline-flex; gap: 3px; flex: none; }
+.view-switch-stripe { align-self: stretch; min-height: 16px; }
 .view-switch-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .view-switch-count { flex: none; color: var(--accent-text); font-size: 12px; }
 .view-switch-chevron { flex: none; color: var(--muted); font-size: 11px; }
@@ -571,6 +576,7 @@ button.view-row, .view-only { display: flex; align-items: center; gap: 8px; flex
   background: none; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
 button.view-row:hover:not(:disabled), .view-only:hover:not(:disabled) { background: var(--accent-soft); }
 .view-all { font-weight: 600; }
+.view-only > .account-stripe { align-self: stretch; }
 .view-row-text { display: grid; flex: 1 1 auto; min-width: 0; }
 .view-all .view-row-name { flex: 1 1 auto; }
 .view-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
