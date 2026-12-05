@@ -3,6 +3,7 @@
 //! 连接本身记在设置文件里；API 密钥只存入系统凭据管理器，不写入任何文件。
 //! 命令行参数 `--backend` 等指定的连接只用于本次运行，不会改写保存的选择。
 
+use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use crate::settings::Settings;
 use ai::api::{ApiBackend, ApiConfig, is_loopback, url_host};
@@ -305,6 +306,8 @@ pub fn AiSettingsPanel(
     let mut ollama_cloud = use_signal(|| None::<Result<Vec<String>, String>>);
     // 下拉框选了“其他（手动填写）”。
     let mut custom_model = use_signal(|| false);
+    // 添加流程：None 显示连接列表；Some(None) 选择类型；Some(Some(kind)) 填写这一类型的连接。
+    let mut adding = use_signal(|| None::<Option<ConnKind>>);
 
     // 本机模型（`ollama list`）和 Ollama Cloud 云端模型目录同时读取，互不等待。
     let mut load_ollama = move || {
@@ -352,16 +355,28 @@ pub fn AiSettingsPanel(
                     ))
                 })
                 .map_err(|e| e.to_string());
-            // 本机列表先到时优先用本机模型；本机没有模型时才默认选第一个云端模型。
-            if let Ok(models) = &result
-                && matches!(ollama.peek().as_ref(), Some(Ok(local)) if local.is_empty())
-            {
-                pick_first(models);
-            }
+            // 云端模型会把来信发到云端，不自动选，由用户在下拉框中明确选择。
             ollama_cloud.set(Some(result));
         });
     };
-    use_hook(load_ollama);
+    // 选了 Ollama 才读取模型列表：打开设置时不运行 ollama，也不访问 ollama.com。
+    let mut start = move |k: ConnKind| {
+        kind.set(k);
+        error.set(None);
+        custom_model.set(false);
+        model.set(match k {
+            ConnKind::Api => PRESETS[*preset.peek()].2.to_string(),
+            ConnKind::Ollama => match &*ollama.peek() {
+                Some(Ok(local)) => local.first().cloned().unwrap_or_default(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        });
+        if k == ConnKind::Ollama && ollama.peek().is_none() && ollama_cloud.peek().is_none() {
+            load_ollama();
+        }
+        adding.set(Some(Some(k)));
+    };
 
     let mut switch_to = move |conn: AiConnection| {
         match store(&saved.peek(), &conn) {
@@ -465,6 +480,8 @@ pub fn AiSettingsPanel(
                     saved.set(list);
                     *CURRENT.write() = conn;
                     api_key.set(String::new());
+                    program.set(String::new());
+                    adding.set(None);
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -495,191 +512,294 @@ pub fn AiSettingsPanel(
     let listed = local_models.contains(&model_now) || cloud_models.contains(&model_now);
     let no_list = local_models.is_empty() && cloud_models.is_empty();
     let manual_model = custom_model() || no_list || (!listed && !model_now.is_empty());
+    let custom_url = PRESETS[preset()].1.is_empty();
+    let mut back = move || {
+        error.set(None);
+        adding.set(match adding() {
+            Some(Some(_)) => Some(None),
+            _ => None,
+        });
+    };
 
-    rsx! {
-                p { class: "ai-note", {tr("选择用哪个 AI 分析来信和起草回信。切换后对下一次分析生效。", "Choose which AI analyzes incoming mail and drafts replies. A change applies from the next analysis.")} }
+    let Some(step) = adding() else {
+        return rsx! {
+            p { class: "ai-note settings-intro", {tr("选择用哪个 AI 分析来信和起草回信。切换后对下一次分析生效。", "Choose which AI analyzes incoming mail and drafts replies. A change applies from the next analysis.")} }
+            div { class: "settings-cards",
                 for conn in entries {
-                    div { class: "account-item", key: "{conn.id}",
-                        span {
-                            "{conn.label()}"
-                            small { class: "account-provider",
-                                "{conn.location()}"
-                                if conn.uses_subscription() { {tr(" · 订阅套餐登录", " · subscription sign-in")} }
-                                if conn.has_api_key { {tr(" · API 密钥", " · API key")} }
-                                if conn.kind == ConnKind::Claude && conn.api_key_login { {tr(" · API 密钥登录", " · API key sign-in")} }
-                                if unsaved_id.as_deref() == Some(conn.id.as_str()) { {tr(" · 默认", " · default")} }
+                    div { class: if conn.id == current.id { "settings-card current" } else { "settings-card" }, key: "{conn.id}",
+                        div { class: "card-main",
+                            span { class: "card-avatar", aria_hidden: "true", Glyph { icon: kind_icon(conn.kind) } }
+                            span { class: "card-text",
+                                strong { "{conn.label()}" }
+                                small {
+                                    "{conn.location()}"
+                                    if conn.uses_subscription() { {tr(" · 订阅套餐登录", " · subscription sign-in")} }
+                                    if conn.has_api_key { {tr(" · API 密钥", " · API key")} }
+                                    if conn.kind == ConnKind::Claude && conn.api_key_login { {tr(" · API 密钥登录", " · API key sign-in")} }
+                                    if unsaved_id.as_deref() == Some(conn.id.as_str()) { {tr(" · 默认", " · default")} }
+                                }
                             }
-                        }
-                        if conn.id == current.id {
-                            span { class: "ai-note", {tr("正在使用", "In use")} }
-                        } else {
-                            button { class: "ghost small", disabled: busy(), onclick: {
-                                let c = conn.clone();
-                                move |_| switch_to(c.clone())
-                            }, {tr("使用", "Use")} }
-                            if unsaved_id.as_deref() != Some(conn.id.as_str()) {
+                            if conn.id == current.id {
+                                span { class: "card-badge", {tr("正在使用", "In use")} }
+                            } else {
                                 button { class: "ghost small", disabled: busy(), onclick: {
                                     let c = conn.clone();
-                                    let mut remove = remove;
-                                    move |_| remove(c.clone())
-                                }, {tr("删除", "Remove")} }
+                                    move |_| switch_to(c.clone())
+                                }, {tr("使用", "Use")} }
+                            }
+                        }
+                        if conn.id != current.id && unsaved_id.as_deref() != Some(conn.id.as_str()) {
+                            div { class: "card-actions",
+                                button { class: "link-button disconnect-trigger", disabled: busy(),
+                                    aria_label: t!("删除 {}", "Remove {}", conn.label()),
+                                    onclick: {
+                                        let c = conn.clone();
+                                        let mut remove = remove;
+                                        move |_| remove(c.clone())
+                                    }, {tr("删除", "Remove")} }
                             }
                         }
                     }
                 }
                 if !saved.read().iter().any(|c| c.kind == ConnKind::Claude) && current.kind != ConnKind::Claude {
-                    div { class: "account-item",
-                        span { "Claude Code" small { class: "account-provider", {tr("云端 · 默认", "Cloud · default")} } }
-                        button { class: "ghost small", disabled: busy(), onclick: move |_| switch_to(AiConnection::default()), {tr("使用", "Use")} }
+                    div { class: "settings-card",
+                        div { class: "card-main",
+                            span { class: "card-avatar", aria_hidden: "true", Glyph { icon: Icon::Terminal } }
+                            span { class: "card-text", strong { "Claude Code" } small { {tr("云端 · 默认", "Cloud · default")} } }
+                            button { class: "ghost small", disabled: busy(), onclick: move |_| switch_to(AiConnection::default()), {tr("使用", "Use")} }
+                        }
                     }
                 }
-                form { onsubmit: add,
-                    fieldset { disabled: busy(),
-                        legend { {tr("添加 AI 连接", "Add an AI connection")} }
-                        label { {tr("类型", "Type")}
-                            select {
-                                value: match kind() { ConnKind::Claude => "claude", ConnKind::Api => "api", _ => "ollama" },
-                                onchange: move |e| {
-                                    let k = match e.value().as_str() {
-                                        "claude" => ConnKind::Claude,
-                                        "api" => ConnKind::Api,
-                                        _ => ConnKind::Ollama,
-                                    };
-                                    kind.set(k);
-                                    error.set(None);
-                                    model.set(match k {
-                                        ConnKind::Api => PRESETS[preset()].2.to_string(),
-                                        ConnKind::Ollama => {
-                                            custom_model.set(false);
-                                            [ollama.peek().clone(), ollama_cloud.peek().clone()]
-                                                .into_iter()
-                                                .filter_map(|r| r.and_then(Result::ok))
-                                                .find_map(|m| m.first().cloned())
-                                                .unwrap_or_default()
+                button { class: "add-card", disabled: busy(), onclick: move |_| { error.set(None); adding.set(Some(None)); },
+                    Glyph { icon: Icon::Plus }
+                    {tr("添加 AI 连接", "Add AI connection")}
+                }
+            }
+            if let Some(e) = error() {
+                div { class: "ai-error", role: "alert", "{e}" }
+            }
+        };
+    };
+
+    let title = match step {
+        None => tr("添加 AI 连接", "Add AI connection").to_owned(),
+        Some(k) => t!("添加 {}", "Add {}", kind_name(k)),
+    };
+    rsx! {
+        div { class: "flow",
+            div { class: "flow-head",
+                button { class: "ghost small icon-button", r#type: "button", disabled: busy(),
+                    aria_label: tr("返回", "Back"), onclick: move |_| back(),
+                    Glyph { icon: Icon::Back } }
+                h4 { "{title}" }
+            }
+            match step {
+                None => rsx! {
+                    p { class: "ai-note", {tr("选择 AI 的类型：", "Choose the kind of AI:")} }
+                    div { class: "choice-list",
+                        for k in [ConnKind::Claude, ConnKind::Ollama, ConnKind::Api] {
+                            button { class: "choice-card", r#type: "button", key: "{k:?}",
+                                aria_label: kind_name(k), aria_describedby: "ai-kind-{k:?}",
+                                onclick: move |_| start(k),
+                                span { class: "choice-badge", aria_hidden: "true", Glyph { icon: kind_icon(k) } }
+                                span { class: "choice-text",
+                                    strong { "{kind_name(k)}" }
+                                    span { id: "ai-kind-{k:?}", "{kind_summary(k)}" }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(k) => rsx! {
+                    form { class: "flow-form", onsubmit: add,
+                        fieldset { disabled: busy(),
+                            legend { class: "visually-hidden", "{kind_name(k)}" }
+                            match k {
+                                ConnKind::Ollama => rsx! {
+                                    if !no_list {
+                                        label { {tr("模型", "Model")}
+                                            select {
+                                                onchange: move |e| {
+                                                    let v = e.value();
+                                                    if v.is_empty() {
+                                                        return;
+                                                    }
+                                                    if v == CUSTOM_MODEL {
+                                                        custom_model.set(true);
+                                                    } else {
+                                                        custom_model.set(false);
+                                                        model.set(v);
+                                                    }
+                                                },
+                                                option { value: "", disabled: true, selected: !manual_model && !listed,
+                                                    {tr("请选择模型…", "Choose a model…")} }
+                                                if !local_models.is_empty() {
+                                                    optgroup { label: tr("本机已下载", "Downloaded to this computer"),
+                                                        for m in local_models.clone() {
+                                                            option { key: "local-{m}", value: "{m}",
+                                                                selected: !manual_model && m == model_now, "{m}" }
+                                                        }
+                                                    }
+                                                }
+                                                if !cloud_models.is_empty() {
+                                                    optgroup { label: tr("Ollama Cloud 云端模型", "Ollama Cloud models"),
+                                                        for m in cloud_models.clone() {
+                                                            option { key: "cloud-{m}", value: "{m}",
+                                                                selected: !manual_model && m == model_now, "{m}" }
+                                                        }
+                                                    }
+                                                }
+                                                option { value: CUSTOM_MODEL, selected: manual_model, {tr("其他（手动填写）", "Other (enter a name)")} }
+                                            }
                                         }
-                                        _ => String::new(),
-                                    });
+                                    }
+                                    if manual_model {
+                                        label { if no_list { {tr("模型", "Model")} } else { {tr("模型名称", "Model name")} }
+                                            input { required: true, placeholder: tr("例如 qwen3 或 gpt-oss:120b-cloud", "e.g. qwen3 or gpt-oss:120b-cloud"),
+                                                value: "{model}", oninput: move |e| model.set(e.value()) }
+                                        }
+                                    }
+                                    if model_now.ends_with("-cloud") || model_now.ends_with(":cloud") {
+                                        p { class: "flow-hint", {tr(
+                                            "这是 Ollama Cloud 云端模型：来信内容会发到云端处理，使用前需在终端运行 ollama signin 登录。",
+                                            "This is an Ollama Cloud model: your mail is sent to the cloud. Run ollama signin in a terminal before using it.",
+                                        )} }
+                                    }
+                                    div { class: "ai-note",
+                                        match ollama() {
+                                            None => rsx! { {tr("正在读取本机已下载的模型…", "Reading the models on this computer…")} },
+                                            Some(Ok(m)) if m.is_empty() => rsx! { {tr("本机还没有下载模型（可在终端运行 ollama pull qwen3）。", "No models downloaded yet (run ollama pull qwen3 in a terminal).")} },
+                                            Some(Ok(m)) => rsx! { {t!("本机已下载 {} 个模型。", "{} models downloaded to this computer.", m.len())} },
+                                            Some(Err(e)) => rsx! { {t!("无法读取本机模型：{e}", "Cannot read local models: {e}")} },
+                                        }
+                                        " "
+                                        match ollama_cloud() {
+                                            None => rsx! { {tr("正在从 ollama.com 获取云端模型列表…", "Fetching the cloud model list from ollama.com…")} },
+                                            Some(Ok(m)) => rsx! { {t!("Ollama Cloud 提供 {} 个云端模型。", "Ollama Cloud offers {} models.", m.len())} },
+                                            Some(Err(e)) => rsx! { {t!("无法获取 Ollama Cloud 模型列表：{e}", "Cannot fetch the Ollama Cloud model list: {e}")} },
+                                        }
+                                        " "
+                                        button { r#type: "button", class: "link-button", onclick: move |_| load_ollama(), {tr("刷新", "Refresh")} }
+                                    }
                                 },
-                                option { value: "ollama", {tr("Ollama（本机模型或 Ollama Cloud）", "Ollama (local models or Ollama Cloud)")} }
-                                option { value: "api", {tr("OpenAI 兼容接口（OpenAI、DeepSeek、Gemini、通义千问等）", "OpenAI-compatible API (OpenAI, DeepSeek, Gemini, Qwen and more)")} }
-                                option { value: "claude", "Claude Code" }
-                            }
-                        }
-                        match kind() {
-                            ConnKind::Ollama => rsx! {
-                                if !no_list {
-                                    label { {tr("模型", "Model")}
-                                        select {
-                                            onchange: move |e| {
-                                                let v = e.value();
-                                                if v == CUSTOM_MODEL {
-                                                    custom_model.set(true);
-                                                } else {
-                                                    custom_model.set(false);
-                                                    model.set(v);
-                                                }
-                                            },
-                                            if !local_models.is_empty() {
-                                                optgroup { label: tr("本机已下载", "Downloaded to this computer"),
-                                                    for m in local_models.clone() {
-                                                        option { key: "local-{m}", value: "{m}",
-                                                            selected: !manual_model && m == model_now, "{m}" }
-                                                    }
-                                                }
-                                            }
-                                            if !cloud_models.is_empty() {
-                                                optgroup { label: tr("Ollama Cloud 云端模型", "Ollama Cloud models"),
-                                                    for m in cloud_models.clone() {
-                                                        option { key: "cloud-{m}", value: "{m}",
-                                                            selected: !manual_model && m == model_now, "{m}" }
-                                                    }
-                                                }
-                                            }
-                                            option { value: CUSTOM_MODEL, selected: manual_model, {tr("其他（手动填写）", "Other (enter a name)")} }
-                                        }
-                                    }
-                                }
-                                if manual_model {
-                                    label { if no_list { {tr("模型", "Model")} } else { {tr("模型名称", "Model name")} }
-                                        input { required: true, placeholder: tr("例如 qwen3 或 gpt-oss:120b-cloud", "e.g. qwen3 or gpt-oss:120b-cloud"),
-                                            value: "{model}", oninput: move |e| model.set(e.value()) }
-                                    }
-                                }
-                                div { class: "ai-note",
-                                    match ollama() {
-                                        None => rsx! { {tr("正在读取本机已下载的模型…", "Reading the models on this computer…")} },
-                                        Some(Ok(m)) if m.is_empty() => rsx! { {tr("本机还没有下载模型（可在终端运行 ollama pull qwen3）。", "No models downloaded yet (run ollama pull qwen3 in a terminal).")} },
-                                        Some(Ok(m)) => rsx! { {t!("本机已下载 {} 个模型。", "{} models downloaded to this computer.", m.len())} },
-                                        Some(Err(e)) => rsx! { {t!("无法读取本机模型：{e}", "Cannot read local models: {e}")} },
-                                    }
-                                    " "
-                                    match ollama_cloud() {
-                                        None => rsx! { {tr("正在从 ollama.com 获取云端模型列表…", "Fetching the cloud model list from ollama.com…")} },
-                                        Some(Ok(m)) => rsx! { {t!("Ollama Cloud 目前提供 {} 个云端模型；使用前需在终端运行 ollama signin 登录，来信内容会发到云端。", "Ollama Cloud offers {} models. Run ollama signin in a terminal first; your mail is sent to the cloud.", m.len())} },
-                                        Some(Err(e)) => rsx! { {t!("无法获取 Ollama Cloud 模型列表：{e}", "Cannot fetch the Ollama Cloud model list: {e}")} },
-                                    }
-                                    " "
-                                    button { r#type: "button", class: "ghost small", onclick: move |_| load_ollama(), {tr("刷新", "Refresh")} }
-                                }
-                            },
-                            ConnKind::Api => rsx! {
-                                label { {tr("服务", "Provider")}
-                                    select {
-                                        onchange: move |e| {
-                                            let i = e.value().parse::<usize>().unwrap_or(0).min(PRESETS.len() - 1);
-                                            preset.set(i);
-                                            let (name, url, example) = PRESETS[i];
-                                            provider.set(if url.is_empty() { String::new() } else { preset_label(name).to_string() });
-                                            base_url.set(url.to_string());
-                                            model.set(example.to_string());
-                                        },
+                                ConnKind::Api => rsx! {
+                                    div { class: "field-label", id: "api-provider-label", {tr("服务", "Provider")} }
+                                    div { class: "choice-list grid", role: "radiogroup", aria_labelledby: "api-provider-label",
                                         for (i, (name, _, _)) in PRESETS.iter().enumerate() {
-                                            option { key: "{i}", value: "{i}", selected: i == preset(), {preset_label(name)} }
+                                            button { key: "{i}", r#type: "button", role: "radio",
+                                                class: if i == preset() { "choice-card compact selected" } else { "choice-card compact" },
+                                                aria_checked: if i == preset() { "true" } else { "false" },
+                                                onclick: move |_| {
+                                                    preset.set(i);
+                                                    let (name, url, example) = PRESETS[i];
+                                                    provider.set(if url.is_empty() { String::new() } else { preset_label(name).to_string() });
+                                                    base_url.set(url.to_string());
+                                                    model.set(example.to_string());
+                                                },
+                                                {preset_label(name)}
+                                            }
                                         }
                                     }
-                                }
-                                label { {tr("接口地址", "Base URL")}
-                                    input { required: true, placeholder: "https://…/v1", value: "{base_url}",
-                                        oninput: move |e| base_url.set(e.value()) }
-                                }
-                                label { {tr("模型", "Model")}
-                                    input { required: true, placeholder: tr("模型名称", "Model name"), value: "{model}",
-                                        oninput: move |e| model.set(e.value()) }
-                                }
-                                label { {tr("API 密钥", "API key")}
-                                    input { r#type: "password", autocomplete: "off", value: "{api_key}",
-                                        placeholder: if is_loopback(&base_url()) { tr("本机服务通常不需要", "Usually not needed for local services") } else { "sk-…" },
-                                        oninput: move |e| api_key.set(e.value()) }
-                                }
-                                div { class: "ai-note", {tr("API 密钥只存入系统凭据管理器。按量计费，费用与服务商直接结算。", "The API key is stored only in the system credential store. Usage is billed by the provider directly.")} }
-                            },
-                            _ => rsx! {
-                                label { {tr("模型（可选）", "Model (optional)")}
-                                    input { placeholder: tr("留空使用 Claude Code 的默认模型，例如 sonnet", "Leave empty for the Claude Code default, e.g. sonnet"), value: "{model}",
-                                        oninput: move |e| model.set(e.value()) }
-                                }
-                                label { {tr("登录方式", "Sign-in method")}
-                                    select {
-                                        onchange: move |e| api_key_login.set(e.value() == "api-key"),
-                                        option { value: "subscription", selected: !api_key_login(), {tr("订阅套餐（Pro、Max 等）", "Subscription plan (Pro, Max, …)")} }
-                                        option { value: "api-key", selected: api_key_login(), {tr("API 密钥（按量计费）", "API key (pay as you go)")} }
+                                    if custom_url {
+                                        label { {tr("接口地址", "Base URL")}
+                                            input { required: true, placeholder: "https://…/v1", value: "{base_url}", spellcheck: false,
+                                                oninput: move |e| base_url.set(e.value()) }
+                                        }
+                                    }
+                                    label { {tr("模型", "Model")}
+                                        input { required: true, placeholder: tr("模型名称", "Model name"), value: "{model}", spellcheck: false,
+                                            oninput: move |e| model.set(e.value()) }
+                                    }
+                                    label { {tr("API 密钥", "API key")}
+                                        input { r#type: "password", autocomplete: "off", value: "{api_key}",
+                                            placeholder: if is_loopback(&base_url()) { tr("本机服务通常不需要", "Usually not needed for local services") } else { "sk-…" },
+                                            oninput: move |e| api_key.set(e.value()) }
+                                    }
+                                    p { class: "ai-note", {tr("API 密钥只存入系统凭据管理器。按量计费，费用与服务商直接结算。", "The API key is stored only in the system credential store. Usage is billed by the provider directly.")} }
+                                    if !custom_url {
+                                        details { class: "advanced",
+                                            summary { {tr("高级选项", "Advanced options")} }
+                                            label { {tr("接口地址", "Base URL")}
+                                                input { placeholder: "https://…/v1", value: "{base_url}", spellcheck: false,
+                                                    oninput: move |e| base_url.set(e.value()) }
+                                            }
+                                        }
+                                    }
+                                },
+                                _ => rsx! {
+                                    div { class: "field-label", id: "claude-login-label", {tr("登录方式", "Sign-in method")} }
+                                    div { class: "segmented", role: "radiogroup", aria_labelledby: "claude-login-label",
+                                        for (key_login, text) in [(false, tr("订阅套餐（Pro、Max 等）", "Subscription (Pro, Max, …)")), (true, tr("API 密钥（按量计费）", "API key (pay as you go)"))] {
+                                            button { key: "{key_login}", r#type: "button", role: "radio",
+                                                class: if api_key_login() == key_login { "active" } else { "" },
+                                                aria_checked: if api_key_login() == key_login { "true" } else { "false" },
+                                                onclick: move |_| api_key_login.set(key_login),
+                                                "{text}" }
+                                        }
+                                    }
+                                    label { {tr("模型（可选）", "Model (optional)")}
+                                        input { placeholder: tr("留空使用 Claude Code 的默认模型，例如 sonnet", "Leave empty for the Claude Code default, e.g. sonnet"), value: "{model}",
+                                            oninput: move |e| model.set(e.value()) }
+                                    }
+                                    p { class: "ai-note", {tr("需要先安装 Claude Code 并运行一次 claude 完成登录。订阅套餐的使用受服务商条款约束。", "Install Claude Code and run claude once to sign in. Subscription use is subject to the provider's terms.")} }
+                                },
+                            }
+                            if k != ConnKind::Api {
+                                details { class: "advanced", open: !program().trim().is_empty(),
+                                    summary { {tr("高级选项", "Advanced options")} }
+                                    label { {tr("可执行文件", "Executable")}
+                                        input { placeholder: tr("留空时在 PATH 中查找", "Leave empty to search PATH"), value: "{program}", spellcheck: false,
+                                            oninput: move |e| program.set(e.value()) }
                                     }
                                 }
-                                div { class: "ai-note", {tr("需要先安装 Claude Code 并运行一次 claude 完成登录。订阅套餐的使用受服务商条款约束。", "Install Claude Code and run claude once to sign in. Subscription use is subject to the provider's terms.")} }
-                            },
-                        }
-                        if kind() != ConnKind::Api {
-                            label { {tr("可执行文件（可选）", "Executable (optional)")}
-                                input { placeholder: tr("留空时在 PATH 中查找", "Leave empty to search PATH"), value: "{program}",
-                                    oninput: move |e| program.set(e.value()) }
+                            }
+                            div { class: "flow-actions",
+                                button { r#type: "button", class: "ghost", onclick: move |_| { error.set(None); adding.set(None); }, {tr("取消", "Cancel")} }
+                                button { r#type: "submit", class: "primary", if busy() { {tr("正在保存…", "Saving…")} } else { {tr("添加并使用", "Add and use")} } }
                             }
                         }
-                        button { r#type: "submit", class: "primary", if busy() { {tr("正在保存…", "Saving…")} } else { {tr("添加并使用", "Add and use")} } }
                     }
-                }
-                if let Some(e) = error() {
-                    div { class: "ai-error", role: "alert", "{e}" }
-                }
+                },
+            }
+            if let Some(e) = error() {
+                div { class: "ai-error", role: "alert", "{e}" }
+            }
+        }
+    }
+}
+
+fn kind_name(kind: ConnKind) -> &'static str {
+    match kind {
+        ConnKind::Claude => "Claude Code",
+        ConnKind::Ollama => "Ollama",
+        ConnKind::Api => tr("OpenAI 兼容接口", "OpenAI-compatible API"),
+        ConnKind::Codex => "Codex",
+    }
+}
+
+fn kind_summary(kind: ConnKind) -> &'static str {
+    match kind {
+        ConnKind::Claude => tr(
+            "使用本机安装的 Claude Code 命令行工具，按你的订阅套餐或 API 密钥登录。",
+            "Uses the Claude Code command-line tool on this computer, signed in with your subscription or an API key.",
+        ),
+        ConnKind::Ollama => tr(
+            "在这台电脑上运行开源模型，来信不离开本机；也可以使用 Ollama Cloud 云端模型。",
+            "Runs open models on this computer, so your mail stays here. Ollama Cloud models are available too.",
+        ),
+        ConnKind::Api => tr(
+            "用自己的 API 密钥直连 OpenAI、DeepSeek、Gemini、通义千问、Kimi、OpenRouter 等服务，或本机的 LM Studio。",
+            "Connect OpenAI, DeepSeek, Gemini, Qwen, Kimi, OpenRouter and more with your own API key, or LM Studio on this computer.",
+        ),
+        ConnKind::Codex => "",
+    }
+}
+
+fn kind_icon(kind: ConnKind) -> Icon {
+    match kind {
+        ConnKind::Claude | ConnKind::Codex => Icon::Terminal,
+        ConnKind::Ollama => Icon::Computer,
+        ConnKind::Api => Icon::Globe,
     }
 }
 
