@@ -11,6 +11,7 @@ use ai::cli::{CliBackend, CliConfig, CliKind, Login};
 use ai::{AiError, Backend};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
+use mail_core::APP_NAME;
 use mail_sync::credentials::{KeyringStore, SecretStore};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -489,7 +490,23 @@ pub fn AiSettingsPanel(
         });
     };
 
+    // 自动分析保存在设置文件中，改动后加一，重新读取。
+    let mut auto_saved = use_signal(|| 0u32);
     let current = CURRENT();
+    let auto_on = {
+        let _ = auto_saved();
+        crate::ai_panel::auto_analyze(&current.connection_key())
+    };
+    let auto_key = current.connection_key();
+    let mut set_auto = move |on: bool| {
+        let mut stored = Settings::load();
+        stored.auto_analyze.insert(auto_key.clone(), on);
+        match stored.save() {
+            Ok(()) => error.set(None),
+            Err(e) => error.set(Some(t!("无法保存设置：{e}", "Cannot save settings: {e}"))),
+        }
+        auto_saved += 1;
+    };
     // 当前连接没有保存过（默认的 Claude Code 或命令行参数指定）时也列出来。
     let mut entries = saved();
     if !entries.iter().any(|c| c.id == current.id) {
@@ -573,6 +590,23 @@ pub fn AiSettingsPanel(
                 button { class: "add-card", disabled: busy(), onclick: move |_| { error.set(None); adding.set(Some(None)); },
                     Glyph { icon: Icon::Plus }
                     {tr("添加 AI 连接", "Add AI connection")}
+                }
+            }
+            div { class: "settings-option",
+                label { class: "settings-check",
+                    input { r#type: "checkbox", checked: auto_on, onchange: move |e| set_auto(e.checked()) }
+                    {t!("选中收到的邮件时自动用 {} 分析", "Analyze received messages with {} as soon as you select them", current.label())}
+                }
+                p { class: "ai-note",
+                    {tr("关闭时（默认）在邮件上点“AI 分析”才分析。", "When off (the default), a message is analyzed only when you click Analyze on it.")}
+                    if current.is_cloud() {
+                        {tr(" 开启后，每封选中的来信都会发给云端服务。", " When on, every received message you select is sent to a cloud service.")}
+                    } else {
+                        {tr(" 本机模型分析，内容不离开这台电脑。", " A local model does the analysis; nothing leaves this computer.")}
+                    }
+                    if current.uses_subscription() {
+                        {t!(" 这个连接按订阅套餐登录，使用受服务商条款约束：自动分析每封来信可能超出“个人正常使用”的范围。{APP_NAME} 不读取任何登录凭据。", " This connection signs in with a subscription plan and is subject to the provider's terms: analyzing every message automatically may go beyond \"normal individual use\". {APP_NAME} never reads your sign-in credentials.")}
+                    }
                 }
             }
             if let Some(e) = error() {

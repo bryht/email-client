@@ -1,10 +1,14 @@
-//! “回复建议”面板：分析来信、点选方向、流式生成草稿到写信框；
+//! “AI 分析”：在邮件信头点“AI 分析”后，结果显示在这封邮件下面：摘要、需要决定的问题和日程。
+//! 点选方向后生成草稿，这时才展开回信面板，草稿流式写进写信框；
 //! 已有草稿时改选项，显示修改对比，由用户采用或放弃。
 //! 来信提到日程时列出来，可一键交给系统日历应用（见 [`crate::event`]）。
+//! 来信语言与界面语言不同时，提示翻译全文（见 [`crate::translate`]）。
 //!
 //! 模型调用是阻塞的，放在后台线程执行，结果经通道回到界面。
+//! 分析结果按邮件保存在全局：切换到别的邮件再回来仍在，分析也不因界面重建而中断。
 
 use crate::ai_settings::AiConnection;
+use crate::collection::MessageKey;
 use crate::composer::{EDITOR_ID, js_string, read_dom, write_editor_html};
 use crate::html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
 use crate::lang::tr;
@@ -18,6 +22,7 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
 use mail_core::APP_NAME;
 use mail_core::Email;
+use std::collections::HashMap;
 
 /// AI 设置：所用连接，以及来自命令行参数的界面选项。
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +51,7 @@ impl AiSettings {
         self.conn.uses_subscription()
     }
 
-    fn assistant(&self) -> Result<Assistant<Box<dyn Backend>>, AiError> {
+    pub(crate) fn assistant(&self) -> Result<Assistant<Box<dyn Backend>>, AiError> {
         Ok(Assistant::new(
             self.conn.backend(self.allow_unverified)?,
             self.ui_lang
@@ -62,6 +67,97 @@ enum Phase {
     Analyzing,
     Ready,
     Failed(String),
+}
+
+/// 一封邮件的分析状态。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Analyzed {
+    Working,
+    Ready(Analysis),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    /// 摘要和问题按界面语言写；换了语言后不再显示。
+    lang: crate::lang::Lang,
+    job: u64,
+    state: Analyzed,
+}
+
+static ANALYSES: GlobalSignal<HashMap<MessageKey, Entry>> = Signal::global(HashMap::new);
+static JOBS: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// 这封邮件的分析状态（订阅变化）；没有分析过或界面换了语言时为空。
+pub fn analysis_state(key: &MessageKey) -> Option<Analyzed> {
+    let lang = crate::lang::current();
+    ANALYSES
+        .read()
+        .get(key)
+        .filter(|e| e.lang == lang)
+        .map(|e| e.state.clone())
+}
+
+/// 开始分析一封邮件。结果写回全局，不随某个界面组件结束。
+pub fn start_analysis(key: MessageKey, email: Email, settings: AiSettings) {
+    let job = {
+        let mut jobs = JOBS.write();
+        *jobs += 1;
+        *jobs
+    };
+    ANALYSES.write().insert(
+        key.clone(),
+        Entry {
+            lang: crate::lang::current(),
+            job,
+            state: Analyzed::Working,
+        },
+    );
+    let (tx, rx) = oneshot::channel();
+    std::thread::spawn(move || {
+        let result = settings
+            .assistant()
+            .and_then(|a| a.analyze(&email))
+            .map_err(|e| e.to_string());
+        let _ = tx.send(result);
+    });
+    dioxus::core::spawn_forever(async move {
+        let state = match rx.await {
+            Ok(Ok(a)) => Analyzed::Ready(a),
+            Ok(Err(e)) => Analyzed::Failed(e),
+            Err(_) => Analyzed::Failed(
+                tr(
+                    "后台任务意外结束",
+                    "The background task stopped unexpectedly",
+                )
+                .into(),
+            ),
+        };
+        if let Some(entry) = ANALYSES.write().get_mut(&key).filter(|e| e.job == job) {
+            entry.state = state;
+        }
+    });
+}
+
+/// 这个 AI 连接是否设为选中收到的邮件时自动分析（默认手动）。
+pub fn auto_analyze(connection_key: &str) -> bool {
+    Settings::load()
+        .auto_analyze
+        .get(connection_key)
+        .copied()
+        .unwrap_or(false)
+}
+
+/// 两个语言标识是否是同一种语言（只比较主标签，`zh-CN` 与 `zh` 相同）。
+fn same_language(a: &str, b: &str) -> bool {
+    let primary = |s: &str| {
+        s.split(['-', '_'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    primary(a) == primary(b)
 }
 
 enum Msg {
@@ -107,7 +203,16 @@ fn set_answer(answers: &mut Vec<Answer>, question_id: &str, decision: Option<Dec
 
 #[derive(Props, Clone, PartialEq)]
 pub struct AiPanelProps {
+    /// 分析的那封邮件（当前邮件）。
+    pub message: MessageKey,
     pub email: Email,
+    /// 是收到的邮件（不是自己发出的）：只有收到的邮件会自动分析。
+    #[props(default)]
+    pub received: bool,
+    /// 生成草稿时展开回信面板。
+    pub on_reply: EventHandler<()>,
+    /// 把这封邮件译成界面语言。
+    pub on_translate: EventHandler<()>,
     pub settings: AiSettings,
     /// 写信框内容（清洗后的 HTML），与写信框共用。
     pub content: Signal<String>,
@@ -151,10 +256,22 @@ fn open_ics(event: &mail_sync::calendar::NewEvent, note: &str) -> Added {
 pub fn AiPanel(props: AiPanelProps) -> Element {
     let email = use_signal(|| props.email.clone());
     let settings = use_signal(|| props.settings.clone());
+    let message = use_signal(|| props.message.clone());
     let mut content = props.content;
 
-    let mut phase = use_signal(|| Phase::Idle);
-    let mut analysis = use_signal(|| None::<Analysis>);
+    let state = use_memo(move || analysis_state(&message.read()));
+    let phase = use_memo(move || match state() {
+        None => Phase::Idle,
+        Some(Analyzed::Working) => Phase::Analyzing,
+        Some(Analyzed::Ready(_)) => Phase::Ready,
+        Some(Analyzed::Failed(e)) => Phase::Failed(e),
+    });
+    let analysis = use_memo(move || match state() {
+        Some(Analyzed::Ready(a)) => Some(a),
+        _ => None,
+    });
+    // 不需要回复的邮件默认不显示起草部分，点“仍要起草回信”后显示。
+    let mut draft_anyway = use_signal(|| false);
     let mut answers = use_signal(Vec::<Answer>::new);
     let mut note = use_signal(String::new);
     let mut tone = use_signal(|| None::<Tone>);
@@ -185,48 +302,24 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let direct_address = direct.as_ref().map(|(a, _)| a.address().to_owned());
     let has_direct = direct.is_some();
     let managed = props.managed;
-    // 自动分析：None 表示还没问过用户。
-    let mut auto = use_signal(|| {
-        Settings::load()
-            .auto_analyze
-            .get(&props.settings.connection_key())
-            .copied()
-    });
 
     let mut analyze = move || {
-        phase.set(Phase::Analyzing);
         error.set(None);
-        let email = email.read().clone();
-        let settings = settings.read().clone();
-        spawn(async move {
-            let (tx, rx) = oneshot::channel();
-            std::thread::spawn(move || {
-                let result = settings
-                    .assistant()
-                    .and_then(|a| a.analyze(&email))
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-            });
-            match rx.await {
-                Ok(Ok(a)) => {
-                    analysis.set(Some(a));
-                    added.set(Vec::new());
-                    answers.set(Vec::new());
-                    basis.set(None);
-                    pending.set(None);
-                    phase.set(Phase::Ready);
-                }
-                Ok(Err(e)) => phase.set(Phase::Failed(e)),
-                Err(_) => phase.set(Phase::Failed(
-                    tr(
-                        "后台任务意外结束",
-                        "The background task stopped unexpectedly",
-                    )
-                    .into(),
-                )),
-            }
-        });
+        start_analysis(
+            message.peek().clone(),
+            email.peek().clone(),
+            settings.peek().clone(),
+        );
     };
+    // 新的分析结果：清掉按上一次结果做的选择。
+    use_effect(move || {
+        let _ = analysis.read();
+        added.set(Vec::new());
+        answers.set(Vec::new());
+        basis.set(None);
+        pending.set(None);
+        draft_anyway.set(false);
+    });
 
     let mut generate = move || {
         let Some(analysis_now) = analysis.read().clone() else {
@@ -241,6 +334,8 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             settings: settings.read().clone(),
         };
         let base = basis.read().clone();
+        // 有了草稿才展开回信面板。
+        props.on_reply.call(());
         let current_html = content.peek().clone();
         let (body, signature) = crate::html::split_signature(&current_html);
         let current = html_to_text(body);
@@ -389,23 +484,14 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         },
     );
 
-    let mut set_auto = move |on: bool| {
-        auto.set(Some(on));
-        let mut stored = Settings::load();
-        stored
-            .auto_analyze
-            .insert(settings.read().connection_key(), on);
-        if let Err(e) = stored.save() {
-            error.set(Some(t!("无法保存设置：{e}", "Cannot save settings: {e}")));
-        }
-        if on && phase() == Phase::Idle {
-            analyze();
-        }
-    };
-
-    // 已开启自动分析时，打开邮件就开始分析。
+    // 在“设置 › AI 设置”中开启了自动分析时，选中收到的邮件就开始分析（已有结果的不再分析）。
+    let received = props.received;
     use_hook(move || {
-        if auto() == Some(true) && !settings.read().autopilot {
+        if received
+            && state.peek().is_none()
+            && !settings.peek().autopilot
+            && auto_analyze(&settings.peek().connection_key())
+        {
             analyze();
         }
     });
@@ -476,70 +562,44 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     }
 
     let subscription_notice = props.settings.uses_subscription();
-    let cloud = props.settings.is_cloud();
-    // 订阅套餐登录的云端连接默认建议不开启。
-    let recommend_on = !(cloud && subscription_notice);
     let has_draft = basis.read().is_some();
+    // 还没分析时不占地方：在信头点“AI 分析”后才显示。
+    if phase() == Phase::Idle && !has_draft && pending.read().is_none() {
+        return rsx! {};
+    }
+    let ui_lang = props
+        .settings
+        .ui_lang
+        .clone()
+        .unwrap_or_else(|| crate::lang::current().code().to_owned());
+    let translation = crate::translate::get(&message.read());
+    let offer_translation =
+        analysis.read().as_ref().is_some_and(|a| {
+            !a.language.trim().is_empty() && !same_language(&a.language, &ui_lang)
+        }) && translation.is_none();
+    let show_drafting = analysis
+        .read()
+        .as_ref()
+        .is_some_and(|a| a.needs_reply || !a.questions.is_empty())
+        || has_draft
+        || draft_anyway();
 
     rsx! {
         div { class: "ai-panel",
+            onclick: move |event| event.stop_propagation(),
             div { class: "ai-head",
                 crate::icons::Glyph { icon: crate::icons::Icon::Sparkle }
-                span { class: "ai-title", {tr("回复建议", "Reply assistant")} }
+                span { class: "ai-title", {tr("AI 分析", "AI analysis")} }
                 button { class: "ai-conn", r#type: "button",
                     title: if subscription_notice { t!("该连接按订阅套餐登录处理，使用受服务商条款约束；{APP_NAME} 不读取任何登录凭据。点击更换 AI。", "This connection signs in with a subscription plan and is subject to the provider's terms; {APP_NAME} never reads your sign-in credentials. Click to change the AI.") } else { tr("点击更换 AI", "Click to change the AI").to_owned() },
                     onclick: move |_| props.on_settings.call(()),
                     "{props.settings.conn.label()}" }
                 span { class: "spacer" }
                 button {
-                    class: if auto().is_some() && analysis.read().is_none() && phase() != Phase::Analyzing { "primary" } else { "ghost" },
+                    class: "ghost",
                     disabled: phase() == Phase::Analyzing,
                     onclick: move |_| analyze(),
-                    if phase() == Phase::Analyzing { {tr("正在分析…", "Analyzing…")} } else if analysis.read().is_some() { {tr("重新分析", "Analyze again")} } else { {tr("分析这封邮件", "Analyze")} }
-                }
-            }
-            if auto().is_none() && !props.settings.autopilot {
-                div { class: "consent",
-                    div { class: "ai-title", {tr("要自动分析新来信吗？", "Analyze new mail automatically?")} }
-                    div { class: "ai-note",
-                        if cloud {
-                            {t!("开启后，打开邮件时会自动把来信内容发给 {}（云端服务）分析，准备回复选项。", "When on, opening a message automatically sends its content to {} (a cloud service) to prepare reply options.", props.settings.conn.label())}
-                        } else {
-                            {tr("开启后，打开邮件时会自动用本机模型分析来信，内容不离开这台电脑。", "When on, opening a message analyzes it with a local model. Nothing leaves this computer.")}
-                        }
-                        if subscription_notice {
-                            {t!(" 这个连接按订阅套餐登录，使用受服务商条款约束：自动分析每封来信可能超出“个人正常使用”的范围，建议先不开启，需要时手动分析。{APP_NAME} 不读取任何登录凭据。", " This connection signs in with a subscription plan and is subject to the provider's terms: analyzing every message automatically may go beyond \"normal individual use\". We suggest leaving this off and analyzing by hand when needed. {APP_NAME} never reads your sign-in credentials.")}
-                        }
-                    }
-                    div { class: "ai-actions",
-                        button {
-                            class: if recommend_on { "primary" } else { "ghost" },
-                            onclick: move |_| set_auto(true),
-                            {tr("开启自动分析", "Turn on")}
-                        }
-                        button {
-                            class: if recommend_on { "ghost" } else { "primary" },
-                            onclick: move |_| set_auto(false),
-                            {tr("暂不开启", "Not now")}
-                        }
-                        span { class: "ai-note", {tr("之后可以随时在这里更改。", "You can change this here at any time.")} }
-                    }
-                }
-            }
-            if let Some(on) = auto() {
-                div { class: "ai-foot",
-                    if phase() == Phase::Idle && analysis.read().is_none() {
-                        span { class: "ai-note", {tr("找出来信中需要你决定的问题，按你的选择起草回信。", "Finds the questions in a message that need your decision, then drafts a reply from your choices.")} }
-                    }
-                    span { class: "spacer" }
-                    label { class: "ai-note",
-                        input {
-                            r#type: "checkbox",
-                            checked: on,
-                            onchange: move |e| set_auto(e.checked()),
-                        }
-                        {tr("自动分析", "Analyze automatically")}
-                    }
+                    if phase() == Phase::Analyzing { {tr("正在分析…", "Analyzing…")} } else if analysis.read().is_some() || matches!(phase(), Phase::Failed(_)) { {tr("重新分析", "Analyze again")} } else { {tr("分析这封邮件", "Analyze")} }
                 }
             }
             match phase() {
@@ -550,8 +610,23 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
             }
             if let Some(a) = analysis.read().clone() {
                 div { class: "ai-summary", "{a.summary}" }
+                if offer_translation {
+                    div { class: "ai-translate",
+                        span { class: "ai-note", {t!("这封邮件是用{}写的。", "This message is written in {}.", crate::translate::language_name(&a.language))} }
+                        button { class: "ghost small", r#type: "button",
+                            onclick: move |_| props.on_translate.call(()),
+                            crate::icons::Glyph { icon: crate::icons::Icon::Translate }
+                            {tr("翻译全文", "Translate the message")} }
+                    }
+                }
                 if !a.needs_reply {
                     div { class: "ai-note", {t!("判断：不需要回复（{}）", "No reply needed ({})", a.reason)} }
+                    if !show_drafting {
+                        div { class: "ai-actions",
+                            button { class: "ghost small", r#type: "button", onclick: move |_| draft_anyway.set(true),
+                                {tr("仍要起草回信", "Draft a reply anyway")} }
+                        }
+                    }
                 }
                 {
                     let tz = jiff::tz::TimeZone::system();
@@ -672,6 +747,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                         }
                     }
                 }
+                if show_drafting {
                 div { class: "ai-actions",
                     input {
                         class: "custom",
@@ -697,6 +773,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                         onclick: move |_| generate(),
                         if busy() { {tr("生成中…", "Writing…")} } else if has_draft { {tr("按新选择改写", "Rewrite with new choices")} } else { {tr("生成草稿", "Write draft")} }
                     }
+                }
                 }
             }
             if let Some(e) = error.read().clone() {

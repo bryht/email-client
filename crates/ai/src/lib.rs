@@ -4,6 +4,7 @@
 //! 用户给出决定后，[`Assistant::draft`] 生成回信草稿；
 //! 用户再改选项时，[`Assistant::revise`] 以当前草稿（含手改内容）为基础整篇改写，
 //! 并返回修改对比，由用户决定是否采用。
+//! 阅读时可用 [`Assistant::translate`] 把来信正文逐段译成界面语言。
 //!
 //! 模型通过 [`Backend`] 调用。主要实现是 [`cli::CliBackend`]，
 //! 它在隔离条件下调用用户本机安装的 Claude Code、Codex 或 Ollama；
@@ -22,7 +23,7 @@ pub use diff::{DiffSpan, diff, render_marked};
 pub use error::AiError;
 pub use model::{
     Analysis, Answer, Choice, Decision, Draft, DraftBasis, DraftRequest, EventProposal, Question,
-    Revision, Tone,
+    Revision, Tone, Translation,
 };
 pub use partial::partial_string_field;
 pub use prompt::Prompt;
@@ -122,6 +123,22 @@ impl<B: Backend> Assistant<B> {
         let prompt = prompt::draft(req, &self.ui_lang, None);
         let value = self.complete_with_body(&prompt, on_body)?;
         parse::draft(value)
+    }
+
+    /// 把一组正文片段译成界面语言，返回一一对应的译文。
+    ///
+    /// 片段中的 `<1>`、`</1>`、`<2/>` 等格式占位标记要求原样保留。
+    /// 空数组直接返回，不调用模型。
+    pub fn translate(&self, segments: &[String]) -> Result<Translation, AiError> {
+        if segments.is_empty() {
+            return Ok(Translation {
+                language: String::new(),
+                segments: Vec::new(),
+            });
+        }
+        let prompt = prompt::translate(segments, &self.ui_lang);
+        let value = self.backend.complete(&prompt)?;
+        parse::translation(value, segments.len())
     }
 
     fn complete_with_body(

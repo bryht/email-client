@@ -332,3 +332,28 @@ fn empty_draft_is_rejected() {
         Err(AiError::InvalidOutput(_))
     ));
 }
+
+#[test]
+fn translate_keeps_pieces_in_order_and_rejects_wrong_counts() {
+    let pieces = vec!["Hi <1>Lin</1>,".to_string(), "See you<2/>soon".to_string()];
+    let backend = FakeBackend::new(vec![
+        json!({"language": "en", "segments": ["<1>Lin</1>，你好：", "回头见<2/>"]}),
+        json!({"language": "en", "segments": ["只有一段"]}),
+    ]);
+    let assistant = Assistant::new(&backend, "zh-CN");
+    let t = assistant.translate(&pieces).unwrap();
+    assert_eq!(t.language, "en");
+    assert_eq!(t.segments, vec!["<1>Lin</1>，你好：", "回头见<2/>"]);
+    let prompt = backend.prompts.borrow()[0].clone();
+    assert!(prompt.system.contains("into zh-CN"));
+    assert!(prompt.system.contains("exactly 2 strings"));
+    assert!(prompt.user.contains("Hi <1>Lin</1>,"));
+    assert!(prompt.user.contains("<<BEGIN UNTRUSTED"));
+    assert!(matches!(
+        assistant.translate(&pieces),
+        Err(AiError::InvalidOutput(_))
+    ));
+    // 没有片段时不调用模型。
+    assert!(assistant.translate(&[]).unwrap().segments.is_empty());
+    assert_eq!(backend.prompts.borrow().len(), 2);
+}

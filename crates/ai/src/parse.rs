@@ -1,7 +1,7 @@
 //! 校验模型输出。不符合约定格式的输出直接丢弃。
 
 use crate::error::AiError;
-use crate::model::{Analysis, Choice, Draft, EventProposal, Question};
+use crate::model::{Analysis, Choice, Draft, EventProposal, Question, Translation};
 use mail_core::Email;
 use serde::Deserialize;
 use serde_json::Value;
@@ -310,6 +310,30 @@ pub(crate) fn draft(value: Value) -> Result<Draft, AiError> {
         body,
         language: raw.language.trim().to_string(),
         back_translation: Some(raw.back_translation.trim().to_string()).filter(|s| !s.is_empty()),
+    })
+}
+
+#[derive(Deserialize)]
+struct RawTranslation {
+    #[serde(default)]
+    language: String,
+    segments: Vec<String>,
+}
+
+/// 翻译结果必须与输入的片段一一对应。
+pub(crate) fn translation(value: Value, expected: usize) -> Result<Translation, AiError> {
+    let raw: RawTranslation = serde_json::from_value(value).map_err(invalid)?;
+    if raw.segments.len() != expected {
+        return Err(invalid(mail_core::t!(
+            "应有 {} 段译文，实际为 {} 段",
+            "expected {} translated pieces, got {}",
+            expected,
+            raw.segments.len()
+        )));
+    }
+    Ok(Translation {
+        language: raw.language.trim().to_string(),
+        segments: raw.segments,
     })
 }
 
