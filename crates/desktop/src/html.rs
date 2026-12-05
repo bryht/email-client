@@ -182,7 +182,7 @@ pub fn empty_signed_body(html: &str, signature: &str) -> bool {
     (footer.is_empty() || footer == signature) && html_to_text(body).trim().is_empty()
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(amp) = rest.find('&') {

@@ -37,6 +37,8 @@ pub enum Icon {
     Terminal,
     /// 网络接口。
     Globe,
+    /// 翻译来信。
+    Translate,
 }
 
 impl Icon {
@@ -101,6 +103,9 @@ impl Icon {
             }
             Icon::Globe => {
                 r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/>"#
+            }
+            Icon::Translate => {
+                r#"<path d="M3.5 6h9M8 3.5V6M5.5 6c.6 3.2 2.8 5.8 6 7.5M10.5 6c-.6 3.2-2.8 5.8-6 7.5"/><path d="M12.5 20.5l4-9.5 4 9.5M14 17h5"/>"#
             }
         }
     }

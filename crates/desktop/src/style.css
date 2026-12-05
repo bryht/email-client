@@ -287,6 +287,18 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .diff { white-space: pre-wrap; line-height: 1.6; }
 .diff del { background: var(--danger-soft); color: var(--danger); }
 .diff ins { background: var(--accent-soft); color: var(--accent-text); text-decoration: none; }
+/* 在时间线中，AI 分析显示在当前邮件的信头下面，跟着邮件一起滚动。 */
+.msg .ai-panel { flex: none; max-height: none; overflow: visible; background: var(--panel-2); }
+.ai-translate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-translate .ghost.small, .ai-panel .ai-actions .ghost.small { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ───────────── 翻译 ───────────── */
+.translate-note { display: flex; align-items: center; gap: 6px; }
+.translate-note .icon { flex: none; }
+.settings-option { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.settings-body label.settings-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; color: var(--text); cursor: pointer; font-weight: 500; }
+.settings-check input { margin: 0; accent-color: var(--accent); }
+.settings-option .ai-note { margin: 0 0 0 21px; line-height: 1.5; }
 
 /* ───────────── 写信 ───────────── */
 .compose { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 20px 14px; gap: 10px; background: var(--panel-2); overflow-y: auto; }

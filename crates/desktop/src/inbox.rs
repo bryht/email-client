@@ -295,6 +295,16 @@ pub struct TimelineProps {
     pub on_message: EventHandler<usize>,
     /// 在新邮件面板中转发这封邮件。
     pub on_forward: EventHandler<usize>,
+    /// 把这封邮件译成界面语言（已有译文时由时间线自己切换译文和原文）。
+    pub on_translate: EventHandler<usize>,
+    /// 用 AI 分析这封邮件：它成为当前邮件，分析结果显示在它下面。
+    pub on_analyze: EventHandler<usize>,
+    /// 显示在当前邮件信头下面的 AI 分析（摘要、问题、日程）。
+    #[props(default)]
+    pub assistant: Option<Element>,
+    /// 不显示“AI 分析”按钮（自检）。
+    #[props(default)]
+    pub no_ai: bool,
     pub disabled: bool,
     pub remote_images: Signal<bool>,
 }
@@ -400,12 +410,32 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let can_toggle = !text.is_empty() && key.is_some();
                     let text_view = can_toggle && key.as_ref().is_some_and(|k| plain.read().contains(k));
                     let show_html = !text_view;
+                    let translated = key.as_ref().and_then(crate::translate::get);
+                    let translated_shown = translated.as_ref().filter(|t| t.shown).cloned();
+                    let text_view = text_view && translated_shown.is_none();
+                    let analyzed = key.as_ref().and_then(crate::ai_panel::analysis_state);
+                    let analyzing = matches!(analyzed, Some(crate::ai_panel::Analyzed::Working));
+                    let can_analyze = !mine && !props.no_ai && key.is_some();
                     let toggle_label = match (text_view, has_context) {
                         (true, _) => tr("查看原格式", "Show original formatting"),
                         (false, true) => tr("仅看新内容", "Show new content only"),
                         (false, false) => tr("查看纯文本", "Show plain text"),
                     };
-                    let srcdoc = html::email_srcdoc(&e.html, remote_images());
+                    let srcdoc = match &translated_shown {
+                        // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍（再清洗会去掉改写过的 mailto 链接）。
+                        Some(t) => html::wrap_email_document(&t.html, remote_images()),
+                        None => html::email_srcdoc(&e.html, remote_images()),
+                    };
+                    let translate_key = key.clone();
+                    let (translate_label, translate_busy) = match &translated {
+                        Some(crate::translate::Translated { status: crate::translate::Status::Working { done, total }, .. }) => (
+                            if *total > 1 { t!("正在翻译… {done}/{total}", "Translating… {done}/{total}") } else { tr("正在翻译…", "Translating…").to_owned() },
+                            true,
+                        ),
+                        Some(t) if t.shown && t.status == crate::translate::Status::Done => (tr("显示原文", "Show original").to_owned(), false),
+                        Some(t) if t.status == crate::translate::Status::Done => (tr("显示译文", "Show translation").to_owned(), false),
+                        _ => (tr("翻译", "Translate").to_owned(), false),
+                    };
                     let unread = props.unread.get(i).copied().unwrap_or(false);
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
@@ -451,6 +481,29 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                                     button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call(i) }, {tr("标为已读", "Mark as read")} }
                                                 }
                                             }
+                                            if can_analyze {
+                                                button { class: "ghost small msg-analyze", disabled: analyzing,
+                                                    title: tr("找出需要你决定的问题和日程，按你的选择起草回信", "Find what needs your decision and any dates, then draft a reply from your choices"),
+                                                    aria_label: t!("AI 分析 {}", "Analyze {}", e.subject),
+                                                    onclick: move |event| { event.stop_propagation(); props.on_analyze.call(i) },
+                                                    crate::icons::Glyph { icon: crate::icons::Icon::Sparkle }
+                                                    if analyzing { {tr("正在分析…", "Analyzing…")} } else { {tr("AI 分析", "Analyze")} } }
+                                            }
+                                            if key.is_some() {
+                                                button { class: "ghost small msg-translate", disabled: translate_busy,
+                                                    title: tr("用 AI 把这封邮件译成界面语言，保留原来的排版", "Translate this message into the interface language with AI, keeping its layout"),
+                                                    aria_label: t!("{} · {}", "{} · {}", translate_label, e.subject),
+                                                    onclick: move |event| {
+                                                        event.stop_propagation();
+                                                        let Some(k) = translate_key.clone() else { return };
+                                                        match crate::translate::get(&k) {
+                                                            Some(t) if t.status == crate::translate::Status::Done => crate::translate::set_shown(&k, !t.shown),
+                                                            Some(crate::translate::Translated { status: crate::translate::Status::Working { .. }, .. }) => {}
+                                                            _ => props.on_translate.call(i),
+                                                        }
+                                                    },
+                                                    crate::icons::Glyph { icon: crate::icons::Icon::Translate } "{translate_label}" }
+                                            }
                                             // 任何一封都能回复：点击后展开回信面板，回复这封。正在回复的那封不再显示。
                                             if !(is_active && props.replying) {
                                                 button { class: "ghost small msg-reply", disabled: props.disabled,
@@ -470,6 +523,30 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         AccountTag { mark: mark.clone(), full: true }
                                     }
                                 }
+                                if is_active && let Some(card) = props.assistant.clone() {
+                                    {card}
+                                }
+                                if let Some(t) = &translated {
+                                    match &t.status {
+                                        crate::translate::Status::Failed(err) => rsx! {
+                                            div { class: "ai-error translate-note", role: "alert",
+                                                {t!("翻译失败：{err}", "Translation failed: {err}")}
+                                                if t.shown { {tr(" 已译好的部分照常显示。", " The parts already translated are shown.")} }
+                                            }
+                                        },
+                                        _ if t.shown => rsx! {
+                                            div { class: "ai-note translate-note", role: "status",
+                                                crate::icons::Glyph { icon: crate::icons::Icon::Translate }
+                                                if t.source_language.is_empty() {
+                                                    {tr("AI 译文，可能有误。", "Translated by AI; it may contain mistakes.")}
+                                                } else {
+                                                    {t!("AI 译文（原文：{}），可能有误。", "Translated by AI from {}; it may contain mistakes.", crate::translate::language_name(&t.source_language))}
+                                                }
+                                            }
+                                        },
+                                        _ => rsx! {},
+                                    }
+                                }
                                 if show_html {
                                     div { class: "frame-wrap",
                                         iframe {
@@ -484,7 +561,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 } else {
                                     pre { class: "msg-text", "{text}" }
                                 }
-                                if can_toggle {
+                                if can_toggle && translated_shown.is_none() {
                                     button {
                                         class: "ghost small",
                                         onclick: move |event| {

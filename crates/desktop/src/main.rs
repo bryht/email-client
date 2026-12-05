@@ -51,6 +51,7 @@ mod selftest;
 mod settings;
 mod settings_window;
 mod sync_bar;
+mod translate;
 mod tray;
 mod uninstall;
 mod update;
@@ -1887,6 +1888,73 @@ fn MailboxView(
             }
         });
     });
+    // 回复一封邮件：是当前邮件就展开回信面板，否则先切换过去再展开。
+    let open_reply = use_callback(move |i: usize| {
+        if i == active {
+            // 新邮件或转发占着右栏时，先保存并收起它，再展开回信。
+            if compose.peek().is_none() {
+                show_reply.call(true);
+            } else if !(sending() || syncing || ai_busy() || new_busy()) {
+                spawn(async move {
+                    // 没有邮箱目录时新邮件只在内存中，收起就丢了：留着它，由用户先关闭。
+                    let unsaved = compose.peek().as_ref().is_some_and(|c| {
+                        c.draft.forward.is_none()
+                            && all_sources
+                                .peek()
+                                .get(c.source)
+                                .is_none_or(|s| s.directory.is_none())
+                    });
+                    if save_editors(false).await && !unsaved {
+                        if let Some(state) = compose.write().take()
+                            && state.draft.forward.is_some()
+                        {
+                            parked.write().push(state);
+                        }
+                        show_reply.call(true);
+                    }
+                });
+            }
+        } else {
+            navigate.call((i, Navigate::Reply));
+        }
+    });
+    // 把一封邮件译成界面语言。
+    let translate = use_callback({
+        let keys = keys.clone();
+        let emails = emails.clone();
+        move |i: usize| {
+            if let (Some(key), Some(email)) = (keys.get(i), emails.get(i)) {
+                translate::start(
+                    key.clone(),
+                    &email.html,
+                    AiSettings {
+                        conn: ai_settings::CURRENT(),
+                        ..args.ai.clone()
+                    },
+                );
+            }
+        }
+    });
+    // AI 分析一封邮件：结果显示在它下面，所以先让它成为当前邮件。
+    let analyze = use_callback({
+        let keys = keys.clone();
+        let emails = emails.clone();
+        move |i: usize| {
+            if let (Some(key), Some(email)) = (keys.get(i), emails.get(i)) {
+                ai_panel::start_analysis(
+                    key.clone(),
+                    email.clone(),
+                    AiSettings {
+                        conn: ai_settings::CURRENT(),
+                        ..args.ai.clone()
+                    },
+                );
+            }
+            if i != active {
+                navigate.call((i, Navigate::Message));
+            }
+        }
+    });
     let mut last_tick = use_signal(|| background_tick);
     use_effect(use_reactive!(|(background_tick, syncing)| {
         if *last_tick.peek() == background_tick {
@@ -2065,6 +2133,26 @@ fn MailboxView(
             }
             section { class: if !new_open && !replying() { "reader wide" } else { "reader" }, inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
                 Timeline {
+                    no_ai: args.selftest,
+                    // AI 分析显示在当前邮件下面：先选答案，生成草稿时才展开回信面板，草稿写进写信框。
+                    assistant: (!args.selftest).then(|| rsx! {
+                        AiPanel {
+                            key: "{ai_settings::CURRENT.read().id}",
+                            message: current.clone(),
+                            email: ai_email.clone(),
+                            received: !inbox::is_me(&ai_email.from, &me.peek()),
+                            on_reply: move |_| open_reply.call(active),
+                            on_translate: move |_| translate.call(active),
+                            settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
+                            on_settings: move |_| open_settings(Some(SettingsTab::Ai)),
+                            content,
+                            account: session.peek().account.clone(),
+                            mailbox_dir: session.peek().directory.clone(),
+                            managed,
+                        }
+                    }),
+                    on_translate: move |i: usize| translate.call(i),
+                    on_analyze: move |i: usize| analyze.call(i),
                     unread:unread.clone(), on_read, can_mark_read:can_sync,
                     conversation: conv.clone(),
                     emails: emails.clone(),
@@ -2074,32 +2162,7 @@ fn MailboxView(
                     me: me.peek().clone(),
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     replying: replying() && !new_open,
-                    on_reply: move |i: usize| {
-                        if i == active {
-                            // 新邮件或转发占着右栏时，先保存并收起它，再展开回信。
-                            if compose.peek().is_none() {
-                                show_reply.call(true);
-                            } else if !(sending() || syncing || ai_busy() || new_busy()) {
-                                spawn(async move {
-                                    // 没有邮箱目录时新邮件只在内存中，收起就丢了：留着它，由用户先关闭。
-                                    let unsaved = compose.peek().as_ref().is_some_and(|c| {
-                                        c.draft.forward.is_none()
-                                            && all_sources.peek().get(c.source).is_none_or(|s| s.directory.is_none())
-                                    });
-                                    if save_editors(false).await && !unsaved {
-                                        if let Some(state) = compose.write().take()
-                                            && state.draft.forward.is_some()
-                                        {
-                                            parked.write().push(state);
-                                        }
-                                        show_reply.call(true);
-                                    }
-                                });
-                            }
-                        } else {
-                            navigate.call((i, Navigate::Reply));
-                        }
-                    },
+                    on_reply: move |i: usize| open_reply.call(i),
                     on_forward: move |i: usize| {
                         if sending() || syncing || ai_busy() || new_busy() {
                             return;
@@ -2222,19 +2285,6 @@ fn MailboxView(
                         reply_open.set(Some(ReplyPanel { key: current.clone(), open: false, focus: false }));
                         on_sync.call(LoginMode::Interactive);
                     },
-                    // 回复建议放在收件人和写信框之间：先选答案，草稿随即写进下方的写信框。
-                    if !args.selftest {
-                        AiPanel {
-                            key: "{ai_settings::CURRENT.read().id}",
-                            email: ai_email.clone(),
-                            settings: AiSettings { conn: ai_settings::CURRENT(), ..args.ai.clone() }, busy:ai_busy,
-                            on_settings: move |_| open_settings(Some(SettingsTab::Ai)),
-                            content,
-                            account: session.peek().account.clone(),
-                            mailbox_dir: session.peek().directory.clone(),
-                            managed,
-                        }
-                    }
                     div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
                 }
             }
