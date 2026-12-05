@@ -418,6 +418,15 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .settings-intro { margin: 0 0 14px; line-height: 1.5; }
 .settings-cards { display: flex; flex-direction: column; gap: 8px; }
+.shortcut-group .ai-note { margin: 4px 0 0; }
+.shortcut-list { margin: 8px 0 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px; }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
+.shortcut-row dt { font-size: 13px; color: var(--text); }
+.shortcut-row dd { margin: 0; flex: none; display: flex; align-items: center; gap: 3px; }
+.shortcut-key { display: inline-flex; align-items: center; gap: 3px; }
+.shortcut-plus { color: var(--faint); font-size: 11px; }
+.shortcut-row kbd { min-width: 22px; text-align: center; color: var(--text); }
 .settings-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .settings-card.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
 .card-main { display: flex; align-items: center; gap: 10px; min-width: 0; }

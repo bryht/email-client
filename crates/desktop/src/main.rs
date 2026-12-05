@@ -50,6 +50,7 @@ mod search;
 mod selftest;
 mod settings;
 mod settings_window;
+mod shortcuts;
 mod sync_bar;
 mod translate;
 mod tray;
@@ -79,7 +80,7 @@ use sync_bar::{SyncBar, SyncStatus};
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
-/// 键盘快捷键。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
+/// 键盘快捷键（清单显示在“设置 › 快捷键”中，见 `shortcuts.rs`）。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
 /// - Ctrl/⌘+Enter：发送正在写的邮件；
 /// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信；r / f：回复、转发当前邮件。
 ///
