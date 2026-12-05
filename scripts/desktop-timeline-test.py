@@ -4,7 +4,7 @@
 在真实 WebView 中检查：
 1. 每封 HTML 邮件默认都按原格式显示；
 2. 滚轮停在邮件内部时先滚邮件自己的滚动条，到底后继续滚邮件列表；
-3. 点邮件的任何一处（卡片空白处、邮件正文里）都等于点“回复”：这封成为当前邮件；
+3. 点邮件的任何一处（卡片空白处、邮件正文里）都让这封成为当前邮件；只浏览时不展开回信面板；
 4. 点列表底部的邮件后，列表停在原处，不跳回顶部；
 5. 改为“纯文本”的邮件，点其他邮件后仍保持纯文本。
 
@@ -22,7 +22,8 @@ import time
 BIN = pathlib.Path(os.environ.get("BIN", "target/debug")).resolve()
 COUNT = 4
 # 时间线右侧卡片之外的空白处（收到的邮件右边留有空隙），在这里滚动只会滚动列表。
-GUTTER_X = 840
+# 只浏览时回信面板收起，阅读区占满窗口右侧。
+GUTTER_X = 1230
 TIMELINE_TOP, TIMELINE_BOTTOM = 90, 800
 # 不同版本的 AT-SPI 把按钮的角色叫作 "push button" 或 "button"（CI 上是后者），和其他桌面测试一样两种都认。
 BUTTON = "button|push button"
@@ -113,14 +114,13 @@ def run(root):
     def frame_top(n):
         return rect(frame(n))[1]
 
-    def replying():
-        """有“回复”按钮的邮件（不是当前邮件的那些）。"""
-        return {n for n in range(1, COUNT + 1) if find(BUTTON, f"Reply to Msg {n}")}
-
     def active():
-        """当前邮件没有“回复”按钮（回复的就是它）。"""
-        remaining = set(range(1, COUNT + 1)) - replying()
-        return remaining.pop() if len(remaining) == 1 else None
+        """当前邮件的卡片标为“Current message”。"""
+        current = {n for n in range(1, COUNT + 1) if find("article", f"Current message: Msg {n}")}
+        return current.pop() if len(current) == 1 else None
+
+    def reply_panel():
+        return bool(find("heading", "Reply to Maya Patel"))
 
     def format_toggles():
         """每封邮件下方切换原格式和纯文本的按钮，按从上到下（从新到旧）排列。"""
@@ -164,8 +164,10 @@ def run(root):
         try:
             wait_for("最新一封成为当前邮件", lambda: active() == COUNT)
         except RuntimeError:
-            raise AssertionError(f"最新一封应是当前邮件，实际是 {active()}；有回复按钮的邮件：{sorted(replying())}")
-        print("通过：每封 HTML 邮件默认按原格式显示")
+            raise AssertionError(f"最新一封应是当前邮件，实际是 {active()}")
+        assert reply_panel() is False, "只浏览时不应展开回信面板"
+        assert all(find(BUTTON, f"Reply to Msg {n}") for n in range(1, COUNT + 1)), "每封邮件都应有“回复”按钮"
+        print("通过：每封 HTML 邮件默认按原格式显示，回信面板收起")
 
         # 2. 滚轮停在邮件内部：先滚邮件自己的滚动条，到底后继续滚邮件列表。
         # 一格滚轮约滚 100 像素，正文约 8000 像素：滚几格还远没到底。
@@ -210,6 +212,7 @@ def run(root):
         toggles = format_toggles()
         assert len(toggles) == COUNT, f"每封邮件都应有切换格式的按钮：{len(toggles)}"
         assert all(name == "Show plain text" for name, _ in toggles), toggles
+        assert not reply_panel(), "点选邮件只是浏览，不应展开回信面板"
         reveal(1)
         x, y, w, h = rect(format_toggles()[COUNT - 1][1])  # 时间线最新在上，Msg 1 在最下面
         click(x + w // 2, y + h // 2)
