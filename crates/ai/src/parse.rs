@@ -314,6 +314,42 @@ pub(crate) fn draft(value: Value) -> Result<Draft, AiError> {
 }
 
 #[derive(Deserialize)]
+struct RawEvents {
+    #[serde(default)]
+    events: Vec<RawEvent>,
+}
+
+/// “生成日程”的结果：格式不对的日程丢掉，其余保留。
+pub(crate) fn events(value: Value, email: &Email) -> Result<Vec<EventProposal>, AiError> {
+    let raw: RawEvents = serde_json::from_value(value).map_err(invalid)?;
+    let body = collapse(&email.body);
+    Ok(raw
+        .events
+        .into_iter()
+        .filter_map(|e| event(e, &body))
+        .take(crate::prompt::MAX_EXTRACTED_EVENTS)
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct RawInstruction {
+    text: String,
+}
+
+/// 自定义操作的结果：一段不为空的文字。
+pub(crate) fn instruction(value: Value) -> Result<String, AiError> {
+    let raw: RawInstruction = serde_json::from_value(value).map_err(invalid)?;
+    let text = raw.text.trim().to_string();
+    if text.is_empty() {
+        return Err(invalid(mail_core::i18n::tr(
+            "结果为空",
+            "the result is empty",
+        )));
+    }
+    Ok(text)
+}
+
+#[derive(Deserialize)]
 struct RawTranslation {
     #[serde(default)]
     language: String,

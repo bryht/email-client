@@ -1,4 +1,4 @@
-//! “设置”窗口：左侧列出各个设置项（邮箱账号、AI 设置、快捷键、通用），右侧显示所选的一项。
+//! “设置”窗口：左侧列出各个设置项（邮箱账号、AI 设置、邮件操作、快捷键、通用），右侧显示所选的一项。
 //!
 //! 打开设置时暂停后台同步。更改邮箱账号会重新载入邮箱界面，所以只有打开前写信框已保存、
 //! 也没有进行中的同步或发送时，才能在“邮箱账号”中连接账号或更改名称、颜色。
@@ -15,14 +15,17 @@ use dioxus::prelude::*;
 pub enum SettingsTab {
     Accounts,
     Ai,
+    /// 邮件信头的 AI 操作（见 [`crate::actions`]）。
+    Actions,
     Shortcuts,
     General,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 4] = [
+    const ALL: [SettingsTab; 5] = [
         SettingsTab::Accounts,
         SettingsTab::Ai,
+        SettingsTab::Actions,
         SettingsTab::Shortcuts,
         SettingsTab::General,
     ];
@@ -31,6 +34,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Accounts => tr("邮箱账号", "Mail accounts"),
             SettingsTab::Ai => tr("AI 设置", "AI"),
+            SettingsTab::Actions => tr("邮件操作", "Message actions"),
             SettingsTab::Shortcuts => tr("快捷键", "Keyboard shortcuts"),
             SettingsTab::General => tr("通用", "General"),
         }
@@ -40,6 +44,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Accounts => Icon::Account,
             SettingsTab::Ai => Icon::Sparkle,
+            SettingsTab::Actions => Icon::Bolt,
             SettingsTab::Shortcuts => Icon::Keyboard,
             SettingsTab::General => Icon::Settings,
         }
@@ -96,6 +101,7 @@ pub fn SettingsWindow(
             None => rsx! { AccountPanel { accounts, suggested, busy, on_selected } },
         },
         SettingsTab::Ai => rsx! { AiSettingsPanel { busy } },
+        SettingsTab::Actions => rsx! { crate::actions::ActionsPanel {} },
         SettingsTab::Shortcuts => rsx! { ShortcutsPanel {} },
         SettingsTab::General => rsx! { GeneralPanel {} },
     };

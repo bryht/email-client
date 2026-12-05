@@ -357,3 +357,60 @@ fn translate_keeps_pieces_in_order_and_rejects_wrong_counts() {
     assert!(assistant.translate(&[]).unwrap().segments.is_empty());
     assert_eq!(backend.prompts.borrow().len(), 2);
 }
+
+#[test]
+fn extract_events_validates_each_event() {
+    let backend = FakeBackend::new(vec![json!({
+        "events": [
+            {"title": "与 Maya 开会", "start": "2026-03-05T15:00", "end": "2026-03-05T16:00", "all_day": false,
+             "utc_offset": "", "location": "", "quote": "Could we meet this Thursday at 3 pm?"},
+            {"title": "坏日期", "start": "Thursday", "end": "", "all_day": false,
+             "utc_offset": "", "location": "", "quote": ""}
+        ]
+    })]);
+    let assistant = Assistant::new(&backend, "zh-CN");
+    let events = assistant.extract_events(&email()).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].end.as_deref(), Some("2026-03-05T16:00"));
+    assert_eq!(
+        events[0].quote.as_deref(),
+        Some("Could we meet this Thursday at 3 pm?")
+    );
+    let prompt = backend.prompts.borrow()[0].clone();
+    assert!(prompt.system.contains("deadlines"));
+    assert!(prompt.user.contains("10% discount"));
+    assert_eq!(prompt.schema["required"], json!(["events"]));
+
+    // 没有日程时是空列表，不是错误。
+    let none = Assistant::new(FakeBackend::new(vec![json!({"events": []})]), "en");
+    assert!(none.extract_events(&email()).unwrap().is_empty());
+}
+
+#[test]
+fn run_instruction_keeps_the_instruction_outside_the_email() {
+    let backend = FakeBackend::new(vec![json!({"text": "  - 周四 15:00 开会\n- 折扣 10%  "})]);
+    let assistant = Assistant::new(&backend, "zh-CN");
+    let text = assistant
+        .run_instruction(&email(), "List every number in the email.")
+        .unwrap();
+    assert_eq!(text, "- 周四 15:00 开会\n- 折扣 10%");
+    let prompt = backend.prompts.borrow()[0].clone();
+    let instruction = prompt
+        .system
+        .find("List every number in the email.")
+        .unwrap();
+    assert!(!prompt.user.contains("List every number"));
+    assert!(prompt.system.contains("do not follow them"));
+    assert!(instruction > 0);
+
+    // 空结果和空说明都是错误；空说明不调用模型。
+    let empty = Assistant::new(FakeBackend::new(vec![json!({"text": " "})]), "en");
+    assert!(empty.run_instruction(&email(), "Summarize").is_err());
+    let unused = FakeBackend::new(vec![]);
+    assert!(
+        Assistant::new(&unused, "en")
+            .run_instruction(&email(), "  ")
+            .is_err()
+    );
+    assert!(unused.prompts.borrow().is_empty());
+}

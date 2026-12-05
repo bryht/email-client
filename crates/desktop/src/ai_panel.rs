@@ -280,29 +280,6 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     let mut basis = use_signal(|| None::<DraftBasis>);
     let mut back_translation = use_signal(|| None::<String>);
     let mut pending = use_signal(|| None::<(Revision, DraftBasis)>);
-    // 每项日程“加入日历”的状态：(序号, 状态)。
-    let mut added = use_signal(Vec::<(usize, Added)>::new);
-    // 能直接写入日历的账号；应用专用密码的 Gmail 账号只能导出 `.ics`。
-    let direct = match (&props.account, &props.mailbox_dir) {
-        (
-            Some(
-                a @ (mail_sync::account::AccountConfig::Outlook { .. }
-                | mail_sync::account::AccountConfig::Gmail {
-                    google_oauth: true, ..
-                }),
-            ),
-            Some(dir),
-        ) => Some((a.clone(), dir.clone())),
-        _ => None,
-    };
-    let calendar_name = match &direct {
-        Some((mail_sync::account::AccountConfig::Outlook { .. }, _)) => "Outlook",
-        _ => "Google",
-    };
-    let direct_address = direct.as_ref().map(|(a, _)| a.address().to_owned());
-    let has_direct = direct.is_some();
-    let managed = props.managed;
-
     let mut analyze = move || {
         error.set(None);
         start_analysis(
@@ -314,7 +291,6 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
     // 新的分析结果：清掉按上一次结果做的选择。
     use_effect(move || {
         let _ = analysis.read();
-        added.set(Vec::new());
         answers.set(Vec::new());
         basis.set(None);
         pending.set(None);
@@ -432,57 +408,6 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         back_translation.set(rev.draft.back_translation);
         basis.set(Some(new_basis));
     };
-
-    let mut set_added = move |index: usize, state: Added| {
-        let mut list = added.write();
-        list.retain(|(i, _)| *i != index);
-        list.push((index, state));
-    };
-    // Outlook 和 Google 账号直接写入账号日历；应用专用密码账号、没有写入权限或 `as_file` 时改用 `.ics` 文件。
-    let add_to_calendar = use_callback(
-        move |(index, event, as_file): (usize, mail_sync::calendar::NewEvent, bool)| {
-            let Some((account, dir)) = direct.clone().filter(|_| !as_file) else {
-                set_added(index, open_ics(&event, ""));
-                return;
-            };
-            set_added(index, Added::Working);
-            spawn(async move {
-                let (tx, rx) = oneshot::channel();
-                let to_send = event.clone();
-                std::thread::spawn(move || {
-                    let credentials =
-                        mail_sync::credentials::KeyringStore::for_desktop_account(managed);
-                    let result = account
-                        .connection(credentials, mail_sync::account::LoginMode::Interactive)
-                        .and_then(|mut c| c.add_event(&dir, &to_send));
-                    let _ = tx.send(result);
-                });
-                let state = match rx.await {
-                    Ok(Ok(Some(_))) => Added::Saved(t!(
-                        "已加入 {calendar_name} 日历。",
-                        "Added to the {calendar_name} calendar."
-                    )),
-                    Ok(Ok(None)) => open_ics(&event, ""),
-                    // 没有写入权限（较早连接的账号）：改用日历文件，并提示重新连接。
-                    Ok(Err(mail_sync::SyncError::Auth(e))) => {
-                        open_ics(&event, &format!("{e}{}", tr("。", ". ")))
-                    }
-                    Ok(Err(e)) => Added::Failed(t!(
-                        "加入日历失败：{e}",
-                        "Could not add to the calendar: {e}"
-                    )),
-                    Err(_) => Added::Failed(
-                        tr(
-                            "加入日历的后台任务意外结束",
-                            "The calendar task stopped unexpectedly",
-                        )
-                        .into(),
-                    ),
-                };
-                set_added(index, state);
-            });
-        },
-    );
 
     // 在“设置 › AI 设置”中开启了自动分析时，选中收到的邮件就开始分析（已有结果的不再分析）。
     let received = props.received;
@@ -628,68 +553,10 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                         }
                     }
                 }
-                {
-                    let tz = jiff::tz::TimeZone::system();
-                    let today = jiff::Zoned::now().date();
-                    let email_now = email.read().clone();
-                    rsx! {
-                        for (i, p) in a.events.iter().enumerate() {
-                            if let Some(planned) = crate::event::plan(p, &email_now, &tz, today) {
-                                {
-                                    let status = added.read().iter().find(|(j, _)| *j == i).map(|(_, r)| r.clone());
-                                    let event = planned.event.clone();
-                                    let file_event = planned.event.clone();
-                                    let working = status == Some(Added::Working);
-                                    let saved = matches!(status, Some(Added::Saved(_)));
-                                    rsx! {
-                                        div { class: "event", key: "event-{i}",
-                                            div { class: "event-head",
-                                                crate::icons::Glyph { icon: crate::icons::Icon::Calendar }
-                                                span { class: "ask", "{p.title}" }
-                                            }
-                                            div { class: "event-when", "{planned.when}" }
-                                            if let Some(source) = planned.source_time.clone() {
-                                                div { class: "ai-note", "{source}" }
-                                            }
-                                            if !p.location.is_empty() {
-                                                div { class: "ai-note", {t!("地点：{}", "Location: {}", p.location)} }
-                                            }
-                                            if let Some(quote) = p.quote.clone() {
-                                                div { class: "quote", "“{quote}”" }
-                                            }
-                                            div { class: "event-actions",
-                                                if has_direct {
-                                                    button {
-                                                        class: "ghost",
-                                                        r#type: "button",
-                                                        disabled: working,
-                                                        title: tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app"),
-                                                        onclick: move |_| add_to_calendar.call((i, file_event.clone(), true)),
-                                                        {tr("导出 .ics", "Export .ics")}
-                                                    }
-                                                }
-                                                button {
-                                                    class: if saved { "ghost" } else { "primary" },
-                                                    r#type: "button",
-                                                    disabled: working || saved,
-                                                    title: match &direct_address {
-                                                        Some(a) => t!("加入 {a} 的 {calendar_name} 日历", "Add to the {calendar_name} calendar of {a}"),
-                                                        None => tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app").to_string(),
-                                                    },
-                                                    onclick: move |_| add_to_calendar.call((i, event.clone(), false)),
-                                                    if working { {tr("正在加入…", "Adding…")} } else if saved { {tr("已加入", "Added")} } else if matches!(status, Some(Added::Opened(_))) { {tr("再次加入", "Add again")} } else { {tr("加入日历", "Add to calendar")} }
-                                                }
-                                            }
-                                            match status {
-                                                Some(Added::Saved(msg) | Added::Opened(msg)) => rsx! { div { class: "ai-note", role: "status", "{msg}" } },
-                                                Some(Added::Failed(e)) => rsx! { div { class: "ai-error", "{e}" } },
-                                                Some(Added::Working) | None => rsx! {},
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                if !a.events.is_empty() {
+                    EventCards {
+                        events: a.events.clone(), email: email.read().clone(),
+                        account: props.account.clone(), mailbox_dir: props.mailbox_dir.clone(), managed: props.managed,
                     }
                 }
                 for q in a.questions.clone() {
@@ -801,6 +668,167 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                 details { class: "plain",
                     summary { {tr("回译（核对草稿意思）", "Back-translation (check the draft's meaning)")} }
                     pre { "{back}" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct EventCardsProps {
+    /// AI 从来信中找出的日程。
+    pub events: Vec<ai::EventProposal>,
+    /// 日程所在的来信（用于换算相对日期和写日程说明）。
+    pub email: Email,
+    /// 来信所在的账号和邮箱目录：Outlook 和 Google 登录的 Gmail 账号可把日程直接加入账号日历。
+    #[props(default)]
+    pub account: Option<mail_sync::account::AccountConfig>,
+    #[props(default)]
+    pub mailbox_dir: Option<std::path::PathBuf>,
+    #[props(default)]
+    pub managed: bool,
+}
+
+/// 一组日程卡片：换算后的时间、地点、原句，以及“加入日历”按钮。
+/// “AI 分析”和“生成日程”共用。
+#[component]
+pub fn EventCards(props: EventCardsProps) -> Element {
+    // 每项日程“加入日历”的状态：(序号, 状态)。换了一组日程时清空。
+    let mut added = use_signal(Vec::<(usize, Added)>::new);
+    let events = props.events.clone();
+    use_effect(use_reactive!(|events| {
+        let _ = events;
+        added.set(Vec::new());
+    }));
+    // 能直接写入日历的账号；应用专用密码的 Gmail 账号只能导出 `.ics`。
+    let direct = match (&props.account, &props.mailbox_dir) {
+        (
+            Some(
+                a @ (mail_sync::account::AccountConfig::Outlook { .. }
+                | mail_sync::account::AccountConfig::Gmail {
+                    google_oauth: true, ..
+                }),
+            ),
+            Some(dir),
+        ) => Some((a.clone(), dir.clone())),
+        _ => None,
+    };
+    let calendar_name = match &direct {
+        Some((mail_sync::account::AccountConfig::Outlook { .. }, _)) => "Outlook",
+        _ => "Google",
+    };
+    let direct_address = direct.as_ref().map(|(a, _)| a.address().to_owned());
+    let has_direct = direct.is_some();
+    let managed = props.managed;
+    let mut set_added = move |index: usize, state: Added| {
+        let mut list = added.write();
+        list.retain(|(i, _)| *i != index);
+        list.push((index, state));
+    };
+    // Outlook 和 Google 账号直接写入账号日历；应用专用密码账号、没有写入权限或 `as_file` 时改用 `.ics` 文件。
+    let add_to_calendar = use_callback(
+        move |(index, event, as_file): (usize, mail_sync::calendar::NewEvent, bool)| {
+            let Some((account, dir)) = direct.clone().filter(|_| !as_file) else {
+                set_added(index, open_ics(&event, ""));
+                return;
+            };
+            set_added(index, Added::Working);
+            spawn(async move {
+                let (tx, rx) = oneshot::channel();
+                let to_send = event.clone();
+                std::thread::spawn(move || {
+                    let credentials =
+                        mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                    let result = account
+                        .connection(credentials, mail_sync::account::LoginMode::Interactive)
+                        .and_then(|mut c| c.add_event(&dir, &to_send));
+                    let _ = tx.send(result);
+                });
+                let state = match rx.await {
+                    Ok(Ok(Some(_))) => Added::Saved(t!(
+                        "已加入 {calendar_name} 日历。",
+                        "Added to the {calendar_name} calendar."
+                    )),
+                    Ok(Ok(None)) => open_ics(&event, ""),
+                    // 没有写入权限（较早连接的账号）：改用日历文件，并提示重新连接。
+                    Ok(Err(mail_sync::SyncError::Auth(e))) => {
+                        open_ics(&event, &format!("{e}{}", tr("。", ". ")))
+                    }
+                    Ok(Err(e)) => Added::Failed(t!(
+                        "加入日历失败：{e}",
+                        "Could not add to the calendar: {e}"
+                    )),
+                    Err(_) => Added::Failed(
+                        tr(
+                            "加入日历的后台任务意外结束",
+                            "The calendar task stopped unexpectedly",
+                        )
+                        .into(),
+                    ),
+                };
+                set_added(index, state);
+            });
+        },
+    );
+
+    let tz = jiff::tz::TimeZone::system();
+    let today = jiff::Zoned::now().date();
+    let email_now = props.email.clone();
+    rsx! {
+        for (i, p) in props.events.iter().enumerate() {
+            if let Some(planned) = crate::event::plan(p, &email_now, &tz, today) {
+                {
+                    let status = added.read().iter().find(|(j, _)| *j == i).map(|(_, r)| r.clone());
+                    let event = planned.event.clone();
+                    let file_event = planned.event.clone();
+                    let working = status == Some(Added::Working);
+                    let saved = matches!(status, Some(Added::Saved(_)));
+                    rsx! {
+                        div { class: "event", key: "event-{i}",
+                            div { class: "event-head",
+                                crate::icons::Glyph { icon: crate::icons::Icon::Calendar }
+                                span { class: "ask", "{p.title}" }
+                            }
+                            div { class: "event-when", "{planned.when}" }
+                            if let Some(source) = planned.source_time.clone() {
+                                div { class: "ai-note", "{source}" }
+                            }
+                            if !p.location.is_empty() {
+                                div { class: "ai-note", {t!("地点：{}", "Location: {}", p.location)} }
+                            }
+                            if let Some(quote) = p.quote.clone() {
+                                div { class: "quote", "“{quote}”" }
+                            }
+                            div { class: "event-actions",
+                                if has_direct {
+                                    button {
+                                        class: "ghost",
+                                        r#type: "button",
+                                        disabled: working,
+                                        title: tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app"),
+                                        onclick: move |_| add_to_calendar.call((i, file_event.clone(), true)),
+                                        {tr("导出 .ics", "Export .ics")}
+                                    }
+                                }
+                                button {
+                                    class: if saved { "ghost" } else { "primary" },
+                                    r#type: "button",
+                                    disabled: working || saved,
+                                    title: match &direct_address {
+                                        Some(a) => t!("加入 {a} 的 {calendar_name} 日历", "Add to the {calendar_name} calendar of {a}"),
+                                        None => tr("生成日程文件（.ics），用系统默认的日历应用打开", "Create an event file (.ics) and open it in your default calendar app").to_string(),
+                                    },
+                                    onclick: move |_| add_to_calendar.call((i, event.clone(), false)),
+                                    if working { {tr("正在加入…", "Adding…")} } else if saved { {tr("已加入", "Added")} } else if matches!(status, Some(Added::Opened(_))) { {tr("再次加入", "Add again")} } else { {tr("加入日历", "Add to calendar")} }
+                                }
+                            }
+                            match status {
+                                Some(Added::Saved(msg) | Added::Opened(msg)) => rsx! { div { class: "ai-note", role: "status", "{msg}" } },
+                                Some(Added::Failed(e)) => rsx! { div { class: "ai-error", "{e}" } },
+                                Some(Added::Working) | None => rsx! {},
+                            }
+                        }
+                    }
                 }
             }
         }

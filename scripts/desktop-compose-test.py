@@ -30,6 +30,8 @@ BIN = pathlib.Path(os.environ.get("BIN", "target/debug")).resolve()
 SAMPLES = pathlib.Path(__file__).resolve().parent.parent / "samples"
 PASSWORD = "abcd efgh ijkl mnop"
 IMAP, SMTP, GRAPH = 21610, 20610, 29610
+# 与 xvfb-run 的 "-screen 0 1280x820x24" 一致。
+SCREEN_HEIGHT = 820
 LINK_MAIL = (
     "From: Dana Wu <dana@example.com>\r\nTo: Lin Chen <lin@example.com>\r\n"
     "Subject: Contacts\r\nDate: Wed, 1 Apr 2026 09:00:00 +0000\r\n"
@@ -165,6 +167,11 @@ def run(root):
 
     def click_node(node):
         rect = node.get_extents(Atspi.CoordType.SCREEN)
+        # 邮件信头的按钮多了会换行，按钮可能落在屏幕外：像用户一样先把它滚进可见范围。
+        if rect.y < 0 or rect.y + rect.height > SCREEN_HEIGHT:
+            node.scroll_to(Atspi.ScrollType.ANYWHERE)
+            time.sleep(0.5)
+            rect = node.get_extents(Atspi.CoordType.SCREEN)
         command("xdotool", "mousemove", str(rect.x + rect.width // 2), str(rect.y + rect.height // 2),
                 "click", "1")
 
