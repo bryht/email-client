@@ -1067,8 +1067,10 @@ fn MailboxSession(
                             updates.push((i, (result.messages, result.filed), unread));
                             result.status
                         }
-                        Err(e) => t!("同步失败：{e}", "Sync failed: {e}"),
+                        Err(e) => Some(t!("同步失败：{e}", "Sync failed: {e}")),
                     };
+                    // 同步顺利的账号不显示状态。
+                    let Some(status) = status else { continue };
                     statuses.push(if sources.len() > 1 {
                         t!("{}：{status}", "{}: {status}", account.address())
                     } else {
@@ -1125,22 +1127,31 @@ fn MailboxSession(
                     }
                     // 正在写的新邮件可能已被服务端版本替换，或在其他设备发出、删除。
                     let mut status = status;
+                    let mut add = |note: &str| {
+                        if !status.is_empty() {
+                            status.push_str(tr("；", "; "));
+                        }
+                        status.push_str(note);
+                    };
                     let mut open = compose.write();
                     if let Some(state) = open.as_mut() {
                         match state.refresh(&collection.peek().sources) {
                             Ok(true) => {}
                             Ok(false) => {
                                 *open = None;
-                                status.push_str(tr("；正在编辑的新邮件已在其他设备发出或删除", "; the new message you were editing was sent or deleted on another device"));
+                                add(tr(
+                                    "正在编辑的新邮件已在其他设备发出或删除",
+                                    "The new message you were editing was sent or deleted on another device",
+                                ));
                             }
-                            Err(e) => status.push_str(&t!(
-                                "；读取新邮件草稿失败：{e}",
-                                "; could not read new message drafts: {e}"
+                            Err(e) => add(&t!(
+                                "读取新邮件草稿失败：{e}",
+                                "Could not read new message drafts: {e}"
                             )),
                         }
                     }
                     drop(open);
-                    sync_status.set(Some(status));
+                    sync_status.set((!status.is_empty()).then_some(status));
                 }
                 Err(_) => sync_status.set(Some(
                     tr(
@@ -1468,7 +1479,7 @@ fn MailboxSession(
                     } else {
                         div { class:"empty-list", {tr("还没有对话。收到或发出的邮件会按联系人列在这里。", "No conversations yet. Mail you send and receive is listed here by person.")} }
                     }
-                    SyncStatus { status: sync_status(), syncing: syncing() }
+                    SyncStatus { status: sync_status(), syncing: syncing(), on_dismiss: move |_| sync_status.set(None) }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }
@@ -1538,7 +1549,7 @@ fn MailboxSession(
             picked, picked_origin, can_restore, source_labels, view_shown, unread_counts, view_menu,
             on_view: move |next| change_view.call(next),
             on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
-            syncing: syncing(), sync_status: sync_status(), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
+            syncing: syncing(), sync_status: sync_status(), on_dismiss_status: move |_| sync_status.set(None), on_sync: { let key = key.clone(); move |mode| { initial.set(None); sync.call((mode,Some(key.clone()))); } },
             server_status: server_status(),
             on_search_server: move |query: String| search_server.call((query, Some(key.clone()))),
             background_tick:tick(),dialog,managed,
@@ -1621,6 +1632,7 @@ fn MailboxView(
     on_select: EventHandler<usize>,
     syncing: bool,
     sync_status: Option<String>,
+    on_dismiss_status: EventHandler<()>,
     on_sync: EventHandler<LoginMode>,
     background_tick: u64,
     managed: bool,
@@ -2138,7 +2150,7 @@ fn MailboxView(
                         },
                     }
                 }
-                SyncStatus { status: sync_status.clone(), syncing }
+                SyncStatus { status: sync_status.clone(), syncing, on_dismiss: on_dismiss_status }
                 if !args.selftest {
                     folders::FolderNav { items: filed_items.clone(), active: folder_view(),
                         disabled: syncing || sending() || ai_busy() || new_busy(),

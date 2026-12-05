@@ -259,7 +259,8 @@ pub struct SyncResult {
     pub messages: Vec<(Email, String)>,
     /// 文件夹区中的邮件。
     pub filed: crate::collection::FiledBatch,
-    pub status: String,
+    /// 需要用户留意的问题；同步顺利时为空。
+    pub status: Option<String>,
 }
 
 fn outgoing(value: &LocalDraft) -> Result<ReplyDraft, String> {
@@ -341,7 +342,7 @@ pub fn sync(
     let mut connection = account
         .connection(store, login)
         .map_err(|e| e.to_string())?;
-    let stats = connection.sync(dir, true).map_err(|e| e.to_string())?;
+    connection.sync(dir, true).map_err(|e| e.to_string())?;
     let mut snapshot = Snapshot::read(dir, account)?;
     let mut copies = snapshot.reconcile(dir, &BTreeMap::new())?;
     let local = drafts::load(dir).map_err(|e| e.to_string())?;
@@ -447,34 +448,22 @@ pub fn sync(
         copies += new_drafts::reconcile(dir, &snapshot.new_remote, &published_new)
             .map_err(|e| e.to_string())?;
     }
-    let mut status = t!(
-        "同步完成：新增 {}，删除 {}，写入或清理草稿 {writes}",
-        "Synced: {} new, {} removed, {writes} drafts written or cleaned up",
-        stats.downloaded,
-        stats.removed
-    );
+    // 同步顺利时不显示状态；只报告需要用户留意的情况。草稿只能在邮箱中编辑属于常态，不算问题。
+    let mut problems = Vec::new();
     if copies > 0 {
-        status.push_str(&t!(
-            "；已保留 {copies} 份本地副本",
-            "; kept {copies} local copies"
-        ));
-    }
-    if !snapshot.skipped.is_empty()
-        || !snapshot.blocked.is_empty()
-        || !snapshot.new_blocked.is_empty()
-    {
-        status.push_str(tr(
-            "；部分草稿需在邮箱中编辑",
-            "; some drafts must be edited in the mailbox",
+        problems.push(t!(
+            "已保留 {copies} 份本地副本",
+            "Kept {copies} local copies"
         ));
     }
     if let Some(error) = errors.first() {
-        status.push_str(&t!(
-            "；{} 份草稿未同步：{error}",
-            "; {} drafts not synced: {error}",
+        problems.push(t!(
+            "{} 份草稿未同步：{error}",
+            "{} drafts not synced: {error}",
             errors.len()
         ));
     }
+    let status = (!problems.is_empty()).then(|| problems.join(tr("；", "; ")));
     // Outlook 和 Google 账号顺便刷新日历缓存；失败（例如较早登录的账号没有日历权限）不影响邮件同步，
     // 打开 Calendar 时会显示原因。
     let _ = connection.sync_calendar(dir);
@@ -505,7 +494,8 @@ mod tests {
 
     fn synced(account: &AccountConfig, store: &MemoryStore, dir: &Path) -> SyncResult {
         let result = sync(account, store, dir, LoginMode::SavedOnly).unwrap();
-        assert!(!result.status.contains("not synced"), "{}", result.status);
+        let status = result.status.as_deref().unwrap_or_default();
+        assert!(!status.contains("not synced"), "{status}");
         result
     }
 
@@ -567,8 +557,12 @@ mod tests {
         assert_eq!(remote_count(), 1);
         let result = synced(account, store, dir);
         assert!(
-            result.status.contains("kept 1 local copies"),
-            "{}",
+            result
+                .status
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Kept 1 local copies"),
+            "{:?}",
             result.status
         );
         let canonical = drafts::load(dir).unwrap().remove(parent).unwrap();
@@ -685,11 +679,7 @@ mod tests {
         // 第二台设备尚未配置这个别名，仍能恢复草稿并切回主地址。
         let phone_account = account.clone().with_aliases(&[]);
         let other = synced(&phone_account, store, phone.path());
-        assert!(
-            !other.status.contains("edited in the mailbox"),
-            "{}",
-            other.status
-        );
+        assert!(other.status.is_none(), "{:?}", other.status);
         let imported = new_drafts::list(phone.path()).unwrap();
         let (phone_plan, phone_value) = imported
             .iter()
@@ -730,8 +720,12 @@ mod tests {
         new_drafts::save(dir, "plan", Some(&local), Some(&desktop)).unwrap();
         let result = synced(account, store, dir);
         assert!(
-            result.status.contains("kept 1 local copies"),
-            "{}",
+            result
+                .status
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Kept 1 local copies"),
+            "{:?}",
             result.status
         );
         let drafts = new_drafts::list(dir).unwrap();
