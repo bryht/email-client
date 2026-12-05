@@ -111,6 +111,20 @@ fn short_time(event: &CalendarEvent, date: Date) -> String {
     }
 }
 
+/// 月表格里事件条的样式：已取消、全天或普通；`tinted` 时按账户颜色标出。
+fn chip_class(event: &CalendarEvent, tinted: bool) -> String {
+    let mut class = String::from("calendar-chip");
+    if event.cancelled {
+        class.push_str(" cancelled");
+    } else if event.all_day {
+        class.push_str(" all-day");
+    }
+    if tinted {
+        class.push_str(" tinted");
+    }
+    class
+}
+
 /// 每格最多列出的事件数，其余显示为“还有 N 项”。
 const CELL_EVENTS: usize = 3;
 
@@ -122,6 +136,26 @@ fn show_as(value: &str) -> Option<&'static str> {
         "workingElsewhere" => Some(tr("在别处办公", "Working elsewhere")),
         _ => None,
     }
+}
+
+/// 账户颜色的数量（`style.css` 里的 `--account-0` 到 `--account-5`），更多账户时循环使用。
+const ACCOUNT_COLORS: usize = 6;
+
+/// 有多个日历账户时，按账户顺序给每个来源分配颜色编号：来源序号 → 颜色编号。只有一个时不分颜色。
+fn account_colors(indices: &[usize]) -> BTreeMap<usize, usize> {
+    if indices.len() < 2 {
+        return BTreeMap::new();
+    }
+    indices
+        .iter()
+        .enumerate()
+        .map(|(slot, index)| (*index, slot % ACCOUNT_COLORS))
+        .collect()
+}
+
+/// 把颜色编号交给 CSS 的内联样式。
+fn tint(color: usize) -> String {
+    format!("--cal: var(--account-{color}); --cal-soft: var(--account-{color}-soft)")
 }
 
 /// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
@@ -196,6 +230,7 @@ pub fn CalendarView(
             _ => None,
         })
         .collect();
+    let colors = account_colors(&calendars.iter().map(|c| c.index).collect::<Vec<_>>());
     let has_password_account = sources.iter().any(|s| {
         matches!(
             s.account,
@@ -332,6 +367,16 @@ pub fn CalendarView(
                 if calendars.is_empty() {
                     if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
+                    if !colors.is_empty() {
+                        div { class: "calendar-legend", aria_label: tr("账户颜色", "Account colors"),
+                            for calendar in calendars.iter() {
+                                span { key: "{calendar.index}", class: "calendar-legend-item",
+                                    span { class: "calendar-dot", style: colors.get(&calendar.index).map(|n| tint(*n)), aria_hidden: "true" }
+                                    {labels.get(calendar.index).cloned().unwrap_or_else(|| calendar.account.address().to_owned())}
+                                }
+                            }
+                        }
+                    }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
@@ -361,8 +406,12 @@ pub fn CalendarView(
                                             },
                                             span { class: "calendar-day-number", "{date.day()}" }
                                             for (index, event) in list.iter().take(CELL_EVENTS) {
-                                                span { key: "{index}:{event.id}", class: if event.cancelled { "calendar-chip cancelled" } else if event.all_day { "calendar-chip all-day" } else { "calendar-chip" },
-                                                    title: "{span(event, date)} {event.subject}",
+                                                span { key: "{index}:{event.id}", class: chip_class(event, colors.contains_key(index)),
+                                                    style: colors.get(index).map(|n| tint(*n)),
+                                                    title: match labels.get(*index).filter(|_| colors.contains_key(index)) {
+                                                        Some(label) => format!("{} {} · {label}", span(event, date), event.subject),
+                                                        None => format!("{} {}", span(event, date), event.subject),
+                                                    },
                                                     if !event.all_day { span { class: "calendar-chip-time", "{short_time(event, date)}" } }
                                                     "{event.subject}"
                                                 }
@@ -393,7 +442,12 @@ pub fn CalendarView(
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
-                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", "{label}" } }
+                                        if let Some(label) = labels.get(*index) {
+                                            div { class: "ai-note calendar-account",
+                                                if let Some(n) = colors.get(index) { span { class: "calendar-dot", style: tint(*n), aria_hidden: "true" } }
+                                                "{label}"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -468,6 +522,21 @@ mod tests {
         let amsterdam = TimeZone::get("Europe/Amsterdam").unwrap();
         let m = Month::new(&amsterdam, date(2026, 3, 25), 0);
         assert_eq!(m.to - m.from, m.weeks * 7 * DAY - 3600);
+    }
+
+    #[test]
+    fn colors_only_when_several_calendar_accounts_and_wrap_around() {
+        assert!(account_colors(&[]).is_empty());
+        assert!(account_colors(&[3]).is_empty());
+        // 来源序号可以不连续（中间是不读日历的密码登录邮箱），颜色仍按顺序紧凑分配。
+        let colors = account_colors(&[0, 2, 5]);
+        assert_eq!(
+            colors.into_iter().collect::<Vec<_>>(),
+            [(0, 0), (2, 1), (5, 2)]
+        );
+        let many: Vec<usize> = (0..8).collect();
+        assert_eq!(account_colors(&many)[&6], 0);
+        assert_eq!(account_colors(&many)[&7], 1);
     }
 
     #[test]

@@ -29,6 +29,13 @@
   --radius-sm: 6px;
   --radius: 8px;
   --radius-lg: 12px;
+  /* 日历里区分账户的颜色：色条/圆点用主色，全天事件用浅底。 */
+  --account-0: #2f6fbf; --account-0-soft: #e5eefa;
+  --account-1: #c46a1c; --account-1-soft: #fbeedf;
+  --account-2: #7a4b9c; --account-2-soft: #f1eaf7;
+  --account-3: #1d8a8a; --account-3-soft: #e0f2f1;
+  --account-4: #b8436b; --account-4-soft: #f9e6ed;
+  --account-5: #6f7a1f; --account-5-soft: #f0f2dd;
   --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -58,6 +65,12 @@
     --scrim: rgb(0 0 0 / 55%);
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
     --shadow-md: 0 2px 6px rgb(0 0 0 / 30%), 0 10px 30px rgb(0 0 0 / 40%);
+    --account-0: #6fa3e8; --account-0-soft: #1c2a3d;
+    --account-1: #e6a15c; --account-1-soft: #3a2a1a;
+    --account-2: #b48ad6; --account-2-soft: #2e2338;
+    --account-3: #5cc4c0; --account-3-soft: #173332;
+    --account-4: #e382a3; --account-4-soft: #3a1f29;
+    --account-5: #b8c25a; --account-5-soft: #2b2e17;
   }
 }
 
@@ -423,6 +436,12 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .calendar-chip.cancelled { text-decoration: line-through; color: var(--muted); }
 .calendar-chip-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
 .calendar-cell.outside .calendar-chip { opacity: 0.7; }
+.calendar-chip.tinted { box-shadow: inset 3px 0 0 var(--cal); padding-left: 7px; }
+.calendar-chip.tinted.all-day { background: var(--cal-soft); color: var(--text); }
+.calendar-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.calendar-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.calendar-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--cal); }
+.calendar-account { display: flex; align-items: center; gap: 6px; }
 .calendar-more { color: var(--muted); padding: 0 4px; }
 .calendar-day { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow-sm); }
 .calendar-day.today { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
