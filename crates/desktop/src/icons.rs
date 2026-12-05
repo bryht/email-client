@@ -43,6 +43,8 @@ pub enum Icon {
     Close,
     /// 邮件操作（设置）。
     Bolt,
+    /// 键盘快捷键。
+    Keyboard,
 }
 
 impl Icon {
@@ -97,6 +99,9 @@ impl Icon {
             Icon::Incoming => r#"<path d="M17 7L7 17"/><path d="M15 17H7V9"/>"#,
             Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
             Icon::Close => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+            Icon::Keyboard => {
+                r#"<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6"/>"#
+            }
             Icon::Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
             Icon::Key => {
                 r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>"#
