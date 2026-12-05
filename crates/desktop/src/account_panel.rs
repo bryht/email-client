@@ -461,7 +461,7 @@ fn AccountForm(
                                     }
                                 }}
                             }
-                            p { class:"ai-note", {tr("首次连接请填写 Google Cloud 中桌面应用 OAuth 客户端的 ID 和密钥，或选择下载的 JSON；再次连接同一账号可留空。连接后可在浏览器中授权 Gmail 和只读日历。", "For the first connection, enter the client ID and secret of your Google Cloud Desktop app OAuth client, or choose its downloaded JSON. Leave them empty to reconnect the same account. Continue in your browser to grant Gmail and read-only calendar access.")} }
+                            p { class:"ai-note", {tr("首次连接请填写 Google Cloud 中桌面应用 OAuth 客户端的 ID 和密钥，或选择下载的 JSON；再次连接同一账号可留空。连接后可在浏览器中授权 Gmail 和日历（读取全部日历，并把邮件中的日程加入主日历）。", "For the first connection, enter the client ID and secret of your Google Cloud Desktop app OAuth client, or choose its downloaded JSON. Leave them empty to reconnect the same account. Continue in your browser to grant Gmail and calendar access (read every calendar and add events from mail to the primary calendar).")} }
                         } else {
                             label { {tr("应用专用密码", "App password")}
                                 input {key:"{password_version}",name:"password",r#type:"password", required:true, autocomplete:"off"}

@@ -4,7 +4,8 @@
 1. 在来信 iframe 中点击 mailto: 链接，应用内打开新邮件，收件人、抄送、主题和正文已预填；
 2. 补写正文后关闭程序，重启后从“写信”入口找回草稿并发送；
 3. 点“写信”从空白开始写一封并发送；
-4. 在时间线转发一封带附件的来信，附件和原信引用随转发发出；
+4. 在时间线转发一封带附件的来信，附件和原信引用随转发发出；回信面板只在点“回复”后展开，
+   写到一半的回信或转发在切换到其他对话时收起，回来时接着写；
 5. 新邮件草稿同步到邮箱草稿箱，另一个邮箱目录（另一台设备）同步后继续编辑并发出，草稿箱随之清理；
 6. 在没有已缓存邮件的邮箱中从日历写信，切换视图、保存关闭、重启恢复后发出。
 发出的邮件通过模拟 Gmail 的 IMAP 在“已发送”中核对，本地新邮件草稿随之删除。
@@ -110,6 +111,16 @@ def new_drafts(directory):
         return db.execute("SELECT recipient, cc, subject, html FROM new_drafts").fetchall()
 
 
+def reply_drafts(directory):
+    path = directory / "reply-drafts.sqlite3"
+    if not path.exists():
+        return []
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts'").fetchone():
+            return []
+        return [html for (html,) in db.execute("SELECT html FROM drafts").fetchall()]
+
+
 def run(root):
     os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
                       LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
@@ -166,6 +177,13 @@ def run(root):
             return True
         wait_for(name + "可点击", enabled)
 
+    def heading(name):
+        return any(r == "heading" and n == name for _, r, n in nodes())
+
+    def editor_text():
+        return " ".join(Atspi.Text.get_text(node, 0, -1) for node, role, name in nodes()
+                        if role in ("entry", "text") and name == "Message body")
+
     def type_into(role, name, text):
         def focus():
             field = control(role, name)
@@ -213,8 +231,10 @@ def run(root):
                         f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail], check=True)
 
         with desktop():
-            # 最新的对话是 Dana 的来信，原文在 iframe 中显示。
-            click_node(control("link", "Write to Casey"))
+            # 最新的对话是 Dana 的来信，原文在 iframe 中显示。只浏览时回信面板收起。
+            link = control("link", "Write to Casey")
+            assert not heading("Reply to Dana Wu"), "只浏览时不应展开回信面板"
+            click_node(link)
             control("landmark|section|panel", "New message")
             field_value("To", "casey@example.com")
             field_value("Cc", "dana@example.com")
@@ -237,7 +257,13 @@ def run(root):
             body = message.get_body(preferencelist=("plain",)).get_content()
             assert "Hi Casey, the Q2 numbers are attached." in body, body
             wait_for("发出后删除本地新邮件草稿", lambda: all(s != "Budget question" for _, _, s, _ in new_drafts(mail)))
+            # 发出后回到浏览；点“回复”才展开回信面板，“收起”后又只浏览。
+            wait_for("新邮件面板关闭", lambda: not heading("New message"))
+            assert not heading("Reply to Dana Wu"), "发出新邮件后不应展开回信面板"
+            press("Reply to Contacts")
             control("heading|static", "Reply to Dana Wu")
+            press("Hide")
+            wait_for("收起回信面板", lambda: not heading("Reply to Dana Wu"))
 
             # 写信按钮在邮件栏里：从日历切回邮件再写信。
             press("Calendar")
@@ -260,6 +286,13 @@ def run(root):
             type_into("entry|text", "Message body", "Please review.")
             wait_for("转发草稿保存到本地", lambda: any(
                 s == "Fwd: Contacts" and "Please review." in h for _, _, s, h in new_drafts(mail)))
+            # 写到一半去看其他对话：转发面板收起；回到原信时接着写。
+            press("Open conversation with Maya Patel")
+            wait_for("转发面板随原信收起", lambda: not heading("Forward") and heading("Maya Patel"))
+            press("Open conversation with Dana Wu")
+            control("heading", "Forward")
+            field_value("Subject", "Fwd: Contacts")
+            field_value("To", "frank@example.com")
             press("Send")
             wait_for("转发发出", lambda: sent("Fwd: Contacts") is not None)
             message = sent("Fwd: Contacts")
@@ -276,14 +309,24 @@ def run(root):
             # 不只能回复最新一封：在 Maya 的对话里选中较早的那封回复。
             # 发出转发后会同步，同步期间点击对话不生效，所以点到对话真正打开为止。
             def open_maya():
-                if not any(r == "heading" and n == "Reply to Maya Patel" for _, r, n in nodes()):
+                if not heading("Maya Patel"):
                     press("Open conversation with Maya Patel")
                     return False
                 return True
             wait_for("打开 Maya 的对话", open_maya)
+            assert not heading("Reply to Maya Patel"), "只浏览时不应展开回信面板"
             press("Reply to Re: Pilot meeting")
             control("button|push button", "Reply to Pilot rollout plan (HTML)")
             type_into("entry|text", "Message body", "Replying to the earlier note.")
+            wait_for("回信草稿保存到本地", lambda: any(
+                "Replying to the earlier note." in h for h in reply_drafts(mail)))
+            # 写到一半去看其他对话：回信面板收起；回来时自动展开，写到一半的内容还在。
+            press("Open conversation with Dana Wu")
+            wait_for("回信面板随原信收起", lambda: not heading("Reply to Maya Patel") and not heading("Maya Patel"))
+            assert not heading("Reply to Dana Wu"), "切换对话后不应展开回信面板"
+            press("Open conversation with Maya Patel")
+            control("heading|static", "Reply to Maya Patel")
+            wait_for("回来时写到一半的回信还在", lambda: "Replying to the earlier note." in editor_text())
             press("Send")
             wait_for("回复较早的邮件", lambda: sent("Re: Pilot meeting") is not None)
             message = sent("Re: Pilot meeting")

@@ -282,8 +282,12 @@ pub struct TimelineProps {
     /// 自己的地址和别名：自己发出的邮件换一种底色。
     #[props(default)]
     pub me: Vec<String>,
-    /// 当前要回复的那封邮件。
+    /// 当前邮件：点选的那封，“回复”默认回复它。
     pub active: usize,
+    /// 回信面板展开着，正在回复当前邮件。
+    pub replying: bool,
+    /// 回复这封邮件：它成为当前邮件，并展开回信面板。
+    pub on_reply: EventHandler<usize>,
     /// 从搜索结果打开的原信：滚动到这里。
     pub focus: Option<usize>,
     /// 每封邮件来自哪个邮箱，与 `emails` 一一对应；只有一个邮箱时为空。
@@ -411,12 +415,13 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             if new_topic {
                                 div { class: "topic", {t!("话题：{subject}", "Topic: {subject}")} }
                             }
-                            // 点邮件的任何一处都等于点“回复”：这封成为当前邮件，回信栏随之改为回复这封。
+                            // 点邮件的任何一处都选中这封作为当前邮件；只有点“回复”才展开回信面板。
                             div { class: "{class}",
                                 onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
-                                role: if is_found { "article" } else { "" },
-                                aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else { String::new() },
+                                "data-current": if is_active { "true" } else { "false" },
+                                role: if is_found || is_active { "article" } else { "" },
+                                aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },
                                 if is_found { div { class: "found-label", {tr("搜索结果", "Search result")} } }
                                 div { class: "msg-head",
                                     div { class: "msg-who",
@@ -446,11 +451,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                                     button { class:"ghost small", disabled:props.disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call(i) }, {tr("标为已读", "Mark as read")} }
                                                 }
                                             }
-                                            // 任何一封都能回复：点击后回信栏改为回复这封。
-                                            if !is_active {
+                                            // 任何一封都能回复：点击后展开回信面板，回复这封。正在回复的那封不再显示。
+                                            if !(is_active && props.replying) {
                                                 button { class: "ghost small msg-reply", disabled: props.disabled,
                                                     aria_label: match props.origins.get(i) { Some(m) => t!("从 {} 回复 {}", "Reply to {1} from {0}", m.address, e.subject), None => t!("回复 {}", "Reply to {}", e.subject) },
-                                                    onclick: move |event| { event.stop_propagation(); props.on_message.call(i) },
+                                                    onclick: move |event| { event.stop_propagation(); props.on_reply.call(i) },
                                                     crate::icons::Glyph { icon: crate::icons::Icon::Reply } {tr("回复", "Reply")} }
                                             }
                                             button { class: "ghost small msg-forward", disabled: props.disabled,

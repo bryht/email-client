@@ -76,6 +76,23 @@ fn write_js(html: &str) -> String {
     )
 }
 
+/// 展开写信框后把光标放进编辑区：正文末尾、落款之前。等面板显示出来再聚焦。
+pub fn focus_editor() {
+    document::eval(&format!(
+        "requestAnimationFrame(() => {{
+             const el = document.getElementById({id});
+             if (!el || el.offsetParent === null) return;
+             el.focus();
+             const r = document.createRange();
+             const sig = el.querySelector(':scope > p.letterdesk-signature');
+             r.selectNodeContents(sig?.previousElementSibling ?? el);
+             r.collapse(false);
+             const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+         }});",
+        id = js_string(EDITOR_ID)
+    ));
+}
+
 /// 用（已清洗的）HTML 替换编辑区内容，并把光标放到末尾。不等待完成；
 /// 用于流式写入等只需保证先后顺序的场合。
 pub fn write_editor_html(html: &str) {

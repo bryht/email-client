@@ -201,7 +201,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 
 /* ───────────── 阅读区 ───────────── */
 .reader { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line); }
-.reader.folder-reader { grid-column: span 2; }
+.reader.folder-reader, .reader.wide { grid-column: span 2; }
 .mail-header { background: var(--panel); padding: 14px 20px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; gap: 12px; }
 .mail-header > :first-child { flex: 1; min-width: 0; }
 .mail-header h1 { margin: 0 0 2px; font-size: 19px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

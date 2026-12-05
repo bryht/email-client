@@ -135,9 +135,9 @@ def run(root):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
-    def nodes():
-        """遍历可访问性树。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
-        pending = [Atspi.get_desktop(0)]
+    def nodes(root=None):
+        """遍历可访问性树（或其中一个节点之下）。上一个窗口退出后，它的节点可能短暂残留，读取时跳过。"""
+        pending = [root or Atspi.get_desktop(0)]
         while pending:
             node = pending.pop()
             if node is None:
@@ -189,7 +189,22 @@ def run(root):
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
         wait_for(name + "接收焦点", focus)
 
+    def open_reply():
+        """只浏览时回信面板收起：点当前邮件上的“回复”展开它。已展开时不用再点。"""
+        def opened():
+            if any(r in ("entry", "text") and n == "Message body" for _, r, n in nodes()):
+                return True
+            for node, role, name in nodes():
+                if role == "article" and name.startswith("Current message: "):
+                    for button, r, n in nodes(node):
+                        if r in ("button", "push button") and n.startswith("Reply to "):
+                            click_node(button)
+                            break
+            return False
+        wait_for("展开回信面板", opened)
+
     def write_reply(text):
+        open_reply()
         focus_entry("entry|text", "Message body")
         command("xdotool", "key", "ctrl+Home")
         command("xdotool", "type", "--delay", "30", text)

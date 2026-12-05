@@ -1,5 +1,5 @@
-//! 从邮件加日程：把 AI 找出的日程换算成具体时间。Outlook 账号直接写入账号日历
-//! （见 `SyncConnection::add_event`）；Gmail 账号或没有写入权限时生成 `.ics` 文件，
+//! 从邮件加日程：把 AI 找出的日程换算成具体时间。Outlook 和 Google 登录的 Gmail 账号直接写入
+//! 账号日历（见 `SyncConnection::add_event`）；应用专用密码账号或没有写入权限时生成 `.ics` 文件，
 //! 交给系统默认的日历应用（Outlook、Windows 日历、macOS 日历等）导入。
 //!
 //! 来信写明时区时按该时区换算，否则按本机时区理解；界面显示换算后的本地时间，
@@ -188,8 +188,8 @@ fn plan_in(
     })
 }
 
-/// 同一封邮件中的同一项日程总是得到同一个标识：重复点击时 Outlook 不会重复创建
-/// （`transactionId`），日历应用再次导入 `.ics` 时也会识别为同一项。
+/// 同一封邮件中的同一项日程总是得到同一个标识：重复点击时 Outlook（`transactionId`）
+/// 和 Google（由标识算出的事件 ID）都不会重复创建，日历应用再次导入 `.ics` 时也会识别为同一项。
 fn uid(p: &EventProposal, email: &Email) -> String {
     use sha2::{Digest, Sha256};
     let source = email
