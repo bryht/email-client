@@ -119,6 +119,20 @@ fn outlook_login_and_incremental_sync() {
     );
     sync_outlook_to_dir(&mut client, dir.path()).unwrap();
     assert!(!mail_store::inbox_unread(dir.path()).unwrap().contains(&key));
+    // 标回未读：服务商确认它在收件箱中。
+    assert!(client.set_read(&inbox.graph_id(), false).unwrap());
+    let seen = |n| mailbox.snapshot().0.iter().find(|m| m.n == n).unwrap().seen;
+    assert!(!seen(inbox.n));
+    assert!(client.set_read(&inbox.graph_id(), true).unwrap());
+    assert!(seen(inbox.n));
+    if let Some(other) = mailbox
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|m| m.folder != mock_servers::Folder::Inbox && !m.deleted)
+    {
+        assert!(!client.set_read(&other.graph_id(), other.seen).unwrap());
+    }
     mailbox.set_seen(inbox.n, false);
     sync_outlook_to_dir(&mut client, dir.path()).unwrap();
     assert!(mail_store::inbox_unread(dir.path()).unwrap().contains(&key));

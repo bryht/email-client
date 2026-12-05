@@ -582,11 +582,13 @@ pub fn search_server_gmail(
     })
 }
 
+/// 设置或清除收件箱中一封邮件的 `\Seen` 标记，并读回确认。
 /// UID 仅在已同步且 UIDVALIDITY 一致的收件箱内有效。
-pub(crate) fn mark_inbox_read(
+pub(crate) fn set_inbox_read(
     config: &GmailConfig,
     state: &ImapFolderState,
     key: &str,
+    read: bool,
 ) -> Result<(), SyncError> {
     let uid = state
         .files
@@ -615,7 +617,14 @@ pub(crate) fn mark_inbox_read(
         }
         let uid_set = uid.to_string();
         session
-            .uid_store(&uid_set, r"+FLAGS.SILENT (\Seen)")
+            .uid_store(
+                &uid_set,
+                if read {
+                    r"+FLAGS.SILENT (\Seen)"
+                } else {
+                    r"-FLAGS.SILENT (\Seen)"
+                },
+            )
             .await
             .map_err(imap_err)?
             .try_collect::<Vec<_>>()
@@ -629,18 +638,26 @@ pub(crate) fn mark_inbox_read(
             .await
             .map_err(imap_err)?;
         let _ = session.logout().await;
-        if flags.iter().any(|f| {
-            f.uid == Some(uid) && f.flags().any(|flag| flag == async_imap::types::Flag::Seen)
-        }) {
-            Ok(())
-        } else {
-            Err(SyncError::Protocol(
+        let seen = flags
+            .iter()
+            .find(|f| f.uid == Some(uid))
+            .map(|f| f.flags().any(|flag| flag == async_imap::types::Flag::Seen));
+        match seen {
+            Some(seen) if seen == read => Ok(()),
+            _ if read => Err(SyncError::Protocol(
                 mail_core::i18n::tr(
                     "无法确认邮件已读，请同步后重试",
                     "Cannot confirm the message was marked read. Sync and try again",
                 )
                 .into(),
-            ))
+            )),
+            _ => Err(SyncError::Protocol(
+                mail_core::i18n::tr(
+                    "无法确认邮件已标为未读，请同步后重试",
+                    "Cannot confirm the message was marked unread. Sync and try again",
+                )
+                .into(),
+            )),
         }
     })
 }
