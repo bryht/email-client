@@ -219,8 +219,9 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm); }
 .msg:not(.active):not(.found):hover { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
 .msg.found { border-color: var(--mark-strong); box-shadow: 0 0 0 3px var(--mark); }
-.msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.msg-who { display: flex; gap: 10px; min-width: 0; }
+/* 头部放不下时，操作按钮整行换到发件人下面，而不是把发件人一栏挤成几个像素宽。 */
+.msg-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 10px; }
+.msg-who { display: flex; gap: 10px; min-width: 0; flex: 1 1 240px; }
 .msg-who .avatar { width: 34px; height: 34px; border: 0; }
 .msg-people { min-width: 0; display: grid; gap: 1px; }
 .msg-from { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -229,7 +230,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg-recipients { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .msg-recipients .k { color: var(--faint); margin-right: 4px; }
 .msg-recipients .k + span + .k { margin-left: 10px; }
-.msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .msg-time { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .msg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .msg-origin { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
