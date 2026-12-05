@@ -528,3 +528,47 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .update-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
 .update-text span { color: var(--muted); }
 .update-text .update-error { color: var(--danger); }
+
+/* 区分多个邮箱：颜色圆点、带颜色的简称和邮件栏顶部的切换器。 */
+.account-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / 12%); }
+.account-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.account-tag .account-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-tag .account-address { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-origin { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.conv-accounts { display: inline-flex; gap: 3px; }
+.view-switch { position: relative; min-width: 0; }
+.view-switch-button { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 4px 8px; margin: -4px -8px; box-sizing: content-box;
+  border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.view-switch-button:hover { background: var(--accent-soft); }
+.view-switch-button[aria-expanded="true"] { border-color: var(--line); background: var(--panel); }
+.view-switch-dots { display: inline-flex; gap: 3px; flex: none; }
+.view-switch-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-switch-count { flex: none; color: var(--accent-text); font-size: 12px; }
+.view-switch-chevron { flex: none; color: var(--muted); font-size: 11px; }
+.view-switch-backdrop { position: fixed; inset: 0; z-index: 20; }
+.view-switch-menu { position: absolute; z-index: 21; top: calc(100% + 8px); left: -8px; width: 300px; max-width: calc(100vw - 24px); padding: 6px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / 18%)); }
+.view-row { display: flex; align-items: center; gap: 6px; width: 100%; border-radius: 6px; }
+.view-row.current { background: var(--accent-soft); }
+.view-row > input { flex: none; margin: 0 2px 0 8px; accent-color: var(--accent); }
+button.view-row, .view-only { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 7px 8px; border: 0; border-radius: 6px;
+  background: none; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+button.view-row:hover:not(:disabled), .view-only:hover:not(:disabled) { background: var(--accent-soft); }
+.view-all { font-weight: 600; }
+.view-row-text { display: grid; flex: 1 1 auto; min-width: 0; }
+.view-all .view-row-name { flex: 1 1 auto; }
+.view-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-row-address { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-row-count { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent);
+  font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; box-sizing: border-box; }
+.view-row-key { flex: none; color: var(--muted); font-size: 11px; }
+.view-switch-hint { margin: 6px 8px 2px; line-height: 1.4; }
+.account-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.account-title .account-provider { flex-basis: 100%; padding-left: 14px; }
+.color-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; padding: 0; border: 0; }
+.color-choices legend { margin-bottom: 4px; padding: 0; }
+.color-choice { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
+.color-choice input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.color-choice .account-dot { width: 16px; height: 16px; }
+.color-choice.picked { border-color: var(--text); }
+.color-choice:focus-within { outline: 2px solid var(--accent-text); outline-offset: 1px; }

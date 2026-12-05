@@ -15,11 +15,12 @@ pub struct Item {
     pub email: Email,
 }
 
-/// 合并各邮箱的文件夹区邮件，按时间从新到旧。
-pub fn collect(batches: &[FiledBatch]) -> Vec<Item> {
+/// 合并显示中的邮箱的文件夹区邮件，按时间从新到旧。
+pub fn collect(batches: &[FiledBatch], shown: &[bool]) -> Vec<Item> {
     let mut items: Vec<Item> = batches
         .iter()
         .enumerate()
+        .filter(|(source, _)| crate::collection::is_shown(shown, *source))
         .flat_map(|(source, batch)| {
             batch.iter().map(move |(folder, email, id)| Item {
                 folder: *folder,
@@ -102,7 +103,7 @@ pub fn FolderList(
     folder: SpecialFolder,
     items: Vec<Item>,
     picked: Option<MessageKey>,
-    origins: Vec<String>,
+    origins: Vec<crate::accounts::Mark>,
     /// 自己的地址和别名：自己发出的邮件显示“我 → 收件人”。
     me: Vec<String>,
     on_pick: EventHandler<MessageKey>,
@@ -144,7 +145,7 @@ pub fn FolderList(
                                 span { class: "conv-date", "{day(email)}" }
                             }
                             div { class: "search-subject", "{email.subject}" }
-                            if let Some(origin) = origins.get(item.key.source) { div { class: "ai-note", {t!("来源邮箱 {origin}", "Received in {origin}")} } }
+                            if let Some(origin) = origins.get(item.key.source) { div { class: "ai-note msg-origin", span { {tr("来源邮箱", "Received in")} } crate::account_view::AccountTag { mark: origin.clone() } } }
                         }
                     }
                 }
@@ -158,7 +159,7 @@ pub fn FolderList(
 #[component]
 pub fn FolderReader(
     item: Option<Item>,
-    origin: Option<String>,
+    origin: Option<crate::accounts::Mark>,
     can_restore: bool,
     busy: bool,
     status: Option<String>,
@@ -195,7 +196,7 @@ pub fn FolderReader(
                     }
                     div { class: "conv-date", "{day(e)}" }
                 }
-                if let Some(address) = origin { div { class: "meta", {t!("来源邮箱 {address}", "Received in {address}")} } }
+                if let Some(mark) = origin { div { class: "meta msg-origin", span { {tr("来源邮箱", "Received in")} } crate::account_view::AccountTag { mark, full: true } } }
                 div { class: "folder-actions",
                     if can_restore {
                         button { class: "primary", disabled: busy,
@@ -234,18 +235,21 @@ mod tests {
 
     #[test]
     fn collects_all_mailboxes_newest_first() {
-        let items = collect(&[
-            vec![(
-                SpecialFolder::Archive,
-                email("old", "Mon, 2 Mar 2026 09:00:00 +0000"),
-                "a".into(),
-            )],
-            vec![(
-                SpecialFolder::Trash,
-                email("new", "Tue, 3 Mar 2026 09:00:00 +0000"),
-                "b".into(),
-            )],
-        ]);
+        let items = collect(
+            &[
+                vec![(
+                    SpecialFolder::Archive,
+                    email("old", "Mon, 2 Mar 2026 09:00:00 +0000"),
+                    "a".into(),
+                )],
+                vec![(
+                    SpecialFolder::Trash,
+                    email("new", "Tue, 3 Mar 2026 09:00:00 +0000"),
+                    "b".into(),
+                )],
+            ],
+            &[],
+        );
         let order: Vec<_> = items
             .iter()
             .map(|i| (i.key.source, i.email.subject.as_str(), i.folder))

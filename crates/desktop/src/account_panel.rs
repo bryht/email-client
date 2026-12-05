@@ -1,7 +1,9 @@
 //! “设置 › 邮箱账号”：上方是已连接的账号，下方的“添加邮箱账号”按步骤进行：
 //! 先选服务商，再只填写这个服务商需要的内容；不常用的选项收在“高级选项”里。
+//! 显示哪些邮箱在邮件栏顶部的切换器中选择；这里可以给每个账号起简称、选颜色。
 
-use crate::accounts::{ALL_MAILBOXES, Accounts, Profile};
+use crate::account_view::AccountDot;
+use crate::accounts::{Accounts, PALETTE, Profile, color_indexes};
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use dioxus::prelude::*;
@@ -100,7 +102,7 @@ enum View {
     List,
     Add {
         /// 重新连接的账号，或命令行 `--account` 指定、尚未保存的账号。
-        source: Option<Profile>,
+        source: Option<Box<Profile>>,
         reconnect: bool,
     },
 }
@@ -108,7 +110,6 @@ enum View {
 #[component]
 pub fn AccountPanel(
     accounts: Accounts,
-    active: Option<String>,
     suggested: Option<Profile>,
     /// 正在连接账号；设置窗口据此禁止关闭和切换设置项。
     busy: Signal<bool>,
@@ -117,7 +118,7 @@ pub fn AccountPanel(
     let empty = accounts.profiles.is_empty();
     let mut view = use_signal(|| match (&suggested, empty) {
         (Some(_), _) | (None, true) => View::Add {
-            source: suggested.clone(),
+            source: suggested.clone().map(Box::new),
             reconnect: false,
         },
         _ => View::List,
@@ -128,53 +129,43 @@ pub fn AccountPanel(
 
     if let View::Add { source, reconnect } = view() {
         return rsx! {
-            AddFlow { source, reconnect, can_cancel: !empty, busy, error, on_selected,
+            AddFlow { source: source.map(|p| *p), reconnect, can_cancel: !empty, busy, error, on_selected,
                 on_cancel: move |_| { error.set(None); view.set(View::List); } }
         };
     }
+    let colors = color_indexes(&accounts.profiles);
+    let several = accounts.profiles.len() > 1;
     rsx! {
         p { class: "ai-note settings-intro", {tr(
             "已连接的邮箱会定时同步。可以设置每个账号的签名和别名，或在登录失效时重新连接。",
             "Connected mailboxes sync in the background. Set a signature and aliases for each one, or reconnect when its sign-in expires.",
         )} }
+        if several {
+            p { class: "ai-note", {tr(
+                "多个邮箱的邮件合并显示，用颜色和简称标出来源。在邮件栏顶部的邮箱切换器中选择显示哪些邮箱。",
+                "Mail from all your mailboxes is shown together, marked with each one's color and name. Choose which mailboxes to show with the switcher at the top of the mail list.",
+            )} }
+        }
         div { class: "settings-cards",
-            if accounts.profiles.len() >= 2 {
-                div { class: if active.as_deref() == Some(ALL_MAILBOXES) { "settings-card current" } else { "settings-card" },
+            for (profile, color) in accounts.profiles.clone().into_iter().zip(colors) {
+                div { class: "settings-card", key: "{profile.key()}",
                     div { class: "card-main",
-                        span { class: "card-avatar all", aria_hidden: "true", Glyph { icon: Icon::Mail } }
-                        span { class: "card-text",
-                            strong { {tr("全部邮箱", "All mailboxes")} }
-                            small { {tr("把各账号的往来合并到同一条时间线", "Combine every account into one timeline")} }
-                        }
-                        if active.as_deref() == Some(ALL_MAILBOXES) {
-                            span { class: "card-badge", {tr("当前视图", "Current view")} }
-                        } else {
-                            button { class: "ghost small", disabled: busy(), onclick: move |_| {
-                                match Accounts::activate(ALL_MAILBOXES) { Ok(all) => on_selected.call(all), Err(e) => error.set(Some(e)) }
-                            }, {tr("查看全部邮箱", "View all mailboxes")} }
-                        }
-                    }
-                }
-            }
-            for profile in accounts.profiles {
-                div { class: if active.as_ref() == Some(&profile.key()) { "settings-card current" } else { "settings-card" }, key: "{profile.key()}",
-                    div { class: "card-main",
+                        // 有多个账号时头像用账号颜色，与邮件列表中的色点一致。
                         span { class: "card-avatar", aria_hidden: "true",
+                            style: if several { format!("background:{};color:#fff", PALETTE[color].0) } else { String::new() },
                             {profile.account.address().chars().next().unwrap_or('?').to_uppercase().to_string()} }
                         span { class: "card-text",
-                            strong { "{profile.account.address()}" }
+                            strong {
+                                if !profile.name.is_empty() { "{profile.name} · " }
+                                "{profile.account.address()}"
+                            }
                             small { "{Provider::of(&profile.account).name()}" }
-                        }
-                        if active.as_ref() == Some(&profile.key()) {
-                            span { class: "card-badge", {tr("当前邮箱", "Current mailbox")} }
-                        } else {
-                            button { class: "ghost small", disabled: busy(), onclick: {
-                                let p = profile.clone();
-                                move |_| match Accounts::activate(&p.key()) { Ok(all) => on_selected.call(all), Err(e) => error.set(Some(e)) }
-                            }, {tr("切换", "Switch")} }
                         }
                     }
                     div { class: "card-actions",
+                        if several {
+                            ProfileLook { profile: profile.clone(), color, others: accounts.profiles.clone(), busy, on_selected, error }
+                        }
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
                         button { class: "link-button", disabled: busy(),
@@ -183,7 +174,7 @@ pub fn AccountPanel(
                                 let p = profile.clone();
                                 move |_| {
                                     error.set(None);
-                                    view.set(View::Add { source: Some(p.clone()), reconnect: true });
+                                    view.set(View::Add { source: Some(Box::new(p.clone())), reconnect: true });
                                 }
                             }, {tr("重新连接", "Reconnect")} }
                         button { class: "link-button disconnect-trigger", disabled: busy(),
@@ -344,6 +335,73 @@ fn DisconnectConfirm(
                     if busy() { {tr("正在断开…", "Disconnecting…")} } else { {tr("断开连接", "Disconnect")} } }
             }
             if let Some(message)=failure() { p {class:"send-status error",role:"alert","{message}"} }
+        }
+    }
+}
+
+/// 账号的简称和颜色，用来在合并的邮件列表中区分各个邮箱。
+#[component]
+fn ProfileLook(
+    profile: Profile,
+    /// 当前使用的颜色（用户选的或自动分配的）。
+    color: usize,
+    others: Vec<Profile>,
+    busy: Signal<bool>,
+    on_selected: EventHandler<Accounts>,
+    mut error: Signal<Option<String>>,
+) -> Element {
+    let key = profile.key();
+    let mut picked = use_signal(|| color);
+    let placeholder = {
+        let mut unnamed = profile.clone();
+        unnamed.name.clear();
+        let others: Vec<Profile> = others
+            .iter()
+            .map(|p| {
+                if p.key() == key {
+                    unnamed.clone()
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
+        unnamed.short_name(&others)
+    };
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        let name = match event.get_first("name") {
+            Some(FormValue::Text(value)) => value.trim().to_owned(),
+            _ => String::new(),
+        };
+        let chosen = picked();
+        match Accounts::edit_profile(&key, |profile| {
+            profile.name = name.chars().take(40).collect();
+            profile.color = Some(chosen);
+            Ok(())
+        }) {
+            Ok(all) => on_selected.call(all),
+            Err(message) => error.set(Some(message)),
+        }
+    };
+    rsx! {
+        details {
+            summary { aria_label: t!("编辑 {} 的名称和颜色", "Edit name and color for {}", profile.account.address()), {tr("名称和颜色", "Name and color")} }
+            form { onsubmit: save,
+                label { {tr("简称（如“工作”“个人”）", "Short name (like Work or Personal)")}
+                    input { name: "name", disabled: busy(), initial_value: profile.name.clone(), placeholder: "{placeholder}", maxlength: "40" }
+                }
+                fieldset { class: "color-choices", disabled: busy(),
+                    legend { {tr("颜色", "Color")} }
+                    for (i, &(hex, zh, en)) in PALETTE.iter().enumerate() {
+                        label { key: "{i}", class: if picked() == i { "color-choice picked" } else { "color-choice" }, title: tr(zh, en),
+                            input { r#type: "radio", name: "color", checked: picked() == i, aria_label: tr(zh, en),
+                                onchange: move |_| picked.set(i) }
+                            AccountDot { color: hex }
+                        }
+                    }
+                }
+                button { r#type: "submit", class: "ghost small", disabled: busy(), {tr("保存名称和颜色", "Save name and color")} }
+            }
         }
     }
 }

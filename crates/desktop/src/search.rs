@@ -32,7 +32,8 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn new(query: &str, sources: &[Source], mail: &Messages) -> Self {
+    /// 只搜索显示中的邮箱（`shown`），隐藏的邮箱占位但不查询，结果的来源序号保持不变。
+    pub fn new(query: &str, sources: &[Source], shown: &[bool], mail: &Messages) -> Self {
         let mut request = Self {
             query: query.trim().to_owned(),
             sources: Vec::new(),
@@ -43,6 +44,10 @@ impl Request {
                 || tr("当前邮箱", "This mailbox").to_owned(),
                 |a| a.address().to_owned(),
             );
+            if !crate::collection::is_shown(shown, i) {
+                request.sources.push((label, None));
+                continue;
+            }
             let indexed = source
                 .directory
                 .as_deref()
@@ -135,7 +140,7 @@ pub struct ResultsProps {
     pub outcome: Option<Outcome>,
     pub emails: Vec<Email>,
     pub keys: Vec<MessageKey>,
-    pub origins: Vec<String>,
+    pub origins: Vec<crate::accounts::Mark>,
     /// 自己的地址和别名：自己发出的邮件显示“我 → 收件人”。
     #[props(default)]
     pub me: Vec<String>,
@@ -147,7 +152,7 @@ pub struct ResultsProps {
     /// 当前在阅读区打开的文件夹区邮件。
     pub picked: Option<MessageKey>,
     /// 按来源邮箱给出的地址，只有一个邮箱时为空。
-    pub source_labels: Vec<String>,
+    pub source_labels: Vec<crate::accounts::Mark>,
     pub on_open_filed: EventHandler<MessageKey>,
     /// 有可连接的账号时提供“在服务器上搜索更早邮件”。
     pub can_search_server: bool,
@@ -224,7 +229,7 @@ pub fn Results(props: ResultsProps) -> Element {
                                     if segment.hit { mark { key:"{n}", "{segment.text}" } } else { span { key:"{n}", "{segment.text}" } }
                                 }
                             }
-                            if let Some(origin) = origin { div { class:"ai-note", {t!("来源邮箱 {origin}", "Received in {origin}")} } }
+                            if let Some(origin) = origin { div { class:"ai-note msg-origin", span { {tr("来源邮箱", "Received in")} } crate::account_view::AccountTag { mark: origin.clone() } } }
                         }
                     }
                 }
@@ -285,8 +290,8 @@ mod tests {
             vec![(Email::parse(&older).unwrap(), "graph.id".into())],
             vec![(Email::parse(&newer).unwrap(), "sample".into())],
         ];
-        let mail = Messages::collect(&batches);
-        let outcome = Request::new(" PILOT ", &sources, &mail).run();
+        let mail = Messages::collect(&batches, &[]);
+        let outcome = Request::new(" PILOT ", &sources, &[], &mail).run();
         assert!(outcome.errors.is_empty());
         assert_eq!(outcome.query, "PILOT");
         let keys: Vec<_> = outcome.found.iter().map(|f| f.key.clone()).collect();
@@ -298,10 +303,15 @@ mod tests {
                 .any(|s| s.hit && s.text == "pilot")
         );
         assert!(
-            Request::new("second note", &sources, &mail)
+            Request::new("second note", &sources, &[], &mail)
                 .run()
                 .found
                 .is_empty()
         );
+        // 隐藏第一个邮箱：只剩第二个邮箱的结果，序号仍指向第二个邮箱。
+        let only_second = Messages::collect(&batches, &[false, true]);
+        let outcome = Request::new("pilot", &sources, &[false, true], &only_second).run();
+        let keys: Vec<_> = outcome.found.iter().map(|f| f.key.clone()).collect();
+        assert_eq!(keys, vec![mail.keys[1].clone()]);
     }
 }
