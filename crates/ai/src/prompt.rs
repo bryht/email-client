@@ -331,3 +331,50 @@ already in {ui_lang}.{revise_rules}\n\n\
         schema,
     }
 }
+
+pub(crate) fn translation_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["language", "segments"],
+        "properties": {
+            "language": { "type": "string" },
+            "segments": { "type": "array", "items": { "type": "string" } }
+        }
+    })
+}
+
+/// 翻译一组正文片段的提示词。片段按顺序编号，输出必须一一对应。
+///
+/// 片段中的 `<1>`、`</1>`、`<2/>` 是代表原信格式（粗体、链接、换行等）的占位标记，
+/// 要求原样保留，由调用方换回原来的 HTML 标签。
+pub(crate) fn translate(segments: &[String], ui_lang: &str) -> Prompt {
+    let nonce = nonce();
+    let schema = translation_schema();
+    let count = segments.len();
+    let system = format!(
+        "{rules}\n\n\
+Task: translate pieces of an email into {ui_lang}. The pieces are given as a JSON array of strings, \
+in reading order; neighbouring pieces often belong to the same sentence or paragraph, so read them \
+together for context.\n\
+- `segments`: exactly {count} strings, the translation of each piece in the same order. Never merge, \
+split, drop, reorder or add pieces. A piece that is already in {ui_lang}, or that should not be \
+translated (names, email addresses, links, codes, numbers), is returned unchanged.\n\
+- Pieces contain numbered formatting markers like <1>, </1> and <2/>. They stand for bold text, links, \
+line breaks and similar formatting. Keep every marker exactly as written, each exactly once, around the \
+translated words they belong to; you may move a marker within its piece when word order changes.\n\
+- Keep line breaks, leading list symbols and punctuation style of each piece. Translate faithfully: \
+do not summarize, explain, add notes or answer the email.\n\
+- `language`: the BCP 47 code of the original main language of the pieces.\n\n\
+{schema_rule}",
+        rules = safety_rules(&nonce),
+        schema_rule = schema_rule(&schema),
+    );
+    let pieces = serde_json::to_string_pretty(segments).unwrap_or_else(|_| "[]".into());
+    let user = untrusted(&nonce, "EMAIL PIECES (JSON array)", &pieces);
+    Prompt {
+        system,
+        user,
+        schema,
+    }
+}

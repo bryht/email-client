@@ -166,3 +166,11 @@ impl Revision {
         self.changes.iter().all(|s| matches!(s, DiffSpan::Same(_)))
     }
 }
+
+/// 一组正文片段的译文，与输入一一对应。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Translation {
+    /// 原文的主要语言（BCP 47）；模型没给出时为空。
+    pub language: String,
+    pub segments: Vec<String>,
+}
