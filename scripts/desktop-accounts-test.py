@@ -213,6 +213,28 @@ def run(root):
             assert uid and b" " not in uid
             return b"\\Seen" in inbox.uid("FETCH", uid, "(FLAGS)")[1][0]
 
+    def find(name):
+        """当前可访问性树中名为 name 的节点，没有时为 None（不等待）。"""
+        return next((n for n, _, label in nodes() if label == name), None)
+
+    def show(current, item, expected):
+        """用邮件栏顶部的邮箱切换器选择显示的邮箱。切换后界面会重建当前对话，
+        点击可能恰好落在重绘中的菜单上：没有生效就重新打开菜单再选。"""
+        def choose():
+            if hidden() == expected:
+                return True
+            if find(item) is None:
+                button = find(f"Showing: {current}")
+                if button is not None:
+                    click_node(button)
+                time.sleep(0.5)
+            node = find(item)
+            if node is not None:
+                click_node(node)
+            time.sleep(1)
+            return hidden() == expected
+        wait_for(f"选择 {item}", choose)
+
     def open_panel():
         press("Settings")
         press("Mail accounts")
@@ -260,9 +282,8 @@ def run(root):
 
         with desktop(interval=3):
             # 新连接的账号都显示；先只看第二邮箱。
-            press("Showing: All mailboxes")
-            press("Show only second@example.com")
-            wait_for("只看第二邮箱", lambda: hidden() == ["gmail-first@example.com"])
+            show("All mailboxes", "Show only second@example.com", ["gmail-first@example.com"])
+            control("button|push button", "Showing: second@example.com")
             deliver(29411, "after-restart", addresses[1])
             wait_for("重启后定时收取第二邮箱", lambda: contains(directories[1], "after-restart"))
             write_reply("Keep this draft.")
@@ -270,9 +291,7 @@ def run(root):
             deliver(29411, "during-edit", addresses[1])
             time.sleep(4)
             assert not contains(directories[1], "during-edit"), "输入期间触发了定时同步"
-            press("Showing: second@example.com")
-            press("Show only first@example.com")
-            wait_for("只看第一邮箱", lambda: hidden() == ["gmail-second@example.com"])
+            show("second@example.com", "Show only first@example.com", ["gmail-second@example.com"])
             control("button|push button", "Showing: first@example.com")
             deliver(29410, "first-account-only", addresses[0])
             deliver(29411, "hidden-still-syncs", addresses[1])
@@ -309,9 +328,8 @@ def run(root):
             control("button|push button", "Show only second@example.com")
             command("xdotool", "key", "ctrl+2")
             wait_for("快捷键只看第二邮箱", lambda: hidden() == ["gmail-first@example.com"])
-            press("Showing: second@example.com")
-            press("Show all mailboxes")
-            wait_for("恢复全部邮箱视图", lambda: hidden() == [])
+            control("button|push button", "Showing: second@example.com")
+            show("second@example.com", "Show all mailboxes", [])
             control("button|push button", "Showing: All mailboxes")
             for i in range(2):
                 deliver(29410+i, "shared-message", ", ".join([*addresses, alias]),
