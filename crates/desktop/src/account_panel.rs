@@ -16,12 +16,14 @@ pub enum Provider {
     /// Google OAuth：邮件和日历。
     Google,
     Outlook,
-    /// Gmail 应用专用密码：只有邮件。
+    /// Gmail 应用专用密码：只有邮件。不再出现在添加账号的选项里，
+    /// 只用于已保存的账号和命令行 `--account` 指定的账号。
     GmailPassword,
 }
 
 impl Provider {
-    const ALL: [Provider; 3] = [Provider::Google, Provider::Outlook, Provider::GmailPassword];
+    /// 添加账号时列出的服务商。
+    const ALL: [Provider; 2] = [Provider::Google, Provider::Outlook];
 
     fn of(account: &AccountConfig) -> Self {
         match account {
