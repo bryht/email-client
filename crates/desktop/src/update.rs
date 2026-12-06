@@ -31,9 +31,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const REPOSITORY: &str = "bryht/email-client";
-/// 安装包必须来自本仓库的 Release 下载地址。
-const DOWNLOAD_PREFIX: &str = "https://github.com/bryht/email-client/releases/download/";
+/// GitHub 仓库 ID 在改名后保持不变。
+const RELEASE_API_URL: &str = "https://api.github.com/repositories/1474200493/releases/latest";
+/// 改名前后，安装包和校验文件都必须来自本仓库的 Release。
+const DOWNLOAD_PREFIXES: [&str; 2] = [
+    "https://github.com/bryht/email-client/releases/download/",
+    "https://github.com/bryht/Parley/releases/download/",
+];
 const SUMS: &str = "SHA256SUMS.txt";
 /// 启动后多久第一次检查，之后每隔多久检查一次。
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -365,7 +369,10 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
             .iter()
             .find(|a| a.name == name)
             .ok_or_else(|| t!("{} 中没有 {name}", "{} has no {name}", release.tag_name))?;
-        if !asset.browser_download_url.starts_with(DOWNLOAD_PREFIX) {
+        if !DOWNLOAD_PREFIXES
+            .iter()
+            .any(|&prefix| asset.browser_download_url.starts_with(prefix))
+        {
             return Err(t!(
                 "{name} 的下载地址不在本仓库：{}",
                 "The download address for {name} is outside this repository: {}",
@@ -483,9 +490,8 @@ fn with_scheme(address: &str, scheme: &str) -> String {
 /// 查询最新 Release；有新版本时下载并核对，返回下载好的安装包。已下载过的不再下载。
 fn check(dir: &Path, current: &Version) -> Result<Option<Ready>, String> {
     let agent = agent();
-    let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
     let release: Release = match agent
-        .get(&url)
+        .get(RELEASE_API_URL)
         .header("Accept", "application/vnd.github+json")
         .call()
     {
@@ -611,7 +617,9 @@ mod tests {
     fn asset(name: &str) -> Asset {
         Asset {
             name: name.into(),
-            browser_download_url: format!("{DOWNLOAD_PREFIX}v0.2.0/{name}"),
+            browser_download_url: format!(
+                "https://github.com/bryht/email-client/releases/download/v0.2.0/{name}"
+            ),
             size: 10,
         }
     }
@@ -650,6 +658,19 @@ mod tests {
         let mut foreign = assets;
         foreign[0].browser_download_url = "https://example.com/setup.exe".into();
         assert!(offer(&release("v0.2.0", foreign), &v("0.1.0")).is_err());
+    }
+
+    #[test]
+    fn offers_releases_after_the_repository_rename() {
+        let mut assets = vec![asset("Letterdesk-0.2.0-x64-setup.exe"), asset(SUMS)];
+        for asset in &mut assets {
+            asset.browser_download_url = format!(
+                "https://github.com/bryht/Parley/releases/download/v0.2.0/{}",
+                asset.name
+            );
+        }
+        let r = release("v0.2.0", assets);
+        assert!(offer(&r, &v("0.1.0")).unwrap().is_some());
     }
 
     #[test]
