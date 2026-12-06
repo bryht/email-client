@@ -3,7 +3,7 @@
 ; 按当前用户安装，不需要管理员权限，装在 %LOCALAPPDATA%\Programs\Letterdesk。
 ; 开始菜单快捷方式登记 AppUserModelID（Letterdesk.Letterdesk），通知因此显示为 Parley。
 ; 改名后以下标识仍沿用 Letterdesk，已安装的版本照常自动更新：AppId、安装目录、AppUserModelID、互斥量、
-; 开机启动项名称、安装包文件名（旧版本的自动更新按 Letterdesk-<版本>-x64-setup.exe 查找）。
+; 开机启动项名称。发布流程另以 Letterdesk-<版本>-x64-setup.exe 发布同一安装包，供旧版自动更新使用。
 ; Windows 10 缺少 WebView2 运行时时下载并安装；卸载时询问是否同时删除本地数据。
 ;
 ; 自动更新（crates/desktop/src/update.rs）以 /LDUPDATE 运行安装包后立即退出程序：安装包先等它退出，
@@ -59,7 +59,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 22H2 及以上。
 MinVersion=10.0.19045
 OutputDir={#OutputDir}
-OutputBaseFilename=Letterdesk-{#AppVersion}-x64-setup
+OutputBaseFilename=Parley-{#AppVersion}-x64-setup
 SetupIconFile=..\..\crates\desktop\assets\letterdesk.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName=Parley

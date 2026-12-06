@@ -34,8 +34,13 @@ jobs:
           $version = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.tag_name }}'.TrimStart('v') } else { '${{ inputs.version }}' }
           $prerelease = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.prerelease }}' } else { 'false' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          gh release download "v$version" --pattern 'Letterdesk-*-x64-setup.exe' --dir dist
-          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $assets = gh release view "v$version" --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "无法读取 v$version 的发布文件" }
+          $name = "Parley-$version-x64-setup.exe"
+          if ($name -notin $assets) { $name = "Letterdesk-$version-x64-setup.exe" }
+          gh release download "v$version" --pattern $name --dir dist
+          if ($LASTEXITCODE -ne 0) { throw "无法下载安装包 $name" }
+          $setup = Get-Item (Join-Path dist $name)
           $signature = (Get-AuthenticodeSignature $setup.FullName).Status
           $skip = @()
           if ($prerelease -eq 'true') { $skip += '预发布版本' }

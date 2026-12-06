@@ -6,7 +6,7 @@
 
 *Parley is an open-source desktop email client written in Rust. It shows your mail as conversations with people and uses AI to help you read and reply. The interface is in English by default; Simplified Chinese can be chosen in Settings › General.*
 
-**名称与标识**：界面、窗口标题、托盘、通知、安装包显示名都已改为 Parley；为了让已安装的版本照常自动更新并保留账号，以下标识仍沿用 Letterdesk：程序文件名（`letterdesk-desktop`、`letterdesk`）、配置与数据目录、系统凭据管理器中的条目名、安装包文件名（`Letterdesk-<版本>-x64-setup.exe`）、winget 包标识 `Letterdesk.Letterdesk`、AppUserModelID、`X-Letterdesk-Draft` 信头和 `LETTERDESK_*` 环境变量。
+**名称与标识**：界面、窗口标题、托盘、通知、安装包显示名都已改为 Parley。Release 的主安装包文件名为 `Parley-<版本>-x64-setup.exe`，同一安装包也以 `Letterdesk-<版本>-x64-setup.exe` 发布，供旧版自动更新使用。程序文件名（`letterdesk-desktop`、`letterdesk`）、配置与数据目录、系统凭据管理器中的条目名、winget 包标识 `Letterdesk.Letterdesk`、AppUserModelID、`X-Letterdesk-Draft` 信头和 `LETTERDESK_*` 环境变量沿用 Letterdesk。
 
 **界面语言**：默认英文。左栏“设置 › 通用（General）”中可切换为简体中文，立即生效并保存；AI 的摘要、问题和回译默认跟随界面语言（`--ui-lang` 可单独指定）。命令行原型 `letterdesk` 的输出仍为中文。
 
@@ -33,7 +33,7 @@ cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 packaging\windows\letterdesk.iss
 ```
 
-安装包输出到 `target\installer\Letterdesk-<版本>-x64-setup.exe`。安装包按当前用户安装，不需要管理员权限。正式版本由 GitHub Actions 构建，见下文“发布”。
+安装包输出到 `target\installer\Parley-<版本>-x64-setup.exe`。安装包按当前用户安装，不需要管理员权限。正式版本由 GitHub Actions 构建，见下文“发布”。
 
 ### AI 后端
 
