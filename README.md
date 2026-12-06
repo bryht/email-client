@@ -159,6 +159,7 @@ xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
 xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
 xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
 xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
+xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-people-test.py   # 另需 FFmpeg：逐帧录屏检查联系人列表不跳动
 ```
 
 **真实 CLI 的安全验收和提示词回归**：默认不运行，需要本机已安装并登录对应工具。前者验证恶意来信无法让 CLI 创建文件或泄露本地文件；后者确认 `samples/` 每封邮件的分析结果仍符合 `samples/expectations.json`，修改提示词后必须运行。

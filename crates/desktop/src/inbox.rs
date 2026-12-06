@@ -9,6 +9,7 @@ use conversation::{Conversation, base_subject};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub fn is_me(m: &Mailbox, me: &[String]) -> bool {
     me.iter().any(|a| a.eq_ignore_ascii_case(m.address.trim()))
@@ -99,11 +100,11 @@ pub struct ConversationListProps {
     /// 每封邮件下是否有未发的回信草稿，与 `emails` 一一对应。
     #[props(default)]
     pub drafts: Vec<bool>,
-    pub conversations: Vec<Conversation>,
-    pub emails: Vec<Email>,
+    pub conversations: Arc<Vec<Conversation>>,
+    pub emails: Arc<Vec<Email>>,
     /// 与 `emails` 一一对应的标识，用来找出每段往来来自哪些邮箱。
     #[props(default)]
-    pub keys: Vec<MessageKey>,
+    pub keys: Arc<Vec<MessageKey>>,
     /// 各邮箱的颜色和简称；只有一个邮箱时为空，不显示色点。
     #[props(default)]
     pub marks: Vec<Mark>,
@@ -112,12 +113,42 @@ pub struct ConversationListProps {
     pub on_select: EventHandler<usize>,
 }
 
+/// 重建后的滚动区域在显示之前就回到原来的位置。
+///
+/// 点联系人会重建整个邮件界面，联系人列表也随之重新创建，滚动位置从顶端开始。等 `onmounted`
+/// 传回 Rust 再滚动要隔一个来回，网页已经先画出了列表顶端，看起来就是整列跳了一下。
+/// 这里在网页中监视新插入的节点：带 `data-keep-top` 的滚动区域一插入就滚到属性记下的位置，
+/// 赶在浏览器画下一帧之前（MutationObserver 的回调在本轮 DOM 修改完成后、绘制之前执行）。
+/// 只处理新插入的滚动区域，列表原地更新（增删行）时不动它的位置。
+pub const KEEP_SCROLL_JS: &str = r#"
+if (!window.__ldKeepScroll) {
+  window.__ldKeepScroll = true;
+  const restore = el => {
+    const top = parseFloat(el.dataset.keepTop);
+    if (top > 0 && Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
+  };
+  new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches('[data-keep-top]')) restore(node);
+        node.querySelectorAll('[data-keep-top]').forEach(restore);
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+}
+"#;
+
 #[component]
 pub fn ConversationList(props: ConversationListProps) -> Element {
     let mut scroll_top = props.scroll_top;
+    // 只在创建时用到：重建列表时由 KEEP_SCROLL_JS 在绘制前滚回这里。读取时不订阅，滚动不引起重新渲染。
+    let keep_top = *scroll_top.peek();
     rsx! {
         section { class: "conv-list",
+            "data-keep-top": "{keep_top}",
             onscroll: move |event| scroll_top.set(event.scroll_top()),
+            // 网页中的脚本还没装好时（第一次显示）的后备；位置已经对了就什么也不做。
             onmounted: move |event| async move {
                 let top = *scroll_top.peek();
                 if top > 0.0 {
@@ -343,9 +374,9 @@ pub struct TimelineProps {
     /// 把一封邮件标为已读（`true`）或未读（`false`）。
     pub on_read: EventHandler<(usize, bool)>,
     pub conversation: Conversation,
-    pub emails: Vec<Email>,
+    pub emails: Arc<Vec<Email>>,
     /// 与 `emails` 一一对应的标识。
-    pub keys: Vec<MessageKey>,
+    pub keys: Arc<Vec<MessageKey>>,
     pub place: Signal<TimelinePlace>,
     /// 改为只看纯文本（不看原格式）的邮件；放在上层，点击邮件重建界面后仍保留。
     pub plain: Signal<HashSet<MessageKey>>,

@@ -7,6 +7,7 @@ use mail_store::drafts::{self, LocalDraft};
 use mail_sync::account::AccountConfig;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, PartialEq)]
 pub struct Source {
@@ -21,12 +22,15 @@ pub struct MessageKey {
     pub id: String,
 }
 
+/// 显示中的邮件。三个列表都用 `Arc` 共享：界面每次渲染都要把它们传给多个组件，
+/// 复制和比较（`Arc<T: Eq>` 先比指针）都只是一次指针操作，不会在界面线程上复制整个邮箱的正文。
+/// 也可以整个交给后台线程（例如本地搜索）。
 #[derive(Clone, PartialEq, Default)]
 pub struct Messages {
-    pub emails: Vec<Email>,
-    pub keys: Vec<MessageKey>,
+    pub emails: Arc<Vec<Email>>,
+    pub keys: Arc<Vec<MessageKey>>,
     /// 按人归组的结果，序号指向 `emails`。与邮件在同一次计算中得出，二者不会错位。
-    pub conversations: Vec<Conversation>,
+    pub conversations: Arc<Vec<Conversation>>,
 }
 
 pub type Batch = Vec<(Email, String)>;
@@ -40,27 +44,32 @@ pub fn is_shown(shown: &[bool], source: usize) -> bool {
 
 impl Messages {
     /// 合并显示中的邮箱的邮件。隐藏的邮箱不参与，但其余邮件的 `MessageKey` 仍指向原来的邮箱序号。
-    pub fn collect(batches: &[Batch], shown: &[bool]) -> Self {
-        let mut result = Self::default();
+    pub fn collect<B: AsRef<Batch>>(batches: &[B], shown: &[bool]) -> Self {
+        let mut emails = Vec::new();
+        let mut keys = Vec::new();
         for (source, batch) in batches.iter().enumerate() {
             if !is_shown(shown, source) {
                 continue;
             }
-            for (email, id) in batch {
-                result.emails.push(email.clone());
-                result.keys.push(MessageKey {
+            for (email, id) in batch.as_ref() {
+                emails.push(email.clone());
+                keys.push(MessageKey {
                     source,
                     id: id.clone(),
                 });
             }
         }
-        result
+        Self {
+            emails: Arc::new(emails),
+            keys: Arc::new(keys),
+            conversations: Arc::default(),
+        }
     }
 
     /// 合并各邮箱的邮件并按人归组。
-    pub fn grouped(batches: &[Batch], shown: &[bool], me: &[String]) -> Self {
+    pub fn grouped<B: AsRef<Batch>>(batches: &[B], shown: &[bool], me: &[String]) -> Self {
         let mut result = Self::collect(batches, shown);
-        result.conversations = conversation::group(&result.emails, me);
+        result.conversations = Arc::new(conversation::group(&result.emails, me));
         result
     }
 
@@ -279,7 +288,7 @@ mod tests {
         let only_second = Messages::grouped(&batches, &[false, true], &me);
         assert_eq!(only_second.emails.len(), 1);
         assert_eq!(
-            only_second.keys,
+            *only_second.keys,
             [MessageKey {
                 source: 1,
                 id: "b".into()

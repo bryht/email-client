@@ -77,7 +77,7 @@ use mail_sync::account::LoginMode;
 use reply::{ReplyBar, format_list};
 use settings_window::{OpenSettings, SettingsTab};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use sync_bar::{SyncBar, SyncStatus};
 
 const STYLE: &str = include_str!("style.css");
@@ -523,6 +523,7 @@ fn App() -> Element {
     });
     use_effect(|| {
         document::eval(SHORTCUTS_JS);
+        document::eval(inbox::KEEP_SCROLL_JS);
     });
     // 后台下载好的更新：在窗口左下角和托盘菜单中提示重启更新。托盘菜单“检查更新”的结果
     // （已是最新、检查失败）也显示在这里。
@@ -648,6 +649,20 @@ fn App() -> Element {
     }
 }
 
+/// 各邮箱收件箱中的未读邮件（键含 `.eml`）；没有邮箱目录或数据库时为 `None`。会读磁盘，在后台线程中调用。
+fn read_unread_states(
+    dirs: &[Option<PathBuf>],
+) -> Vec<Result<Option<std::collections::BTreeSet<String>>, String>> {
+    dirs.iter()
+        .map(|dir| {
+            dir.as_deref()
+                .map(mail_store::inbox_unread)
+                .transpose()
+                .map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
 #[component]
 fn MailboxSession(
     profiles: Vec<Profile>,
@@ -667,14 +682,15 @@ fn MailboxSession(
     let mut shown = use_signal(|| initial_shown);
     let view_menu = use_signal(|| false);
     let mut sync_status = use_signal(|| None::<String>);
-    let mut filed = use_signal(Vec::<FiledBatch>::new);
+    // 各邮箱的邮件用 `Arc` 共享：同步线程拿到的是当前邮件的快照（复制指针），在后台比较有没有变化。
+    let mut filed = use_signal(Vec::<Arc<FiledBatch>>::new);
     let mut batches = use_signal(|| {
         let (initial, folders, warning) = Collection::load(&profiles, args);
-        filed.set(folders);
+        filed.set(folders.into_iter().map(Arc::new).collect());
         if warning.is_some() {
             sync_status.set(warning);
         }
-        initial
+        initial.into_iter().map(Arc::new).collect::<Vec<_>>()
     });
     // 邮件和按人归组在同一个 memo 中计算：分成两个 memo 时，同步删掉邮件后其他 memo 可能读到
     // 新邮件列表配旧的归组，序号越界。
@@ -713,21 +729,43 @@ fn MailboxSession(
     let mut revision = use_signal(|| 0u64);
 
     let mut read_revision = use_signal(|| 0u64);
-    let unread = use_memo(move || {
-        let _ = (revision(), read_revision());
-        let data = collection.read();
-        let states: Vec<_> = data
+    // 各邮箱的目录：未读状态和草稿标记在后台线程中按目录读取。
+    let source_dirs = move || -> Vec<Option<PathBuf>> {
+        collection
+            .peek()
             .sources
             .iter()
-            .map(|s| {
-                s.directory
-                    .as_deref()
-                    .map(mail_store::inbox_unread)
-                    .transpose()
-            })
-            .collect();
+            .map(|s| s.directory.clone())
+            .collect()
+    };
+    // 各邮箱的未读状态要打开邮箱数据库、解析同步检查点：在后台线程中读取，读完再更新界面，
+    // 同步结束或改了已读状态时不占用界面线程。只有打开窗口时的第一次在这里直接读取。
+    let mut unread_states = use_signal(|| read_unread_states(&source_dirs()));
+    let mut unread_reads = use_signal(|| 0u64);
+    use_effect(move || {
+        let _ = (revision(), read_revision());
+        // 先后发出的两次读取可能乱序完成：只采用最后一次的结果。
+        unread_reads += 1;
+        let ticket = *unread_reads.peek();
+        let dirs = source_dirs();
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(read_unread_states(&dirs));
+            });
+            if let Ok(states) = rx.await
+                && *unread_reads.peek() == ticket
+                && *unread_states.peek() != states
+            {
+                unread_states.set(states);
+            }
+        });
+    });
+    let unread = use_memo(move || {
+        let data = collection.read();
+        let states = unread_states.read();
         let mut notes = Vec::new();
-        for (source, state) in data.sources.iter().zip(&states) {
+        for (source, state) in data.sources.iter().zip(states.iter()) {
             if let Err(e) = state {
                 let label = source
                     .account
@@ -743,8 +781,8 @@ fn MailboxSession(
             .read()
             .keys
             .iter()
-            .map(|key| match &states[key.source] {
-                Ok(Some(unread)) => unread.contains(&format!("{}.eml", key.id)),
+            .map(|key| match states.get(key.source) {
+                Some(Ok(Some(unread))) => unread.contains(&format!("{}.eml", key.id)),
                 _ => false,
             })
             .collect();
@@ -766,16 +804,36 @@ fn MailboxSession(
     let mut tick = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
     // 哪些邮件下有未发的回信草稿，在联系人行标记“草稿”。切换对话时写信框已先保存，届时重新读取。
-    let drafted = use_memo(move || {
-        let _ = (revision(), selected(), pinned(), editor_revision());
-        let data = collection.read();
-        let parents: std::collections::HashSet<(usize, String)> = data
-            .sources
-            .iter()
+    // 读草稿库在后台线程中进行（每次点联系人都要重新读），读完再更新标记。
+    let draft_parents = move |dirs: &[Option<PathBuf>]| {
+        dirs.iter()
             .enumerate()
-            .filter_map(|(i, s)| Some((i, drafts::load(s.directory.as_deref()?).ok()?)))
+            .filter_map(|(i, dir)| Some((i, drafts::load(dir.as_deref()?).ok()?)))
             .flat_map(|(i, map)| map.into_keys().map(move |id| (i, id)))
-            .collect();
+            .collect::<std::collections::HashSet<(usize, String)>>()
+    };
+    let mut parents = use_signal(|| draft_parents(&source_dirs()));
+    let mut parent_reads = use_signal(|| 0u64);
+    use_effect(move || {
+        let _ = (revision(), selected(), pinned(), editor_revision());
+        parent_reads += 1;
+        let ticket = *parent_reads.peek();
+        let dirs = source_dirs();
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(draft_parents(&dirs));
+            });
+            if let Ok(found) = rx.await
+                && *parent_reads.peek() == ticket
+                && *parents.peek() != found
+            {
+                parents.set(found);
+            }
+        });
+    });
+    let drafted = use_memo(move || {
+        let parents = parents.read();
         mail.read()
             .keys
             .iter()
@@ -800,6 +858,7 @@ fn MailboxSession(
         marking.set(true);
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
+            let changed = key.clone();
             std::thread::spawn(move || {
                 let credentials =
                     mail_sync::credentials::KeyringStore::for_desktop_account(managed);
@@ -810,6 +869,16 @@ fn MailboxSession(
             });
             match rx.await {
                 Ok(Ok(())) => {
+                    // 未读状态在后台重新读取；界面先按这次修改更新，不等读取完成，
+                    // 免得这期间同一封邮件又被当作未读再标一次。
+                    if let Some(Ok(Some(unread))) = unread_states.write().get_mut(changed.source) {
+                        let name = format!("{}.eml", changed.id);
+                        if read {
+                            unread.remove(&name);
+                        } else {
+                            unread.insert(name);
+                        }
+                    }
                     read_revision += 1;
                     sync_status.set(None);
                 }
@@ -877,8 +946,8 @@ fn MailboxSession(
             });
             match rx.await {
                 Ok(Ok((folder, (messages, now_filed)))) => {
-                    batches.write()[key.source] = messages;
-                    filed.write()[key.source] = now_filed;
+                    batches.write()[key.source] = Arc::new(messages);
+                    filed.write()[key.source] = Arc::new(now_filed);
                     if let Some(anchor) = anchor {
                         let mail = Messages::collect(&batches.peek(), &shown.peek());
                         let conversations =
@@ -990,8 +1059,8 @@ fn MailboxSession(
                     if !updates.is_empty() {
                         let mut current = batches.write();
                         for (i, (messages, now_filed)) in updates {
-                            current[i] = messages;
-                            filed.write()[i] = now_filed;
+                            current[i] = Arc::new(messages);
+                            filed.write()[i] = Arc::new(now_filed);
                         }
                         // 新下载的邮件会改变对话顺序，按原信重新定位当前对话。
                         if let Some(key) = anchor {
@@ -1033,6 +1102,8 @@ fn MailboxSession(
         }
         syncing.set(true);
         sync_status.set(Some(tr("正在同步……", "Syncing…").into()));
+        // 同步前的邮件（只复制指针），在后台线程中与同步结果比较。
+        let known = (batches.peek().clone(), filed.peek().clone());
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
@@ -1052,6 +1123,7 @@ fn MailboxSession(
                 };
                 let before = read_editor();
                 let mut updates = Vec::new();
+                let mut synced = false;
                 let mut statuses = Vec::new();
                 for (i, source) in sources.iter().enumerate() {
                     let (Some(account), Some(dir)) = (&source.account, &source.directory) else {
@@ -1066,7 +1138,14 @@ fn MailboxSession(
                         Ok(result) => {
                             // 读取失败时不通知，邮件照常显示。
                             let unread = mail_store::inbox_unread(dir).unwrap_or_default();
-                            updates.push((i, (result.messages, result.filed), unread));
+                            // 定时同步多半没有新邮件：邮件没变时不交给界面，界面不必重新归组和渲染。
+                            // 比较在这里（后台线程）进行，界面线程不用逐封比较整个邮箱。
+                            let same = known.0.get(i).is_some_and(|b| **b == result.messages)
+                                && known.1.get(i).is_some_and(|f| **f == result.filed);
+                            synced = true;
+                            if !same {
+                                updates.push((i, (result.messages, result.filed), unread));
+                            }
                             result.status
                         }
                         Err(e) => Some(t!("同步失败：{e}", "Sync failed: {e}")),
@@ -1081,10 +1160,10 @@ fn MailboxSession(
                 }
                 let changed =
                     anchor.is_none() || before.is_err() || before.ok() != read_editor().ok();
-                let _ = tx.send((updates, statuses.join(" · "), anchor, changed));
+                let _ = tx.send((updates, synced, statuses.join(" · "), anchor, changed));
             });
             match rx.await {
-                Ok((updates, status, anchor, changed)) => {
+                Ok((updates, synced, status, anchor, changed)) => {
                     if !updates.is_empty() {
                         let mut current = batches.write();
                         let mut arrived = Vec::new();
@@ -1098,8 +1177,8 @@ fn MailboxSession(
                                     &collection.peek().me,
                                 ));
                             }
-                            current[i] = messages;
-                            filed.write()[i] = now_filed;
+                            current[i] = Arc::new(messages);
+                            filed.write()[i] = Arc::new(now_filed);
                         }
                         // 窗口在前台时不打扰；关闭到托盘或在其他窗口工作时弹出系统通知。
                         let window = dioxus::desktop::window();
@@ -1122,6 +1201,9 @@ fn MailboxSession(
                                 }
                             }
                         }
+                    }
+                    // 邮件没变时已读状态和草稿仍可能在其他设备上改过：照常重新读取。
+                    if synced {
                         if changed || login == LoginMode::Interactive {
                             editor_revision += 1;
                         }
@@ -1610,9 +1692,9 @@ fn MailboxView(
     saved: Option<LocalDraft>,
     load_error: Option<String>,
     cli_draft: Option<String>,
-    conversations: Vec<conversation::Conversation>,
-    emails: Vec<Email>,
-    keys: Vec<MessageKey>,
+    conversations: Arc<Vec<conversation::Conversation>>,
+    emails: Arc<Vec<Email>>,
+    keys: Arc<Vec<MessageKey>>,
     active_id: String,
     source: Source,
     me: Vec<String>,

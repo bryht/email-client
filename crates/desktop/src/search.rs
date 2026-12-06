@@ -24,57 +24,67 @@ pub struct Outcome {
     pub errors: Vec<String>,
 }
 
-/// 后台线程需要的输入：有数据库的邮箱只传路径；没有索引的邮箱带上已加载的邮件。
+/// 后台线程需要的输入。邮件列表用 `Arc` 共享，查看哪些邮箱有数据库、为没有索引的邮箱建内存索引
+/// 都在后台线程中进行，不占用界面线程。
 pub struct Request {
     query: String,
-    sources: Vec<(String, Option<PathBuf>)>,
-    loaded: Vec<(MessageKey, Document)>,
+    /// 各邮箱的名称和目录；隐藏的邮箱占位为 `None`，不查询。
+    sources: Vec<(String, Option<Option<PathBuf>>)>,
+    mail: Messages,
 }
 
 impl Request {
     /// 只搜索显示中的邮箱（`shown`），隐藏的邮箱占位但不查询，结果的来源序号保持不变。
     pub fn new(query: &str, sources: &[Source], shown: &[bool], mail: &Messages) -> Self {
-        let mut request = Self {
-            query: query.trim().to_owned(),
-            sources: Vec::new(),
-            loaded: Vec::new(),
-        };
-        for (i, source) in sources.iter().enumerate() {
-            let label = source.account.as_ref().map_or_else(
-                || tr("当前邮箱", "This mailbox").to_owned(),
-                |a| a.address().to_owned(),
-            );
-            if !crate::collection::is_shown(shown, i) {
-                request.sources.push((label, None));
-                continue;
-            }
-            let indexed = source
-                .directory
-                .as_deref()
-                .is_some_and(|dir| mail_store::has_search_index(dir).unwrap_or(true));
-            request
-                .sources
-                .push((label, indexed.then(|| source.directory.clone()).flatten()));
-            if !indexed {
-                request.loaded.extend(
-                    mail.keys
-                        .iter()
-                        .zip(&mail.emails)
-                        .filter(|(key, _)| key.source == i)
-                        .map(|(key, email)| (key.clone(), Document::from(email))),
+        let sources = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| {
+                let label = source.account.as_ref().map_or_else(
+                    || tr("当前邮箱", "This mailbox").to_owned(),
+                    |a| a.address().to_owned(),
                 );
-            }
+                let dir = crate::collection::is_shown(shown, i).then(|| source.directory.clone());
+                (label, dir)
+            })
+            .collect();
+        Self {
+            query: query.trim().to_owned(),
+            sources,
+            mail: mail.clone(),
         }
-        request
     }
 
     /// 在后台线程运行：各邮箱分别查询，再按时间从新到旧合并。
     pub fn run(self) -> Outcome {
         let mut found = Vec::new();
         let mut errors = Vec::new();
-        for (source, (label, dir)) in self.sources.iter().enumerate() {
+        // 有数据库的邮箱只用路径查询；没有索引的邮箱用已加载的邮件建内存索引。
+        let mut indexed = Vec::new();
+        let mut loaded: Vec<(MessageKey, Document)> = Vec::new();
+        for (i, (label, dir)) in self.sources.iter().enumerate() {
+            let Some(dir) = dir else {
+                indexed.push((label, None));
+                continue;
+            };
+            let has_index = dir
+                .as_deref()
+                .is_some_and(|dir| mail_store::has_search_index(dir).unwrap_or(true));
+            indexed.push((label, has_index.then(|| dir.clone()).flatten()));
+            if !has_index {
+                loaded.extend(
+                    self.mail
+                        .keys
+                        .iter()
+                        .zip(self.mail.emails.iter())
+                        .filter(|(key, _)| key.source == i)
+                        .map(|(key, email)| (key.clone(), Document::from(email))),
+                );
+            }
+        }
+        for (source, (label, dir)) in indexed.into_iter().enumerate() {
             let Some(dir) = dir else { continue };
-            match mail_store::search(dir, &self.query, LIMIT) {
+            match mail_store::search(&dir, &self.query, LIMIT) {
                 Ok(hits) => found.extend(hits.into_iter().flatten().map(|hit| {
                     Found {
                         key: MessageKey {
@@ -93,16 +103,16 @@ impl Request {
                 Err(e) => errors.push(format!("{label}：{e}")),
             }
         }
-        if !self.loaded.is_empty() {
+        if !loaded.is_empty() {
             let memory = MemoryIndex::new().and_then(|index| {
-                for (n, (_, doc)) in self.loaded.iter().enumerate() {
+                for (n, (_, doc)) in loaded.iter().enumerate() {
                     index.add(&n.to_string(), doc)?;
                 }
                 index.search(&self.query, LIMIT)
             });
             match memory {
                 Ok(hits) => found.extend(hits.into_iter().filter_map(|hit| {
-                    let (key, _) = self.loaded.get(hit.key.parse::<usize>().ok()?)?;
+                    let (key, _) = loaded.get(hit.key.parse::<usize>().ok()?)?;
                     Some(Found {
                         key: key.clone(),
                         timestamp: hit.timestamp,
@@ -138,8 +148,8 @@ fn day(email: &Email) -> String {
 pub struct ResultsProps {
     /// None 表示正在搜索。
     pub outcome: Option<Outcome>,
-    pub emails: Vec<Email>,
-    pub keys: Vec<MessageKey>,
+    pub emails: std::sync::Arc<Vec<Email>>,
+    pub keys: std::sync::Arc<Vec<MessageKey>>,
     pub origins: Vec<crate::accounts::Mark>,
     /// 自己的地址和别名：自己发出的邮件显示“我 → 收件人”。
     #[props(default)]
