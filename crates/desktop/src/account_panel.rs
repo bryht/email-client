@@ -7,7 +7,9 @@ use crate::accounts::{Accounts, PALETTE, Profile, color_indexes};
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use dioxus::prelude::*;
-use mail_sync::account::{AccountConfig, GoogleClient};
+use futures_channel::oneshot;
+use mail_sync::account::{AccountConfig, GoogleClient, LoginMode};
+use mail_sync::calendar::{CalendarChoice, load_cache, load_choice, save_choice};
 use mail_sync::credentials::KeyringStore;
 
 /// 添加账号时可选的服务商。
@@ -170,6 +172,9 @@ pub fn AccountPanel(
                         }
                         ProfileSetting { profile: profile.clone(), aliases: false, busy, on_selected, error }
                         ProfileSetting { profile: profile.clone(), aliases: true, busy, on_selected, error }
+                        if has_calendar(&profile.account) {
+                            ProfileCalendars { profile: profile.clone(), busy }
+                        }
                         button { class: "link-button", disabled: busy(),
                             aria_label: t!("重新连接 {}", "Reconnect {}", profile.account.address()),
                             onclick: {
@@ -466,6 +471,163 @@ fn ProfileSetting(
                     textarea { name: "value", disabled: busy(), initial_value: initial }
                 }
                 button { r#type: "submit", class: "ghost small", disabled: busy(), {t!("保存{label}", "Save {lower}")} }
+            }
+        }
+    }
+}
+
+/// 能读写日历的账号：Outlook 和用 Google 登录的 Gmail。
+fn has_calendar(account: &AccountConfig) -> bool {
+    matches!(
+        account,
+        AccountConfig::Outlook { .. }
+            | AccountConfig::Gmail {
+                google_oauth: true,
+                ..
+            }
+    )
+}
+
+/// 一个账号下的日历：读取或刷新列表（同时同步日程），以及选择同步哪些日历。
+/// 列表来自日历缓存；不同步的日历不显示，也不能在其中新建日程。
+#[component]
+fn ProfileCalendars(profile: Profile, busy: Signal<bool>) -> Element {
+    let address = profile.account.address().to_owned();
+    let dir = profile.dir.clone();
+    let load = {
+        let (dir, address) = (dir.clone(), address.clone());
+        move || {
+            let list = load_cache(&dir, &address)
+                .ok()
+                .flatten()
+                .map(|c| c.calendars)
+                .unwrap_or_default();
+            (list, load_choice(&dir, &address).hidden)
+        }
+    };
+    let mut state = use_signal(load.clone());
+    let mut working = use_signal(|| false);
+    let mut message = use_signal(|| None::<(bool, String)>);
+    // 在后台向服务器读取日历列表和日程，完成后重新读取缓存。用户点了按钮，登录失效时可以打开浏览器登录。
+    let sync = use_callback({
+        let (profile, load) = (profile.clone(), load.clone());
+        move |_: ()| {
+            working.set(true);
+            message.set(None);
+            let profile = profile.clone();
+            let load = load.clone();
+            spawn(async move {
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    let credentials = KeyringStore::for_desktop_account(true);
+                    let result = profile
+                        .account
+                        .connection(credentials, LoginMode::Interactive)
+                        .and_then(|mut c| c.sync_calendar(&profile.dir))
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(result);
+                });
+                let result = rx.await.unwrap_or_else(|_| {
+                    Err(tr(
+                        "读取日历时出错",
+                        "Something went wrong reading the calendars",
+                    )
+                    .into())
+                });
+                working.set(false);
+                state.set(load());
+                *crate::calendar::CHOICE_REVISION.write() += 1;
+                match result {
+                    Ok(_) => {}
+                    Err(e) => message.set(Some((
+                        true,
+                        t!("读取日历失败：{e}", "Could not read the calendars: {e}"),
+                    ))),
+                }
+            });
+        }
+    });
+    let toggle = {
+        let (dir, address) = (dir.clone(), address.clone());
+        move |id: String, on: bool| {
+            let mut hidden = state.peek().1.clone();
+            hidden.retain(|h| *h != id);
+            if !on {
+                hidden.push(id);
+            }
+            let choice = CalendarChoice {
+                account: address.clone(),
+                hidden: hidden.clone(),
+            };
+            match save_choice(&dir, &choice) {
+                Ok(()) => {
+                    state.write().1 = hidden;
+                    *crate::calendar::CHOICE_REVISION.write() += 1;
+                    // 新勾选的日历还没有日程：立即同步一次。
+                    if on {
+                        sync.call(());
+                    }
+                }
+                Err(e) => message.set(Some((
+                    true,
+                    t!(
+                        "保存日历选择失败：{e}",
+                        "Could not save the calendar choice: {e}"
+                    ),
+                ))),
+            }
+        }
+    };
+    let (list, hidden) = state();
+    let disabled = busy() || working();
+    let shown = list.iter().filter(|c| !hidden.contains(&c.id)).count();
+    rsx! {
+        details { class: "calendar-choice",
+            summary { aria_label: t!("选择 {address} 同步的日历", "Choose calendars to sync for {address}"),
+                {tr("日历", "Calendars")}
+                if !list.is_empty() { " ({shown}/{list.len()})" }
+            }
+            div { class: "calendar-choice-body",
+                if list.is_empty() {
+                    p { class: "ai-note", {tr(
+                        "还没有读取这个账号的日历列表。",
+                        "This account's calendar list hasn't been read yet.",
+                    )} }
+                } else {
+                    p { class: "ai-note", {tr(
+                        "勾选的日历会同步并显示在日历中，也可以在其中新建日程。",
+                        "Checked calendars sync and show in Calendar, and you can add events to them.",
+                    )} }
+                    fieldset { class: "calendar-checks", disabled,
+                        legend { class: "visually-hidden", {t!("{address} 的日历", "Calendars of {address}")} }
+                        for info in list.iter().cloned() {
+                            label { key: "{info.id}", class: "calendar-check",
+                                input { r#type: "checkbox", checked: !hidden.contains(&info.id),
+                                    onchange: {
+                                        let id = info.id.clone();
+                                        let mut toggle = toggle.clone();
+                                        move |event: FormEvent| toggle(id.clone(), event.checked())
+                                    } }
+                                span { class: "calendar-swatch", aria_hidden: "true",
+                                    style: if info.color.is_empty() { String::new() } else { format!("background:{}", info.color) } }
+                                span { class: "calendar-check-name", "{info.name}" }
+                                if info.primary { small { {tr("主日历", "Main")} } }
+                                if !info.writable { small { {tr("只读", "Read-only")} } }
+                            }
+                        }
+                    }
+                }
+                div { class: "calendar-choice-actions",
+                    button { r#type: "button", class: "ghost small", disabled,
+                        onclick: move |_| sync.call(()),
+                        if working() { {tr("正在读取…", "Reading…")} }
+                        else if list.is_empty() { {tr("读取日历列表", "Read calendar list")} }
+                        else { {tr("刷新日历列表", "Refresh calendar list")} }
+                    }
+                }
+                if let Some((is_error, text)) = message() {
+                    p { class: if is_error { "send-status error" } else { "send-status" }, role: "status", "{text}" }
+                }
             }
         }
     }

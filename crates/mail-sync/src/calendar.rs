@@ -1,5 +1,7 @@
-//! Outlook 日历（只读，PLAN 第 3 节）：用 Graph 的 `calendarView` 读取一段时间内的事件，
-//! 缓存到邮箱目录的 `calendar.json`，离线时也能查看最近一次同步的日程。
+//! 账号日历（PLAN 第 3 节）：Outlook 用 Graph 的 `/me/calendars` 和各日历的 `calendarView`，
+//! Google 用日历列表和各日历的事件，读取一段时间内的事件，缓存到邮箱目录的 `calendar.json`，
+//! 离线时也能查看最近一次同步的日程。账号下有多个日历时，用户可以选择同步哪几个
+//! （保存在邮箱目录的 `calendar-choice.json`）。
 //!
 //! 从邮件加日程或在日历页手动新建：Outlook 账号已授权读写日历时，用 Graph 直接写入默认日历
 //! （`POST /me/events`）；其他情况生成 iCalendar（`.ics`，RFC 5545）文件，交给系统默认的日历应用导入。
@@ -12,6 +14,8 @@ use std::path::Path;
 
 /// 缓存文件名，与邮箱数据库放在同一目录。
 pub const CACHE_FILE: &str = "calendar.json";
+/// 不同步的日历，与缓存放在同一目录。
+pub const CHOICE_FILE: &str = "calendar-choice.json";
 
 /// 同步时缓存的范围：从今天往前若干天到往后若干天，覆盖桌面月视图里本月和下个月的整张表格。
 pub const CACHE_PAST_DAYS: i64 = 42;
@@ -37,6 +41,68 @@ pub struct CalendarEvent {
     pub show_as: String,
     #[serde(default)]
     pub cancelled: bool,
+    /// 所在日历的标识（[`CalendarInfo::id`]）；较早的缓存中为空，按主日历理解。
+    #[serde(default)]
+    pub calendar: String,
+}
+
+/// 账号下的一个日历。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarInfo {
+    /// Google 的主日历记作 `primary`，其余为日历 ID；Outlook 为 Graph 的日历 id。
+    pub id: String,
+    pub name: String,
+    /// 服务商给的颜色（`#rrggbb`），没有时为空。
+    #[serde(default)]
+    pub color: String,
+    /// 账号的主日历（Google）或默认日历（Outlook）。
+    #[serde(default)]
+    pub primary: bool,
+    /// 能否新建、修改和删除其中的日程（订阅的节假日日历、他人只读共享的日历不能）。
+    #[serde(default)]
+    pub writable: bool,
+}
+
+/// 用户选择不同步的日历（保存在邮箱目录）。默认全部同步，新加入账号的日历也会同步。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarChoice {
+    pub account: String,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+impl CalendarChoice {
+    pub fn syncs(&self, calendar: &str) -> bool {
+        !self.hidden.iter().any(|h| h == calendar)
+    }
+}
+
+/// 读取不同步的日历；没有保存过或属于其他账号时为空（全部同步）。
+pub fn load_choice(dir: &Path, account: &str) -> CalendarChoice {
+    std::fs::read(dir.join(CHOICE_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CalendarChoice>(&bytes).ok())
+        .filter(|c| c.account.eq_ignore_ascii_case(account))
+        .unwrap_or_else(|| CalendarChoice {
+            account: account.to_owned(),
+            hidden: Vec::new(),
+        })
+}
+
+/// 保存不同步的日历，并立即从缓存中去掉这些日历的日程（重新同步前日历页也不再显示）。
+pub fn save_choice(dir: &Path, choice: &CalendarChoice) -> Result<(), SyncError> {
+    let json = serde_json::to_vec_pretty(choice).map_err(|e| SyncError::Protocol(e.to_string()))?;
+    write_atomic(dir, CHOICE_FILE, &json)?;
+    if let Some(mut cache) = load_cache(dir, &choice.account)? {
+        let before = cache.events.len();
+        cache
+            .events
+            .retain(|e| e.calendar.is_empty() || choice.syncs(&e.calendar));
+        if cache.events.len() != before {
+            save_cache(dir, &cache)?;
+        }
+    }
+    Ok(())
 }
 
 /// 邮箱目录中缓存的一段日程。
@@ -48,6 +114,9 @@ pub struct CalendarCache {
     /// 读取时间（UTC 秒）。
     pub fetched_at: i64,
     pub events: Vec<CalendarEvent>,
+    /// 账号下的全部日历（含不同步的），较早的缓存中为空。
+    #[serde(default)]
+    pub calendars: Vec<CalendarInfo>,
 }
 
 impl CalendarCache {
@@ -148,6 +217,22 @@ pub(crate) fn parse_event(item: &Value) -> Option<CalendarEvent> {
             .to_owned(),
         show_as: item["showAs"].as_str().unwrap_or_default().to_owned(),
         cancelled: item["isCancelled"].as_bool().unwrap_or(false),
+        calendar: String::new(),
+    })
+}
+
+/// `/me/calendars` 中的一项。
+pub(crate) fn parse_graph_calendar(item: &Value) -> Option<CalendarInfo> {
+    Some(CalendarInfo {
+        id: item["id"].as_str()?.to_owned(),
+        name: item["name"].as_str().unwrap_or_default().to_owned(),
+        color: item["hexColor"]
+            .as_str()
+            .filter(|c| c.starts_with('#'))
+            .unwrap_or_default()
+            .to_owned(),
+        primary: item["isDefaultCalendar"].as_bool().unwrap_or(false),
+        writable: item["canEdit"].as_bool().unwrap_or(false),
     })
 }
 
@@ -338,14 +423,15 @@ pub fn load_cache(dir: &Path, account: &str) -> Result<Option<CalendarCache>, Sy
 
 /// 先写临时文件再改名，读取方不会看到写了一半的缓存。
 pub fn save_cache(dir: &Path, cache: &CalendarCache) -> Result<(), SyncError> {
-    std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(cache).map_err(|e| SyncError::Protocol(e.to_string()))?;
-    let temp = dir.join(format!(
-        "{CACHE_FILE}.{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    std::fs::write(&temp, json)?;
-    std::fs::rename(&temp, dir.join(CACHE_FILE)).inspect_err(|_| {
+    write_atomic(dir, CACHE_FILE, &json)
+}
+
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, dir.join(name)).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })?;
     Ok(())
@@ -453,7 +539,9 @@ mod tests {
                 organizer: String::new(),
                 show_as: "busy".into(),
                 cancelled: false,
+                calendar: String::new(),
             }],
+            calendars: Vec::new(),
         };
         save_cache(dir.path(), &cache).unwrap();
         let loaded = load_cache(dir.path(), "a@example.com").unwrap().unwrap();

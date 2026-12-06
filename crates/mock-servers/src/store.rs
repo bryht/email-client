@@ -84,6 +84,20 @@ pub struct MockEvent {
     /// 通过 `POST /me/events` 新建时的正文和 `transactionId`。
     pub body: String,
     pub transaction: String,
+    /// 所在日历的 id（[`DEFAULT_CALENDAR`] 或 [`Mailbox::add_calendar`] 返回的 id）。
+    pub calendar: String,
+}
+
+/// 默认日历的 id。
+pub const DEFAULT_CALENDAR: &str = "AAMkCAL0default";
+
+/// 默认日历以外的一个日历（Graph 的 `/me/calendars`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockCalendar {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub can_edit: bool,
 }
 
 #[derive(Debug, Default)]
@@ -93,6 +107,8 @@ pub struct MailboxData {
     pub messages: Vec<StoredMessage>,
     pub version: u64,
     pub events: Vec<MockEvent>,
+    /// 默认日历以外的日历。
+    pub calendars: Vec<MockCalendar>,
 }
 
 /// 线程安全的共享邮箱。
@@ -217,8 +233,47 @@ impl Mailbox {
         })
     }
 
-    /// 加入一项日历事件，返回它的 id。
+    /// 在默认日历中加入一项日历事件，返回它的 id。
     pub fn add_event(&self, subject: &str, start: i64, end: i64, all_day: bool) -> String {
+        self.add_event_in(DEFAULT_CALENDAR, subject, start, end, all_day)
+    }
+
+    /// 加入一个日历（`can_edit` 为 false 时像订阅的日历一样只读），返回它的 id。
+    pub fn add_calendar(&self, name: &str, can_edit: bool) -> String {
+        let mut d = self.lock();
+        let id = format!("AAMkCAL{:08}", d.calendars.len() + 1);
+        d.calendars.push(MockCalendar {
+            id: id.clone(),
+            name: name.into(),
+            color: "#2e9e6a".into(),
+            can_edit,
+        });
+        id
+    }
+
+    /// 默认日历和其他日历：(id, 名称, 颜色, 可写, 是否默认)。
+    pub fn calendars(&self) -> Vec<(MockCalendar, bool)> {
+        let d = self.lock();
+        let default = MockCalendar {
+            id: DEFAULT_CALENDAR.into(),
+            name: "Calendar".into(),
+            color: "#2f6fde".into(),
+            can_edit: true,
+        };
+        std::iter::once((default, true))
+            .chain(d.calendars.iter().cloned().map(|c| (c, false)))
+            .collect()
+    }
+
+    /// 在某个日历中加入一项日历事件，返回它的 id。
+    pub fn add_event_in(
+        &self,
+        calendar: &str,
+        subject: &str,
+        start: i64,
+        end: i64,
+        all_day: bool,
+    ) -> String {
         let mut d = self.lock();
         let id = format!("AAMkEV{:08}", d.events.len() + 1);
         let organizer = d.owner_name.clone();
@@ -234,6 +289,7 @@ impl Mailbox {
             cancelled: false,
             body: String::new(),
             transaction: String::new(),
+            calendar: calendar.into(),
         });
         id
     }

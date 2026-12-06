@@ -1,7 +1,7 @@
 //! 在日历页手动新建、修改日程：表单内容、换算为 UTC 时间，以及写入账号日历的弹窗。
 //! 删除见 [`delete`]。写入后更新邮箱目录中的日历缓存，日历页重新读取即可看到。
 use crate::accounts::Mark;
-use crate::calendar::Calendar;
+use crate::calendar::{Calendar, Target};
 use crate::lang::tr;
 use dioxus::prelude::*;
 use jiff::civil::{Date, DateTime, Time};
@@ -18,8 +18,9 @@ const DAY: i64 = 86_400;
 pub struct Draft {
     /// 修改已有日程时为它的标识；新建时为 None。
     pub editing: Option<String>,
-    /// 写入哪个邮箱的日历（来源序号）。修改时不能换邮箱。
+    /// 写入哪个邮箱（来源序号）的哪个日历（None 为默认日历）。修改时不能换日历。
     pub source: usize,
+    pub calendar: Option<String>,
     pub subject: String,
     pub all_day: bool,
     pub start_date: String,
@@ -53,7 +54,7 @@ fn utc_day(date: Date) -> Option<i64> {
 
 impl Draft {
     /// 在 `date` 新建一项一小时的日程：今天从下一个整点开始，其他日子从 9:00 开始。
-    pub fn new(source: usize, date: Date, now: &Zoned) -> Self {
+    pub fn new(source: usize, calendar: Option<String>, date: Date, now: &Zoned) -> Self {
         let hour = if date == now.date() {
             (now.hour() + 1).min(23)
         } else {
@@ -64,6 +65,7 @@ impl Draft {
         Draft {
             editing: None,
             source,
+            calendar,
             subject: String::new(),
             all_day: false,
             start_date: ymd(start.date()),
@@ -97,6 +99,7 @@ impl Draft {
         Draft {
             editing: Some(event.id.clone()),
             source,
+            calendar: (!event.calendar.is_empty()).then(|| event.calendar.clone()),
             subject: event.subject.clone(),
             all_day: event.all_day,
             start_date,
@@ -199,6 +202,56 @@ pub fn calendar_label(calendar: &Calendar, marks: &[Mark]) -> String {
     }
 }
 
+/// 选择框中的一组：来源邮箱序号、邮箱名称，以及其中各日历在 `targets` 中的位置和名称。
+type PickerGroup = (usize, String, Vec<(usize, String)>);
+
+/// 选择写入哪个日历：按邮箱分组列出各个日历。`selected` 为 `targets` 中的位置。
+#[component]
+pub fn CalendarPicker(
+    targets: Vec<Target>,
+    labels: Vec<Mark>,
+    selected: Option<usize>,
+    #[props(default)] disabled: bool,
+    #[props(default)] id: Option<String>,
+    #[props(default)] aria_label: Option<String>,
+    on_pick: EventHandler<usize>,
+) -> Element {
+    // 按邮箱分组，保持原来的顺序：(来源序号, 邮箱名称, [(位置, 日历名称)])。
+    let mut groups: Vec<PickerGroup> = Vec::new();
+    for (i, t) in targets.iter().enumerate() {
+        match groups
+            .iter_mut()
+            .find(|(source, _, _)| *source == t.calendar.index)
+        {
+            Some((_, _, items)) => items.push((i, t.name.clone())),
+            None => groups.push((
+                t.calendar.index,
+                calendar_label(&t.calendar, &labels),
+                vec![(i, t.name.clone())],
+            )),
+        }
+    }
+    let single = groups.len() == 1;
+    rsx! {
+        select { id, aria_label, disabled,
+            onchange: move |e| if let Ok(i) = e.value().parse::<usize>() { on_pick.call(i) },
+            for (source, label, items) in groups {
+                if single {
+                    for (i, name) in items {
+                        option { key: "{i}", value: "{i}", selected: Some(i) == selected, "{name} · {label}" }
+                    }
+                } else {
+                    optgroup { key: "{source}", label: "{label}",
+                        for (i, name) in items {
+                            option { key: "{i}", value: "{i}", selected: Some(i) == selected, "{name}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 在后台线程中打开账号连接并执行 `f`（可能需要登录，所以允许弹出登录窗口）。
 pub async fn with_connection<T: Send + 'static>(
     calendar: Calendar,
@@ -238,8 +291,8 @@ pub async fn delete(calendar: Calendar, managed: bool, id: String) -> Result<(),
 #[component]
 pub fn EventEditor(
     draft: Draft,
-    /// 可以写入的日历。
-    calendars: Vec<Calendar>,
+    /// 可以写入的日历（各邮箱中选择同步的）。
+    targets: Vec<Target>,
     labels: Vec<Mark>,
     managed: bool,
     on_saved: EventHandler<()>,
@@ -252,7 +305,7 @@ pub fn EventEditor(
     let mut error = use_signal(|| None::<String>);
     let editing = form.read().editing.is_some();
     let current = form();
-    let list = calendars.clone();
+    let list = targets.clone();
     let save = move |_| {
         if busy() {
             return;
@@ -265,7 +318,14 @@ pub fn EventEditor(
                 return;
             }
         };
-        let Some(calendar) = list.iter().find(|c| c.index == draft.source).cloned() else {
+        // 修改时只需要邮箱；新建时须是可以写入的日历。
+        let found = if draft.editing.is_some() {
+            list.iter().find(|t| t.calendar.index == draft.source)
+        } else {
+            list.iter()
+                .find(|t| t.is(draft.source, draft.calendar.as_deref()))
+        };
+        let Some(calendar) = found.map(|t| t.calendar.clone()) else {
             error.set(Some(
                 tr("请选择要写入的日历。", "Choose a calendar.").into(),
             ));
@@ -276,17 +336,19 @@ pub fn EventEditor(
         spawn(async move {
             let result = with_connection(calendar, managed, move |c, dir| match &draft.editing {
                 Some(id) => c.update_event(dir, id, &event).map(|_| ()),
-                None => c.add_event(dir, &event).and_then(|created| {
-                    created.map(|_| ()).ok_or_else(|| {
-                        mail_sync::SyncError::Auth(
-                            tr(
-                                "这个邮箱不能直接写入日历",
-                                "This mailbox can't write to its calendar",
+                None => c
+                    .add_event(dir, draft.calendar.as_deref(), &event)
+                    .and_then(|created| {
+                        created.map(|_| ()).ok_or_else(|| {
+                            mail_sync::SyncError::Auth(
+                                tr(
+                                    "这个邮箱不能直接写入日历",
+                                    "This mailbox can't write to its calendar",
+                                )
+                                .into(),
                             )
-                            .into(),
-                        )
-                    })
-                }),
+                        })
+                    }),
             })
             .await;
             busy.set(false);
@@ -300,6 +362,7 @@ pub fn EventEditor(
             }
         });
     };
+    let picker_targets = targets.clone();
     let title = if editing {
         tr("修改日程", "Edit event")
     } else {
@@ -315,12 +378,23 @@ pub fn EventEditor(
                 h2 { id: "event-editor-title", "{title}" }
                 label { class: "event-field",
                     span { {tr("日历", "Calendar")} }
-                    select {
-                        disabled: editing || busy() || calendars.len() < 2,
-                        onchange: move |e| if let Ok(source) = e.value().parse() { form.write().source = source },
-                        for c in calendars.iter() {
-                            option { key: "{c.index}", value: "{c.index}", selected: c.index == current.source,
-                                {calendar_label(c, &labels)} }
+                    if editing {
+                        // 修改时不能换日历，只显示所在的日历。
+                        span { class: "event-calendar-fixed",
+                            {targets.iter().find(|t| t.is(current.source, current.calendar.as_deref()))
+                                .map(|t| format!("{} · {}", t.name, calendar_label(&t.calendar, &labels)))
+                                .or_else(|| targets.iter().find(|t| t.calendar.index == current.source).map(|t| calendar_label(&t.calendar, &labels)))
+                                .unwrap_or_default()}
+                        }
+                    } else {
+                        CalendarPicker { targets: targets.clone(), labels: labels.clone(),
+                            selected: targets.iter().position(|t| t.is(current.source, current.calendar.as_deref())),
+                            disabled: busy() || targets.len() < 2,
+                            on_pick: move |i: usize| if let Some(t) = picker_targets.get(i) {
+                                let mut f = form.write();
+                                f.source = t.calendar.index;
+                                f.calendar = t.id.clone();
+                            },
                         }
                     }
                 }
@@ -399,12 +473,12 @@ mod tests {
             .at(14, 20, 0, 0)
             .to_zoned(beijing())
             .unwrap();
-        let today = Draft::new(1, now.date(), &now);
+        let today = Draft::new(1, None, now.date(), &now);
         assert_eq!(
             (today.start_time.as_str(), today.end_time.as_str()),
             ("15:00", "16:00")
         );
-        let later = Draft::new(1, date(2026, 12, 9), &now);
+        let later = Draft::new(1, None, date(2026, 12, 9), &now);
         assert_eq!(later.start_date, "2026-12-09");
         assert_eq!(
             (later.start_time.as_str(), later.end_time.as_str()),
@@ -415,7 +489,7 @@ mod tests {
             .at(23, 30, 0, 0)
             .to_zoned(beijing())
             .unwrap();
-        let d = Draft::new(0, late.date(), &late);
+        let d = Draft::new(0, None, late.date(), &late);
         assert_eq!(
             (d.start_time.as_str(), d.end_date.as_str()),
             ("23:00", "2026-12-07")
@@ -424,7 +498,7 @@ mod tests {
 
     #[test]
     fn timed_drafts_convert_local_time_to_utc() {
-        let mut d = Draft::new(0, date(2026, 12, 9), &Zoned::now());
+        let mut d = Draft::new(0, None, date(2026, 12, 9), &Zoned::now());
         d.subject = "  Review  ".into();
         d.location = " Room 4 ".into();
         let event = d.to_event(&beijing()).unwrap();
@@ -452,7 +526,7 @@ mod tests {
 
     #[test]
     fn all_day_drafts_use_inclusive_dates() {
-        let mut d = Draft::new(0, date(2027, 1, 4), &Zoned::now());
+        let mut d = Draft::new(0, None, date(2027, 1, 4), &Zoned::now());
         d.subject = "Trip".into();
         d.all_day = true;
         d.end_date = "2027-01-06".into();
@@ -476,9 +550,11 @@ mod tests {
             organizer: String::new(),
             show_as: String::new(),
             cancelled: false,
+            calendar: "team".into(),
         };
         let mut d = Draft::edit(2, &event, &beijing());
         assert_eq!(d.editing.as_deref(), Some("e1"));
+        assert_eq!((d.source, d.calendar.as_deref()), (2, Some("team")));
         assert_eq!(
             (d.start_date.as_str(), d.end_date.as_str()),
             ("2027-01-04", "2027-01-05")
