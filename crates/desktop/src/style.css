@@ -595,6 +595,18 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .event-when-inputs input[type="date"] { flex: 1; }
 .event-calendar-pick { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .event-calendar-pick select { min-width: 0; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
+.event-calendar-fixed { color: var(--text); }
+.calendar-swatch { display: inline-block; flex: none; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--line-strong); vertical-align: -1px; }
+.calendar-name { display: flex; align-items: center; }
+.card-actions details.calendar-choice[open] .calendar-choice-body { display: grid; gap: 6px; margin: 4px 0 2px; }
+.calendar-choice-body .ai-note { margin: 0; }
+.calendar-checks { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; }
+.settings-body label.calendar-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--text); cursor: pointer; }
+.settings-body .calendar-check input[type="checkbox"] { flex: none; width: auto; margin: 0; padding: 0; accent-color: var(--accent); }
+.calendar-check .calendar-swatch { margin-right: 0; }
+.calendar-check small { flex: none; padding: 0 6px; border-radius: 8px; background: var(--accent-soft); color: var(--muted); font-size: 11px; }
+.calendar-check-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-choice-actions .ghost.small { justify-self: start; }
 
 /* 窄窗口：收起写信栏的左右留白，保证正文可读 */
 @media (max-width: 1100px) {

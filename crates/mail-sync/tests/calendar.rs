@@ -196,7 +196,7 @@ fn adds_an_event_from_mail_and_updates_the_cache() {
     let today = calendar::now().div_euclid(DAY) * DAY;
     let start = today + 3 * DAY + 15 * 3600;
     let created = connection
-        .add_event(dir.path(), &meeting(start))
+        .add_event(dir.path(), None, &meeting(start))
         .unwrap()
         .unwrap();
     assert_eq!((created.start, created.end), (start, start + 1800));
@@ -206,7 +206,7 @@ fn adds_an_event_from_mail_and_updates_the_cache() {
     assert_eq!(stored[0].body, "来自邮件：Re: Pilot meeting");
     // 同一日程重试时不重复创建。
     let again = connection
-        .add_event(dir.path(), &meeting(start))
+        .add_event(dir.path(), None, &meeting(start))
         .unwrap()
         .unwrap();
     assert_eq!(again.id, created.id);
@@ -220,7 +220,10 @@ fn adds_an_event_from_mail_and_updates_the_cache() {
     trip.uid = "trip@letterdesk".into();
     trip.all_day = true;
     trip.end = today + 12 * DAY;
-    let trip = connection.add_event(dir.path(), &trip).unwrap().unwrap();
+    let trip = connection
+        .add_event(dir.path(), None, &trip)
+        .unwrap()
+        .unwrap();
     assert!(trip.all_day);
     assert_eq!(trip.end - trip.start, 2 * DAY);
     drop(connection);
@@ -267,7 +270,7 @@ fn a_read_only_login_keeps_reading_and_asks_to_reconnect_before_adding() {
         1
     );
     let err = connection
-        .add_event(dir.path(), &meeting(calendar::now() + 2 * DAY))
+        .add_event(dir.path(), None, &meeting(calendar::now() + 2 * DAY))
         .unwrap_err();
     assert!(err.to_string().contains("Reconnect"), "{err}");
     assert_eq!(mb.events().len(), 1);
@@ -346,4 +349,119 @@ fn edits_and_deletes_events_and_keeps_the_cache_in_step() {
         .update_event(dir.path(), &standup, &change)
         .unwrap_err();
     assert!(err.to_string().contains("no longer"), "{err}");
+}
+
+#[test]
+fn several_calendars_can_be_listed_chosen_and_written_to() {
+    let mb = Mailbox::new(ADDRESS, "Lin Chen");
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let today = calendar::now().div_euclid(DAY) * DAY;
+    let team = mb.add_calendar("Team", true);
+    let holidays = mb.add_calendar("Holidays", false);
+    mb.add_event(
+        "Standup",
+        today + DAY + 9 * 3600,
+        today + DAY + 10 * 3600,
+        false,
+    );
+    mb.add_event_in(
+        &team,
+        "Sprint review",
+        today + 2 * DAY,
+        today + 2 * DAY + 3600,
+        false,
+    );
+    mb.add_event_in(
+        &holidays,
+        "New Year",
+        today + 3 * DAY,
+        today + 4 * DAY,
+        true,
+    );
+    let config = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
+    let store = MemoryStore::default();
+    save_outlook_tokens(&store, ADDRESS, &login(&config)).unwrap();
+    let account = account(&mock.base_url);
+    let dir = tempfile::tempdir().unwrap();
+    let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
+
+    // 默认同步全部日历，并记下各日历的名称、能否写入和所在日历。
+    let cache = connection.sync_calendar(dir.path()).unwrap().unwrap();
+    let names: Vec<_> = cache
+        .calendars
+        .iter()
+        .map(|c| (c.name.as_str(), c.primary, c.writable))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Calendar", true, true),
+            ("Team", false, true),
+            ("Holidays", false, false)
+        ]
+    );
+    let found: Vec<_> = cache
+        .events
+        .iter()
+        .map(|e| (e.subject.as_str(), e.calendar.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("Standup", cache.calendars[0].id.as_str()),
+            ("Sprint review", team.as_str()),
+            ("New Year", holidays.as_str()),
+        ]
+    );
+
+    // 不同步节假日日历：缓存立即去掉它的日程，之后同步和翻页读取也不再读它。
+    calendar::save_choice(
+        dir.path(),
+        &calendar::CalendarChoice {
+            account: ADDRESS.into(),
+            hidden: vec![holidays.clone()],
+        },
+    )
+    .unwrap();
+    let cache = calendar::load_cache(dir.path(), ADDRESS).unwrap().unwrap();
+    assert!(cache.events.iter().all(|e| e.calendar != holidays));
+    assert_eq!(cache.calendars.len(), 3, "仍列出全部日历，方便以后重新勾选");
+    let cache = connection.sync_calendar(dir.path()).unwrap().unwrap();
+    assert_eq!(cache.events.len(), 2);
+    let later = connection
+        .calendar(dir.path(), today + 2 * DAY, today + 5 * DAY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(later.len(), 1);
+    assert_eq!(later[0].subject, "Sprint review");
+
+    // 写入选定的日历；只读日历拒绝。
+    let created = connection
+        .add_event(
+            dir.path(),
+            Some(&team),
+            &meeting(today + 5 * DAY + 9 * 3600),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.calendar, team);
+    assert!(
+        mb.events()
+            .iter()
+            .any(|e| e.id == created.id && e.calendar == team)
+    );
+    let mut other = meeting(today + 6 * DAY);
+    other.uid = "other@letterdesk".into();
+    assert!(
+        connection
+            .add_event(dir.path(), Some(&holidays), &other)
+            .is_err()
+    );
+    // 修改后仍记在原来的日历。
+    let mut change = meeting(today + 7 * DAY);
+    change.subject = "Moved".into();
+    let saved = connection
+        .update_event(dir.path(), &created.id, &change)
+        .unwrap();
+    assert_eq!(saved.calendar, team);
 }

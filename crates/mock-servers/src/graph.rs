@@ -15,7 +15,10 @@
 //! - `POST /v1.0/me/events`：新建日历事件（时间须为 UTC），令牌没有 `Calendars.ReadWrite` 时返回 403；
 //!   同一 `transactionId` 重复提交时返回已建的事件
 //! - `PATCH /v1.0/me/events/{id}`：修改主题、时间、地点和正文；`DELETE /v1.0/me/events/{id}`：删除事件。
-//!   令牌没有 `Calendars.ReadWrite` 时返回 403，找不到事件时返回 404
+//!   令牌没有 `Calendars.ReadWrite` 或事件所在日历只读时返回 403，找不到事件时返回 404
+//! - `GET /v1.0/me/calendars`：默认日历和其他日历；`GET /v1.0/me/calendars/{id}/calendarView`：
+//!   某个日历的事件（`/me/calendarView` 只含默认日历）；`POST /v1.0/me/calendars/{id}/events`：
+//!   在某个日历中新建事件，只读日历返回 403
 //! - `GET  /v1.0/me/messages/{id}`、`GET /v1.0/me/messages/{id}/$value`（MIME 原文）
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
@@ -33,9 +36,10 @@
 //! `POST /mock/delete/{id}`、`POST /mock/expire-tokens`（让所有访问令牌失效）、
 //! `POST /mock/hide-folder/{name}`（此后该 well-known 文件夹返回 404）、
 //! `POST /mock/file/{id}/{archive|junkemail|deleteditems|inbox}`（原地移动，id 不变，模拟 Gmail 的标签）、
-//! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）。
+//! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）、
+//! `POST /mock/calendar/{writable|readonly}`（请求体为日历名称，新增一个日历，返回其 id）。
 
-use crate::store::{Folder, Mailbox, StoredMessage, iso8601};
+use crate::store::{DEFAULT_CALENDAR, Folder, Mailbox, StoredMessage, iso8601};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
@@ -263,6 +267,16 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                     .drop_next_send = true;
                 json_response(200, &json!({}))
             }
+            (Method::Post, ["calendar", access @ ("writable" | "readonly")]) => {
+                let body = read_body(&mut request);
+                let name = String::from_utf8_lossy(&body).trim().to_owned();
+                if name.is_empty() {
+                    graph_error(400, "BadRequest", "calendar name required")
+                } else {
+                    let id = mailbox.add_calendar(&name, *access == "writable");
+                    json_response(201, &json!({ "id": id }))
+                }
+            }
             (Method::Post, ["expire-tokens"]) => {
                 auth.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -297,10 +311,59 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
             .split_whitespace()
             .any(|s| s.eq_ignore_ascii_case(scope))
     };
+    let denied = || {
+        graph_error(
+            403,
+            "ErrorAccessDenied",
+            "Access is denied. Check credentials and try again.",
+        )
+    };
+    let can_read = has("Calendars.Read") || has("Calendars.ReadWrite");
+    let calendars = mailbox.calendars();
+    let editable = |id: &str| calendars.iter().any(|(c, _)| c.id == id && c.can_edit);
+    if segments.as_slice() == ["v1.0", "me", "calendars"] && request.method() == &Method::Get {
+        let response = if can_read {
+            let items: Vec<Value> = calendars
+                .iter()
+                .map(|(c, default)| {
+                    json!({"id": c.id, "name": c.name, "hexColor": c.color,
+                    "canEdit": c.can_edit, "isDefaultCalendar": default})
+                })
+                .collect();
+            json_response(200, &json!({ "value": items }))
+        } else {
+            denied()
+        };
+        let _ = request.respond(response);
+        return;
+    }
+    if let ["v1.0", "me", "calendars", calendar, rest] = segments.as_slice() {
+        let calendar = (*calendar).to_owned();
+        let known = calendars.iter().any(|(c, _)| c.id == calendar);
+        let response = match (*rest, request.method()) {
+            _ if !known => graph_error(404, "ErrorItemNotFound", "calendar not found"),
+            ("calendarView", Method::Get) if can_read => calendar_view(
+                mailbox,
+                &calendar,
+                &params,
+                page_size(&request),
+                &format!("{base}/v1.0/me/calendars/{calendar}/calendarView"),
+            ),
+            ("events", Method::Post) if has("Calendars.ReadWrite") && editable(&calendar) => {
+                let body: Value =
+                    serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+                create_event(mailbox, &calendar, &body)
+            }
+            ("calendarView" | "events", _) => denied(),
+            _ => graph_error(404, "ErrorItemNotFound", "not found"),
+        };
+        let _ = request.respond(response);
+        return;
+    }
     if segments.as_slice() == ["v1.0", "me", "events"] && request.method() == &Method::Post {
         let response = if has("Calendars.ReadWrite") {
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
-            create_event(mailbox, &body)
+            create_event(mailbox, DEFAULT_CALENDAR, &body)
         } else {
             graph_error(
                 403,
@@ -316,7 +379,11 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
     {
         // 模拟的事件 id 只含字母和数字，不需要解码。
         let id = (*id).to_owned();
-        let response = if !has("Calendars.ReadWrite") {
+        let in_read_only = mailbox
+            .events()
+            .iter()
+            .any(|e| e.id == id && !editable(&e.calendar));
+        let response = if !has("Calendars.ReadWrite") || in_read_only {
             graph_error(
                 403,
                 "ErrorAccessDenied",
@@ -336,9 +403,14 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         return;
     }
     if segments.as_slice() == ["v1.0", "me", "calendarView"] {
-        let allowed = has("Calendars.Read") || has("Calendars.ReadWrite");
-        let response = if allowed {
-            calendar_view(mailbox, &params, page_size(&request), base)
+        let response = if can_read {
+            calendar_view(
+                mailbox,
+                DEFAULT_CALENDAR,
+                &params,
+                page_size(&request),
+                &format!("{base}/v1.0/me/calendarView"),
+            )
         } else {
             graph_error(
                 403,
@@ -756,7 +828,11 @@ fn event_json(e: &crate::store::MockEvent) -> Value {
 }
 
 /// `POST /me/events`：只接受 UTC 时间；全天事件须从午夜开始。
-fn create_event(mailbox: &Mailbox, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+fn create_event(
+    mailbox: &Mailbox,
+    calendar: &str,
+    body: &Value,
+) -> Response<std::io::Cursor<Vec<u8>>> {
     let time = |v: &Value| {
         v["timeZone"]
             .as_str()
@@ -784,7 +860,8 @@ fn create_event(mailbox: &Mailbox, body: &Value) -> Response<std::io::Cursor<Vec
     {
         return json_response(201, &event_json(&existing));
     }
-    let id = mailbox.add_event(
+    let id = mailbox.add_event_in(
+        calendar,
         body["subject"].as_str().unwrap_or_default(),
         start,
         end,
@@ -864,9 +941,10 @@ fn update_event(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io::
 /// `$skip` 用于分页（真实服务使用不透明的 `$skiptoken`）。
 fn calendar_view(
     mailbox: &Mailbox,
+    calendar: &str,
     params: &HashMap<String, String>,
     page: usize,
-    base: &str,
+    link: &str,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     let parse = |k: &str| params.get(k).and_then(|v| parse_iso(v));
     let (Some(from), Some(to)) = (parse("startDateTime"), parse("endDateTime")) else {
@@ -883,7 +961,7 @@ fn calendar_view(
     let mut events: Vec<_> = mailbox
         .events()
         .into_iter()
-        .filter(|e| e.start < to && e.end.max(e.start + 1) > from)
+        .filter(|e| e.calendar == calendar && e.start < to && e.end.max(e.start + 1) > from)
         .collect();
     events.sort_by_key(|e| (e.start, e.end));
     let items: Vec<Value> = events
@@ -899,7 +977,7 @@ fn calendar_view(
             .append_pair("endDateTime", &params["endDateTime"])
             .append_pair("$skip", &(skip + page).to_string())
             .finish();
-        body["@odata.nextLink"] = json!(format!("{base}/v1.0/me/calendarView?{query}"));
+        body["@odata.nextLink"] = json!(format!("{link}?{query}"));
     }
     json_response(200, &body)
 }

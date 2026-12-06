@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use mail_sync::account::{AccountConfig, LoginMode};
-use mail_sync::calendar::{CalendarCache, CalendarEvent, load_cache};
+use mail_sync::calendar::{CalendarCache, CalendarEvent, CalendarInfo, load_cache, load_choice};
 use std::collections::BTreeMap;
 
 /// 本地某天开始时刻的 UTC 秒（夏令时跳过 0 点时取当天最早的时刻）。
@@ -174,6 +174,82 @@ fn tint(color: &str) -> String {
 /// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
 type Loaded = Result<Vec<CalendarEvent>, String>;
 
+/// 一个邮箱的读取结果：事件或错误、缓存时间、账号下的日历列表（缓存中的，可能为空）。
+type MailboxLoad = (Loaded, Option<i64>, Vec<CalendarInfo>);
+
+/// 在设置中改了要同步的日历后加一，日历页和“加入日历”的选择框随之重新读取。
+pub static CHOICE_REVISION: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// 可以写入日程的一个日历：某个邮箱下的某个日历。
+#[derive(Clone, PartialEq, Debug)]
+pub struct Target {
+    pub calendar: Calendar,
+    /// 日历标识（[`CalendarInfo::id`]）；邮箱还没有同步过日历列表时为 None，写入默认日历。
+    pub id: Option<String>,
+    pub name: String,
+}
+
+impl Target {
+    pub fn is(&self, source: usize, calendar: Option<&str>) -> bool {
+        self.calendar.index == source && self.id.as_deref() == calendar
+    }
+}
+
+/// 各邮箱中可以写入、且选择同步的日历（每个邮箱主日历在前）。`infos` 给出邮箱的日历列表，
+/// 为空（还没有同步过）时给出默认日历。
+pub fn targets_from(
+    calendars: &[Calendar],
+    infos: impl Fn(&Calendar) -> Vec<CalendarInfo>,
+) -> Vec<Target> {
+    let mut list = Vec::new();
+    for c in calendars {
+        let known = infos(c);
+        if known.is_empty() {
+            list.push(Target {
+                calendar: c.clone(),
+                id: None,
+                name: tr("默认日历", "Default calendar").into(),
+            });
+            continue;
+        }
+        let choice = load_choice(&c.dir, c.account.address());
+        list.extend(
+            known
+                .into_iter()
+                .filter(|i| i.writable && choice.syncs(&i.id))
+                .map(|i| Target {
+                    calendar: c.clone(),
+                    id: Some(i.id),
+                    name: i.name,
+                }),
+        );
+    }
+    list
+}
+
+/// 同 [`targets_from`]，日历列表取各邮箱目录中的缓存。
+pub fn targets(calendars: &[Calendar]) -> Vec<Target> {
+    targets_from(calendars, |c| {
+        load_cache(&c.dir, c.account.address())
+            .ok()
+            .flatten()
+            .map(|cache| cache.calendars)
+            .unwrap_or_default()
+    })
+}
+
+/// 事件所在的日历；较早的缓存中没有记日历，按主日历理解。
+pub fn calendar_of<'a>(
+    infos: &'a [CalendarInfo],
+    event: &CalendarEvent,
+) -> Option<&'a CalendarInfo> {
+    if event.calendar.is_empty() {
+        infos.iter().find(|i| i.primary)
+    } else {
+        infos.iter().find(|i| i.id == event.calendar)
+    }
+}
+
 /// 一个可以读写日历的邮箱：Outlook，或用 Google 登录（不是应用专用密码）的 Gmail。
 #[derive(Clone, PartialEq, Debug)]
 pub struct Calendar {
@@ -207,27 +283,38 @@ pub fn writable(sources: &[Source]) -> Vec<Calendar> {
         .collect()
 }
 
-/// 读取一段时间：缓存覆盖时用缓存，否则向服务器读取（只用已保存的登录）。
-fn load_range(calendar: &Calendar, managed: bool, from: i64, to: i64) -> (Loaded, Option<i64>) {
+/// 读取一段时间：缓存覆盖时用缓存，否则向服务器读取（只用已保存的登录）。只含选择同步的日历。
+fn load_range(calendar: &Calendar, managed: bool, from: i64, to: i64) -> MailboxLoad {
     let address = calendar.account.address();
-    match load_cache(&calendar.dir, address) {
+    let cache = load_cache(&calendar.dir, address);
+    let infos = match &cache {
+        Ok(Some(cache)) => cache.calendars.clone(),
+        _ => Vec::new(),
+    };
+    match cache {
         Ok(Some(cache)) if cache.covers(from, to) => {
+            let choice = load_choice(&calendar.dir, address);
             return (
-                Ok(cache.between(from, to).cloned().collect()),
+                Ok(cache
+                    .between(from, to)
+                    .filter(|e| e.calendar.is_empty() || choice.syncs(&e.calendar))
+                    .cloned()
+                    .collect()),
                 Some(cache.fetched_at),
+                infos,
             );
         }
-        Err(e) => return (Err(e.to_string()), None),
+        Err(e) => return (Err(e.to_string()), None, infos),
         _ => {}
     }
     let credentials = mail_sync::credentials::KeyringStore::for_desktop_account(managed);
     let result = calendar
         .account
         .connection(credentials, LoginMode::SavedOnly)
-        .and_then(|mut c| c.calendar(from, to))
+        .and_then(|mut c| c.calendar(&calendar.dir, from, to))
         .map(Option::unwrap_or_default)
         .map_err(|e| e.to_string());
-    (result, None)
+    (result, None, infos)
 }
 
 /// 重新读取缓存范围（“刷新”按钮）。
@@ -276,8 +363,8 @@ pub fn CalendarView(
     let mut reload = use_signal(|| 0u64);
     let mut busy = use_signal(|| false);
     let mut refresh_errors = use_signal(Vec::<String>::new);
-    // 来源序号 → (这个月的事件或错误, 缓存时间)。
-    let mut loaded = use_signal(|| None::<BTreeMap<usize, (Loaded, Option<i64>)>>);
+    // 来源序号 → (这个月的事件或错误, 缓存时间, 日历列表)。
+    let mut loaded = use_signal(|| None::<BTreeMap<usize, MailboxLoad>>);
     // 打开中的新建或修改弹窗。
     let mut editor = use_signal(|| None::<Draft>);
     // 等待确认删除的日程 (来源序号, 标识)，以及正在删除的那项。
@@ -300,8 +387,8 @@ pub fn CalendarView(
         });
     let calendars_key = calendars.clone();
     use_effect(use_reactive!(|(revision, calendars_key)| {
-        // 同步（revision）、刷新或翻页后重新读取。
-        let _ = (revision, reload(), offset());
+        // 同步（revision）、刷新、翻页或改了要同步的日历后重新读取。
+        let _ = (revision, reload(), offset(), CHOICE_REVISION());
         let Month { from, to, .. } =
             Month::new(&TimeZone::system(), Zoned::now().date(), *offset.peek());
         loaded.set(None);
@@ -367,8 +454,11 @@ pub fn CalendarView(
         .map(|e| t!("刷新失败 · {e}", "Refresh failed · {e}"))
         .collect();
     let mut fetched_at: Option<i64> = None;
+    // 来源序号 → 日历列表。
+    let mut infos: BTreeMap<usize, Vec<CalendarInfo>> = BTreeMap::new();
     if let Some(state) = &state {
-        for (index, (result, cached)) in state {
+        for (index, (result, cached, known)) in state {
+            infos.insert(*index, known.clone());
             match result {
                 Ok(list) => events.extend(list.iter().cloned().map(|e| (*index, e))),
                 Err(e) => {
@@ -386,18 +476,22 @@ pub fn CalendarView(
     }
     let title = dates::month_title(month.first);
     let detail = on_day(&tz, selected, &events);
-    let can_write = !calendars.is_empty();
-    // 新建时默认写入哪个日历：选中日期里最先出现的邮箱，否则第一个。
-    let default_source = detail
+    let targets = targets_from(&calendars, |c| {
+        infos.get(&c.index).cloned().unwrap_or_default()
+    });
+    let can_write = !targets.is_empty();
+    // 新建时默认写入哪个日历：选中日期里最先出现的邮箱的主日历，否则第一个。
+    let default_target = detail
         .first()
-        .map(|(index, _)| *index)
-        .filter(|i| calendars.iter().any(|c| c.index == *i))
-        .or(calendars.first().map(|c| c.index))
-        .unwrap_or(0);
-    let mut new_event = move |date: Date| {
+        .and_then(|(index, _)| targets.iter().find(|t| t.calendar.index == *index))
+        .or(targets.first())
+        .map(|t| (t.calendar.index, t.id.clone()))
+        .unwrap_or((0, None));
+    let new_event = use_callback(move |date: Date| {
         action_error.set(None);
-        editor.set(Some(Draft::new(default_source, date, &Zoned::now())));
-    };
+        let (source, calendar) = default_target.clone();
+        editor.set(Some(Draft::new(source, calendar, date, &Zoned::now())));
+    });
     let mut open_editor = move |source: usize, event: &CalendarEvent| {
         menu.set(None);
         action_error.set(None);
@@ -437,7 +531,7 @@ pub fn CalendarView(
                     button { class: "ghost small", onclick: move |_| { offset += 1; picked.set(None); }, {tr("下个月", "Next month")} }
                     if can_write {
                         button { class: "primary small", disabled: editor().is_some(),
-                            onclick: move |_| new_event(selected),
+                            onclick: move |_| new_event.call(selected),
                             crate::icons::Glyph { icon: crate::icons::Icon::Plus }
                             {tr("新建日程", "New event")} }
                     }
@@ -449,7 +543,7 @@ pub fn CalendarView(
             }
             if let Some(draft) = editor() {
                 crate::calendar_edit::EventEditor {
-                    draft, calendars: calendars.clone(), labels: labels.clone(), managed,
+                    draft, targets: targets.clone(), labels: labels.clone(), managed,
                     on_saved: move |_| { editor.set(None); reload += 1; },
                     on_close: move |_| editor.set(None),
                 }
@@ -521,7 +615,7 @@ pub fn CalendarView(
                                 if selected == today { span { class: "tag", {tr("今天", "Today")} } }
                                 span { class: "spacer" }
                                 if can_write {
-                                    button { class: "ghost small", r#type: "button", onclick: move |_| new_event(selected),
+                                    button { class: "ghost small", r#type: "button", onclick: move |_| new_event.call(selected),
                                         title: t!("在 {} 新建日程", "New event on {}", dates::month_day(selected)),
                                         crate::icons::Glyph { icon: crate::icons::Icon::Plus }
                                         {tr("新建", "New")} }
@@ -532,7 +626,9 @@ pub fn CalendarView(
                             }
                             for (index, event) in detail {
                                 {
-                                let writable = calendars.iter().any(|c| c.index == *index);
+                                // 只读日历（例如订阅的节假日）中的日程不能修改或删除。
+                                let writable = calendars.iter().any(|c| c.index == *index)
+                                    && infos.get(index).and_then(|list| calendar_of(list, event)).is_none_or(|i| i.writable);
                                 let mut class = String::from(match (event.cancelled, is_past(event, now, today)) {
                                     (true, _) => "calendar-event cancelled",
                                     (false, true) => "calendar-event past",
@@ -571,6 +667,12 @@ pub fn CalendarView(
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
                                         if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
+                                        if let Some(info) = infos.get(index).filter(|list| list.len() > 1).and_then(|list| calendar_of(list, event)) {
+                                            div { class: "meta calendar-name",
+                                                if !info.color.is_empty() { span { class: "calendar-swatch", style: format!("background:{}", info.color), aria_hidden: "true" } }
+                                                {t!("日历：{}", "Calendar: {}", info.name)}
+                                            }
+                                        }
                                         {
                                             let key = (*index, event.id.clone());
                                             let is_deleting = deleting() == Some(key.clone());
@@ -661,6 +763,7 @@ mod tests {
                 organizer: String::new(),
                 show_as: String::new(),
                 cancelled: false,
+                calendar: String::new(),
             },
         )
     }
