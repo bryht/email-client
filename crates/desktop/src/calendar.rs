@@ -547,13 +547,6 @@ pub fn CalendarView(
                 if calendars.is_empty() {
                     if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
-                    if !colors.is_empty() {
-                        div { class: "calendar-legend", aria_label: tr("账户颜色", "Account colors"),
-                            for mark in calendars.iter().filter_map(|c| labels.get(c.index)) {
-                                crate::account_view::AccountTag { key: "{mark.address}", mark: mark.clone(), full: true }
-                            }
-                        }
-                    }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
@@ -618,11 +611,11 @@ pub fn CalendarView(
                             }
                             for (index, event) in detail {
                                 div { key: "{index}:{event.id}",
-                                    class: match (event.cancelled, is_past(event, now, today)) {
-                                        (true, _) => "calendar-event cancelled",
-                                        (false, true) => "calendar-event past",
-                                        (false, false) => "calendar-event",
-                                    },
+                                    class: format!("calendar-event{}{}",
+                                        if event.cancelled { " cancelled" } else if is_past(event, now, today) { " past" } else { "" },
+                                        if colors.contains_key(index) { " tinted" } else { "" }),
+                                    style: colors.get(index).map(|c| tint(c)),
+                                    title: labels.get(*index).filter(|_| colors.contains_key(index)).map(|mark| mark.address.clone()),
                                     div { class: "calendar-time", "{span(event, selected)}" }
                                     div { class: "calendar-text",
                                         div { class: "calendar-subject",
@@ -633,7 +626,6 @@ pub fn CalendarView(
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
-                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
                                         if let Some(info) = infos.get(index).filter(|list| list.len() > 1).and_then(|list| calendar_of(list, event)) {
                                             div { class: "meta calendar-name",
                                                 if !info.color.is_empty() { span { class: "calendar-swatch", style: format!("background:{}", info.color), aria_hidden: "true" } }
