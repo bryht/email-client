@@ -45,6 +45,8 @@ pub enum Icon {
     Bolt,
     /// 键盘快捷键。
     Keyboard,
+    /// 切换纯文本 / 原格式显示。
+    PlainText,
 }
 
 impl Icon {
@@ -102,6 +104,7 @@ impl Icon {
             Icon::Keyboard => {
                 r#"<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6"/>"#
             }
+            Icon::PlainText => r#"<path d="M5 6.5h14M5 11h14M5 15.5h9M5 20h6"/>"#,
             Icon::Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
             Icon::Key => {
                 r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>"#
