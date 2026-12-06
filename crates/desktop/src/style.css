@@ -543,6 +543,12 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .calendar-chip.cancelled { text-decoration: line-through; color: var(--muted); }
 .calendar-chip-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
 .calendar-cell.outside .calendar-chip { opacity: 0.7; }
+/* 已经过去的日期和日程：底色、日期和文字都调淡；今天的数字仍保持强调色。 */
+.calendar-cell.past { background: var(--panel-2); }
+.calendar-cell.past:hover { background: var(--hover); }
+.calendar-cell.past .calendar-day-number { color: var(--faint); font-weight: 500; }
+.calendar-chip.past { opacity: 0.55; }
+.calendar-cell.outside .calendar-chip.past { opacity: 0.45; }
 .calendar-chip.tinted { box-shadow: inset 3px 0 0 var(--cal); padding-left: 7px; }
 .calendar-chip.tinted.all-day { background: var(--cal-soft); color: var(--text); }
 .calendar-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
@@ -556,6 +562,10 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .calendar-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .calendar-subject { font-weight: 600; }
 .calendar-event.cancelled .calendar-subject { text-decoration: line-through; color: var(--muted); }
+.calendar-day.past .calendar-date > span:not(.calendar-weekday) { color: var(--muted); }
+.calendar-event.past .calendar-time, .calendar-event.past .calendar-text > .meta { color: var(--faint); }
+.calendar-event.past .calendar-subject { color: var(--muted); font-weight: 500; }
+.calendar-event.past .tag { color: var(--faint); }
 .calendar-date .spacer { min-width: 0; }
 .calendar-date .ghost.small, .calendar-nav .primary.small { align-self: center; }
 .primary.small, .danger-button.small { height: 26px; padding: 0 9px; font-size: 12px; gap: 4px; }

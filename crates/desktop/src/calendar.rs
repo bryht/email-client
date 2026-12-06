@@ -114,8 +114,18 @@ fn short_time(event: &CalendarEvent, date: Date) -> String {
     }
 }
 
-/// 月表格里事件条的样式：已取消、全天或普通；`tinted` 时按账户颜色标出。
-fn chip_class(event: &CalendarEvent, tinted: bool) -> String {
+/// 日程是否已经结束：全天事件在结束日期（不含）到来时，即最后一天过完；定时事件在结束时刻之后。
+/// `now` 是当前 UTC 秒，`today` 是本地今天的日期。
+fn is_past(event: &CalendarEvent, now: i64, today: Date) -> bool {
+    if event.all_day {
+        event.end.max(event.start + 1) <= utc_day(today)
+    } else {
+        event.end.max(event.start) <= now
+    }
+}
+
+/// 月表格里事件条的样式：已取消、全天或普通；`tinted` 时按账户颜色标出，`past` 时淡化表示已经过去。
+fn chip_class(event: &CalendarEvent, tinted: bool, past: bool) -> String {
     let mut class = String::from("calendar-chip");
     if event.cancelled {
         class.push_str(" cancelled");
@@ -124,6 +134,9 @@ fn chip_class(event: &CalendarEvent, tinted: bool) -> String {
     }
     if tinted {
         class.push_str(" tinted");
+    }
+    if past {
+        class.push_str(" past");
     }
     class
 }
@@ -272,7 +285,9 @@ pub fn CalendarView(
     let mut deleting = use_signal(|| None::<(usize, String)>);
     let mut action_error = use_signal(|| None::<String>);
     let tz = TimeZone::system();
-    let today = Zoned::now().date();
+    let now = Zoned::now();
+    let today = now.date();
+    let now = now.timestamp().as_second();
     let month = Month::new(&tz, today, offset());
     let selected = picked()
         .filter(|d| month.contains(*d))
@@ -462,6 +477,7 @@ pub fn CalendarView(
                                     let mut class = String::from("calendar-cell");
                                     if !month.contains(date) { class.push_str(" outside"); }
                                     if date == today { class.push_str(" today"); }
+                                    if date < today { class.push_str(" past"); }
                                     if date == selected { class.push_str(" selected"); }
                                     let label = t!("{}，{} 项安排", "{}, {} events", dates::month_day(date), list.len());
                                     rsx! {
@@ -474,7 +490,7 @@ pub fn CalendarView(
                                             },
                                             span { class: "calendar-day-number", "{date.day()}" }
                                             for (index, event) in list.iter().take(CELL_EVENTS) {
-                                                span { key: "{index}:{event.id}", class: chip_class(event, colors.contains_key(index)),
+                                                span { key: "{index}:{event.id}", class: chip_class(event, colors.contains_key(index), is_past(event, now, today)),
                                                     style: colors.get(index).map(|c| tint(c)),
                                                     title: match labels.get(*index).filter(|_| colors.contains_key(index)) {
                                                         Some(mark) => format!("{} {} · {}", span(event, date), event.subject, mark.name),
@@ -490,7 +506,7 @@ pub fn CalendarView(
                                 }
                             }
                         }
-                        div { class: if selected == today { "calendar-day today" } else { "calendar-day" },
+                        div { class: if selected == today { "calendar-day today" } else if selected < today { "calendar-day past" } else { "calendar-day" },
                             div { class: "calendar-date",
                                 span { class: "calendar-weekday", {dates::weekday(selected)} }
                                 span { {dates::month_day(selected)} }
@@ -507,12 +523,18 @@ pub fn CalendarView(
                                 div { class: "calendar-empty", {tr("没有安排", "No events")} }
                             }
                             for (index, event) in detail {
-                                div { key: "{index}:{event.id}", class: if event.cancelled { "calendar-event cancelled" } else { "calendar-event" },
+                                div { key: "{index}:{event.id}",
+                                    class: match (event.cancelled, is_past(event, now, today)) {
+                                        (true, _) => "calendar-event cancelled",
+                                        (false, true) => "calendar-event past",
+                                        (false, false) => "calendar-event",
+                                    },
                                     div { class: "calendar-time", "{span(event, selected)}" }
                                     div { class: "calendar-text",
                                         div { class: "calendar-subject",
                                             "{event.subject}"
                                             if event.cancelled { span { class: "tag", {tr("已取消", "Cancelled")} } }
+                                            else if is_past(event, now, today) { span { class: "tag", {tr("已结束", "Ended")} } }
                                             if let Some(tag) = show_as(&event.show_as) { span { class: "tag", "{tag}" } }
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
@@ -645,6 +667,25 @@ mod tests {
         // 只有一个邮箱时没有标记，也就不分颜色。
         assert!(account_colors(&[], &[0, 1]).is_empty());
         assert_eq!(tint("#2f6fde"), "--cal: #2f6fde; --cal-soft: #2f6fde29");
+    }
+
+    #[test]
+    fn events_are_past_once_they_end() {
+        let today = date(2026, 12, 3);
+        let at = |d: i8, h: i64| utc_day(date(2026, 12, d)) + h * 3600;
+        let now = at(3, 4);
+        let past = |e: &(usize, CalendarEvent)| is_past(&e.1, now, today);
+        // 定时事件：结束时刻已过才算过去，进行中的不算。
+        assert!(past(&event("done", at(3, 1), at(3, 2), false)));
+        assert!(past(&event("just ended", at(3, 3), at(3, 4), false)));
+        assert!(!past(&event("ongoing", at(3, 3), at(3, 5), false)));
+        assert!(!past(&event("later", at(3, 6), at(3, 7), false)));
+        // 没有时长的事件在开始时刻之后算过去。
+        assert!(past(&event("instant", at(3, 1), at(3, 1), false)));
+        // 全天事件：最后一天过完才算过去，今天的不算。
+        assert!(past(&event("yesterday", at(2, 0), at(3, 0), true)));
+        assert!(!past(&event("today", at(3, 0), at(4, 0), true)));
+        assert!(!past(&event("spans today", at(1, 0), at(4, 0), true)));
     }
 
     #[test]
