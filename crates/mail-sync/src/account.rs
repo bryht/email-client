@@ -649,34 +649,93 @@ impl SyncConnection<'_> {
         }
     }
 
-    /// 读取 Outlook 日历或 Google 账号下的全部日历；应用专用密码只能访问邮件。
-    pub fn calendar(
+    /// 账号下的全部日历（主日历在前）；应用专用密码账号只能访问邮件，返回 None。
+    pub fn calendar_list(
         &mut self,
-        from: i64,
-        to: i64,
-    ) -> Result<Option<Vec<crate::calendar::CalendarEvent>>, SyncError> {
+    ) -> Result<Option<Vec<crate::calendar::CalendarInfo>>, SyncError> {
         match &mut self.provider {
             Provider::Gmail(config) => config
                 .google_tokens
                 .as_ref()
-                .map(|tokens| crate::google::calendar(tokens, from, to))
+                .map(crate::google::calendar_list)
                 .transpose(),
-            Provider::Outlook(client) => client.calendar_view(from, to).map(Some),
+            Provider::Outlook(client) => client.calendars().map(Some),
+        }
+    }
+
+    /// 读取用户选择同步的那些日历（见 [`crate::calendar::load_choice`]）中 `[from, to)` 内的事件。
+    /// 日历列表取邮箱目录中缓存的那份，没有时向服务器读取。应用专用密码账号返回 None。
+    pub fn calendar(
+        &mut self,
+        dir: &Path,
+        from: i64,
+        to: i64,
+    ) -> Result<Option<Vec<crate::calendar::CalendarEvent>>, SyncError> {
+        let cached = crate::calendar::load_cache(dir, self.account.address())
+            .ok()
+            .flatten()
+            .map(|c| c.calendars)
+            .filter(|list| !list.is_empty());
+        let list = match cached {
+            Some(list) => list,
+            None => match self.calendar_list()? {
+                Some(list) => list,
+                None => return Ok(None),
+            },
+        };
+        self.read_calendars(dir, &list, from, to).map(Some)
+    }
+
+    fn read_calendars(
+        &mut self,
+        dir: &Path,
+        list: &[crate::calendar::CalendarInfo],
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<crate::calendar::CalendarEvent>, SyncError> {
+        let choice = crate::calendar::load_choice(dir, self.account.address());
+        let ids: Vec<String> = list
+            .iter()
+            .filter(|c| choice.syncs(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        match &mut self.provider {
+            Provider::Gmail(config) => match &config.google_tokens {
+                Some(tokens) => crate::google::calendar(tokens, &ids, from, to),
+                None => Ok(Vec::new()),
+            },
+            Provider::Outlook(client) => {
+                let mut events = Vec::new();
+                for id in &ids {
+                    match client.calendar_view_in(Some(id), from, to) {
+                        Ok(found) => events.extend(found),
+                        Err(SyncError::Auth(e)) => return Err(SyncError::Auth(e)),
+                        // 共享给我的日历读取失败时不影响其他日历；默认日历失败则报告。
+                        Err(e) if list.iter().any(|c| c.primary && &c.id == id) => {
+                            return Err(e);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                events.sort_by_key(|e| (e.start, e.end));
+                Ok(events)
+            }
         }
     }
 
     /// 把一项日程直接加入账号日历，并更新邮箱目录中的日历缓存。
-    /// Outlook 写入默认日历，Google 登录的 Gmail 写入主日历；应用专用密码账号返回 None，
-    /// 由调用方改用 `.ics` 文件。
+    /// `calendar` 为 [`crate::calendar::CalendarInfo::id`]，None 时 Outlook 写入默认日历、
+    /// Google 登录的 Gmail 写入主日历；应用专用密码账号返回 None，由调用方改用 `.ics` 文件。
     pub fn add_event(
         &mut self,
         dir: &Path,
+        calendar: Option<&str>,
         event: &crate::calendar::NewEvent,
     ) -> Result<Option<crate::calendar::CalendarEvent>, SyncError> {
         let created = match &mut self.provider {
-            Provider::Outlook(client) => client.create_event(event)?,
+            Provider::Outlook(client) => client.create_event(calendar, event)?,
             Provider::Gmail(config) => match &config.google_tokens {
-                Some(tokens) => crate::google::create_event(tokens, event)?,
+                Some(tokens) => crate::google::create_event(tokens, calendar, event)?,
                 None => return Ok(None),
             },
         };
@@ -692,13 +751,20 @@ impl SyncConnection<'_> {
         id: &str,
         event: &crate::calendar::NewEvent,
     ) -> Result<crate::calendar::CalendarEvent, SyncError> {
-        let saved = match &mut self.provider {
+        let mut saved = match &mut self.provider {
             Provider::Outlook(client) => client.update_event(id, event)?,
             Provider::Gmail(config) => match &config.google_tokens {
                 Some(tokens) => crate::google::update_event(tokens, id, event)?,
                 None => return Err(no_calendar()),
             },
         };
+        // Outlook 的响应不注明所在日历：沿用缓存中原来的。
+        if saved.calendar.is_empty()
+            && let Ok(Some(cache)) = crate::calendar::load_cache(dir, self.account.address())
+            && let Some(old) = cache.events.iter().find(|e| e.id == id)
+        {
+            saved.calendar.clone_from(&old.calendar);
+        }
         let _ = crate::calendar::replace_cached(
             dir,
             self.account.address(),
@@ -721,7 +787,8 @@ impl SyncConnection<'_> {
         Ok(())
     }
 
-    /// 刷新邮箱目录中的日历缓存（默认范围）。应用专用密码账号跳过。
+    /// 刷新邮箱目录中的日历缓存（默认范围）：重新读取日历列表，只读取选择同步的日历。
+    /// 应用专用密码账号跳过。
     pub fn sync_calendar(
         &mut self,
         dir: &Path,
@@ -729,15 +796,17 @@ impl SyncConnection<'_> {
         use crate::calendar::{CalendarCache, default_window, now, save_cache};
         let fetched_at = now();
         let (from, to) = default_window(fetched_at);
-        let Some(events) = self.calendar(from, to)? else {
+        let Some(calendars) = self.calendar_list()? else {
             return Ok(None);
         };
+        let events = self.read_calendars(dir, &calendars, from, to)?;
         let cache = CalendarCache {
             account: self.account.address().to_owned(),
             from,
             to,
             fetched_at,
             events,
+            calendars,
         };
         save_cache(dir, &cache)?;
         Ok(Some(cache))

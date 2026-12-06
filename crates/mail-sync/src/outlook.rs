@@ -20,8 +20,8 @@ fn message_path_id(id: &str) -> percent_encoding::PercentEncode<'_> {
 fn calendar_write_denied() -> SyncError {
     SyncError::Auth(
         mail_core::i18n::tr(
-            "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
-            "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
+            "无法写入这个日历：日历可能是只读的，或账号尚未授权写入日历。需要时请在“设置 › 邮箱账号”中重新连接",
+            "Can't write to this calendar. It may be read-only, or the account hasn't allowed calendar changes yet. Reconnect it in Settings › Mail accounts to allow them",
         )
         .into(),
     )
@@ -269,49 +269,95 @@ impl OutlookClient {
         }
     }
 
-    /// 读取 `[from, to)` 内的日历事件（展开重复事件），按开始时间排序。
+    /// 账号下的全部日历（默认日历在前）。令牌没有日历权限时返回提示重新连接的错误。
+    pub fn calendars(&mut self) -> Result<Vec<crate::calendar::CalendarInfo>, SyncError> {
+        let mut url = format!(
+            "{}/v1.0/me/calendars?$select=id,name,hexColor,canEdit,isDefaultCalendar",
+            self.config.graph
+        );
+        let mut list = Vec::new();
+        loop {
+            let page = self.calendar_page(&url)?;
+            list.extend(
+                page["value"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(crate::calendar::parse_graph_calendar),
+            );
+            match page["@odata.nextLink"].as_str() {
+                Some(next) => url = next.to_owned(),
+                None => break,
+            }
+        }
+        list.sort_by_key(|c| !c.primary);
+        Ok(list)
+    }
+
+    /// 读取日历的一页；401/403 视为没有日历权限。
+    fn calendar_page(&mut self, url: &str) -> Result<Value, SyncError> {
+        let mut res = self.get(url)?;
+        let status = res.status().as_u16();
+        let page: Value = res
+            .body_mut()
+            .read_json()
+            .map_err(|e| SyncError::Protocol(e.to_string()))?;
+        match status {
+            200 => Ok(page),
+            401 | 403 => Err(SyncError::Auth(
+                mail_core::i18n::tr("此账号尚未授权读取日历，请在“设置 › 邮箱账号”中重新连接", "This account hasn't allowed calendar access yet. Reconnect it in Settings › Mail accounts").into(),
+            )),
+            _ => {
+                let code = page["error"]["code"].as_str().unwrap_or("unknown");
+                Err(SyncError::Protocol(mail_core::t!(
+                    "读取日历失败（HTTP {status}：{code}）",
+                    "Could not read the calendar (HTTP {status}: {code})"
+                )))
+            }
+        }
+    }
+
+    /// 读取默认日历中 `[from, to)` 内的事件（展开重复事件），按开始时间排序。
     /// 令牌没有日历权限时返回提示重新连接的错误。
     pub fn calendar_view(
         &mut self,
         from: i64,
         to: i64,
     ) -> Result<Vec<crate::calendar::CalendarEvent>, SyncError> {
+        self.calendar_view_in(None, from, to)
+    }
+
+    /// 读取某个日历（None 为默认日历）中 `[from, to)` 内的事件，记下所在日历。
+    pub fn calendar_view_in(
+        &mut self,
+        calendar: Option<&str>,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<crate::calendar::CalendarEvent>, SyncError> {
         use crate::calendar::{iso, parse_event};
+        let path = match calendar {
+            Some(id) => format!("me/calendars/{}/calendarView", message_path_id(id)),
+            None => "me/calendarView".to_owned(),
+        };
         let mut url = format!(
-            "{}/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$orderby=start/dateTime&$select=id,subject,start,end,isAllDay,location,organizer,showAs,isCancelled",
+            "{}/v1.0/{path}?startDateTime={}&endDateTime={}&$orderby=start/dateTime&$select=id,subject,start,end,isAllDay,location,organizer,showAs,isCancelled",
             self.config.graph,
             iso(from),
             iso(to)
         );
         let mut events = Vec::new();
         loop {
-            let mut res = self.get(&url)?;
-            let status = res.status().as_u16();
-            let page: Value = res
-                .body_mut()
-                .read_json()
-                .map_err(|e| SyncError::Protocol(e.to_string()))?;
-            match status {
-                200 => {}
-                401 | 403 => {
-                    return Err(SyncError::Auth(
-                        mail_core::i18n::tr("此账号尚未授权读取日历，请在“设置 › 邮箱账号”中重新连接", "This account hasn't allowed calendar access yet. Reconnect it in Settings › Mail accounts").into(),
-                    ));
-                }
-                _ => {
-                    let code = page["error"]["code"].as_str().unwrap_or("unknown");
-                    return Err(SyncError::Protocol(mail_core::t!(
-                        "读取日历失败（HTTP {status}：{code}）",
-                        "Could not read the calendar (HTTP {status}: {code})"
-                    )));
-                }
-            }
+            let page = self.calendar_page(&url)?;
             events.extend(
                 page["value"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(parse_event),
+                    .filter_map(parse_event)
+                    .map(|mut e| {
+                        e.calendar = calendar.unwrap_or_default().to_owned();
+                        e
+                    }),
             );
             match page["@odata.nextLink"].as_str() {
                 Some(next) => url = next.to_owned(),
@@ -364,14 +410,22 @@ impl OutlookClient {
         }
     }
 
-    /// 在默认日历中新建一项日程，返回服务端保存的事件。
+    /// 在某个日历（None 为默认日历）中新建一项日程，返回服务端保存的事件。
     /// 令牌没有写入日历的权限时返回提示重新连接的错误。
     pub fn create_event(
         &mut self,
+        calendar: Option<&str>,
         event: &crate::calendar::NewEvent,
     ) -> Result<crate::calendar::CalendarEvent, SyncError> {
         use crate::calendar::{CalendarEvent, graph_event, parse_event};
-        let url = format!("{}/v1.0/me/events", self.config.graph);
+        let url = match calendar {
+            Some(id) => format!(
+                "{}/v1.0/me/calendars/{}/events",
+                self.config.graph,
+                message_path_id(id)
+            ),
+            None => format!("{}/v1.0/me/events", self.config.graph),
+        };
         let (status, body) = self.call("POST", &url, Some(&graph_event(event)))?;
         match status {
             200 | 201 => {}
@@ -394,7 +448,7 @@ impl OutlookClient {
             )
         })?;
         // 正常情况下响应与请求同为 UTC；万一换了时区，就按请求的时间记录。
-        Ok(parse_event(&body).unwrap_or_else(|| CalendarEvent {
+        let mut created = parse_event(&body).unwrap_or_else(|| CalendarEvent {
             id: id.to_owned(),
             subject: event.subject.clone(),
             start: event.start,
@@ -404,7 +458,10 @@ impl OutlookClient {
             organizer: String::new(),
             show_as: String::new(),
             cancelled: false,
-        }))
+            calendar: String::new(),
+        });
+        created.calendar = calendar.unwrap_or_default().to_owned();
+        Ok(created)
     }
 
     /// 修改日历中的一项日程（主题、时间、地点），返回服务端保存的事件。
@@ -450,6 +507,7 @@ impl OutlookClient {
             organizer: String::new(),
             show_as: String::new(),
             cancelled: false,
+            calendar: String::new(),
         }))
     }
 
