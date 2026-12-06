@@ -38,6 +38,9 @@ const DOWNLOAD_PREFIXES: [&str; 2] = [
     "https://github.com/bryht/email-client/releases/download/",
     "https://github.com/bryht/parley/releases/download/",
 ];
+const INSTALLER_PREFIX: &str = "Parley-";
+const LEGACY_INSTALLER_PREFIX: &str = "Letterdesk-";
+const INSTALLER_SUFFIX: &str = "-x64-setup.exe";
 const SUMS: &str = "SHA256SUMS.txt";
 /// 启动后多久第一次检查，之后每隔多久检查一次。
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -90,14 +93,15 @@ fn dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("Letterdesk").join("updates"))
 }
 
-fn installer_name(version: &Version) -> String {
-    format!("Letterdesk-{version}-x64-setup.exe")
+fn installer_name(prefix: &str, version: &Version) -> String {
+    format!("{prefix}{version}{INSTALLER_SUFFIX}")
 }
 
 fn installer_version(name: &str) -> Option<Version> {
     let version = name
-        .strip_prefix("Letterdesk-")?
-        .strip_suffix("-x64-setup.exe")?;
+        .strip_prefix(INSTALLER_PREFIX)
+        .or_else(|| name.strip_prefix(LEGACY_INSTALLER_PREFIX))?
+        .strip_suffix(INSTALLER_SUFFIX)?;
     Version::parse(version).ok()
 }
 
@@ -363,16 +367,15 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
     if version <= *current || !version.pre.is_empty() {
         return Ok(None);
     }
-    let find = |name: &str| {
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| a.name == name)
-            .ok_or_else(|| t!("{} 中没有 {name}", "{} has no {name}", release.tag_name))?;
+    let find = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let checked_asset = |asset: Option<&Asset>, name: &str| {
+        let asset =
+            asset.ok_or_else(|| t!("{} 中没有 {name}", "{} has no {name}", release.tag_name))?;
         if !DOWNLOAD_PREFIXES
             .iter()
             .any(|&prefix| asset.browser_download_url.starts_with(prefix))
         {
+            let name = &asset.name;
             return Err(t!(
                 "{name} 的下载地址不在本仓库：{}",
                 "The download address for {name} is outside this repository: {}",
@@ -381,7 +384,11 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
         }
         Ok(asset.clone())
     };
-    let installer = find(&installer_name(&version))?;
+    let name = installer_name(INSTALLER_PREFIX, &version);
+    let installer = checked_asset(
+        find(&name).or_else(|| find(&installer_name(LEGACY_INSTALLER_PREFIX, &version))),
+        &name,
+    )?;
     if installer.size > MAX_INSTALLER {
         return Err(t!(
             "安装包过大：{} 字节",
@@ -390,7 +397,7 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
         ));
     }
     Ok(Some(Offer {
-        sums: find(SUMS)?,
+        sums: checked_asset(find(SUMS), SUMS)?,
         installer,
         version,
     }))
@@ -674,13 +681,31 @@ mod tests {
     }
 
     #[test]
+    fn prefers_parley_when_both_installer_names_are_published() {
+        let r = release(
+            "v0.2.0",
+            vec![
+                asset("Letterdesk-0.2.0-x64-setup.exe"),
+                asset("Parley-0.2.0-x64-setup.exe"),
+                asset(SUMS),
+            ],
+        );
+        let o = offer(&r, &v("0.1.0")).unwrap().unwrap();
+        assert_eq!(o.installer.name, "Parley-0.2.0-x64-setup.exe");
+    }
+
+    #[test]
     fn reads_checksums_written_by_the_release_workflow() {
         let hash = "ab".repeat(32);
-        let sums = format!("{hash}  Letterdesk-0.2.0-x64-setup.exe\r\n");
-        assert_eq!(
-            expected_sha256(&sums, "Letterdesk-0.2.0-x64-setup.exe"),
-            Some([0xab; 32])
+        let sums = format!(
+            "{hash}  Parley-0.2.0-x64-setup.exe\r\n{hash}  Letterdesk-0.2.0-x64-setup.exe\r\n"
         );
+        for name in [
+            "Parley-0.2.0-x64-setup.exe",
+            "Letterdesk-0.2.0-x64-setup.exe",
+        ] {
+            assert_eq!(expected_sha256(&sums, name), Some([0xab; 32]));
+        }
         assert_eq!(expected_sha256(&sums, "other.exe"), None);
         assert_eq!(
             expected_sha256(&format!("{hash} *a.exe"), "a.exe"),
@@ -706,7 +731,7 @@ mod tests {
         let touch = |name: &str| std::fs::write(dir.path().join(name), b"x").unwrap();
         touch("Letterdesk-0.1.0-x64-setup.exe"); // 当前版本：删除
         touch("Letterdesk-0.2.0-x64-setup.exe");
-        touch("Letterdesk-0.3.0-x64-setup.exe");
+        touch("Parley-0.3.0-x64-setup.exe");
         touch("Letterdesk-0.4.0-x64-setup.exe"); // 已尝试过：删除
         touch("Letterdesk-0.4.0-x64-setup.tried");
         touch("Letterdesk-0.5.0-x64-setup.part"); // 中断的下载：删除
@@ -715,7 +740,7 @@ mod tests {
         assert_eq!(ready.version, v("0.3.0"));
         assert_eq!(
             ready.installer,
-            dir.path().join("Letterdesk-0.3.0-x64-setup.exe")
+            dir.path().join("Parley-0.3.0-x64-setup.exe")
         );
         let mut left: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -726,7 +751,7 @@ mod tests {
             left,
             [
                 "Letterdesk-0.2.0-x64-setup.exe",
-                "Letterdesk-0.3.0-x64-setup.exe"
+                "Parley-0.3.0-x64-setup.exe"
             ]
         );
         // 下载 0.3.0 后只保留它；装上之后也删掉。

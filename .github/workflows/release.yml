@@ -154,7 +154,7 @@ jobs:
       - name: Smoke test install and uninstall
         shell: pwsh
         run: |
-          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $setup = Get-Item 'dist\Parley-${{ steps.version.outputs.version }}-x64-setup.exe'
           $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk'
           $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', "/DIR=$dir"
           if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
@@ -185,9 +185,14 @@ jobs:
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          $setup = Get-ChildItem dist\Letterdesk-*-x64-setup.exe | Select-Object -First 1
+          $setup = Get-Item "dist\Parley-$version-x64-setup.exe"
+          # 旧版自动更新按 Letterdesk 文件名查找，使用同一个已构建并按配置签名的安装包。
+          $legacyName = "Letterdesk-$version-x64-setup.exe"
+          Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $setup.DirectoryName $legacyName)
           $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash
-          "$($hash.ToLower())  $($setup.Name)" | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          @($setup.Name, $legacyName) | ForEach-Object {
+            "$($hash.ToLowerInvariant())  $_"
+          } | Out-File -Encoding ascii dist\SHA256SUMS.txt
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
           $manifests = & packaging\winget\render.ps1 -Version $version -InstallerUrl $url -InstallerSha256 $hash -OutDir target\winget
           Compress-Archive -Path "$manifests\*" -DestinationPath "dist\Letterdesk.Letterdesk-$version-winget.zip"
