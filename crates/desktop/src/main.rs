@@ -30,6 +30,7 @@ mod actions;
 mod ai_panel;
 mod ai_settings;
 mod calendar;
+mod calendar_edit;
 mod collection;
 mod composer;
 mod dates;
@@ -2211,6 +2212,8 @@ fn MailboxView(
                             account: session.peek().account.clone(),
                             mailbox_dir: session.peek().directory.clone(),
                             managed,
+                            calendars: calendar::writable(&all_sources.peek()),
+                            labels: source_labels.clone(),
                         }
                         actions::ActionResults {
                             message: current.clone(),
@@ -2219,6 +2222,8 @@ fn MailboxView(
                             account: session.peek().account.clone(),
                             mailbox_dir: session.peek().directory.clone(),
                             managed,
+                            calendars: calendar::writable(&all_sources.peek()),
+                            labels: source_labels.clone(),
                         }
                     }),
                     on_translate: move |i: usize| translate.call(i),

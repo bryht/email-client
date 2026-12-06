@@ -1,6 +1,8 @@
-//! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 和 Google 账号的日历事件，只读。
+//! Calendar 入口（PLAN 第 3 节）：按月显示 Outlook 和 Google 账号的日历事件，可以手动新建、修改和删除日程
+//! （表单见 [`crate::calendar_edit`]）。
 //! 同步时刷新的缓存覆盖本月和下个月（今天前 42 天到后 70 天）；翻到范围以外的月份时直接向 Graph 读取。
 use crate::accounts::Mark;
+use crate::calendar_edit::Draft;
 use crate::collection::Source;
 use crate::dates;
 use crate::lang::tr;
@@ -159,11 +161,37 @@ fn tint(color: &str) -> String {
 /// 一个邮箱在这个月表格范围内的事件，或读取失败的原因。
 type Loaded = Result<Vec<CalendarEvent>, String>;
 
-#[derive(Clone, PartialEq)]
-struct Calendar {
-    index: usize,
-    account: AccountConfig,
-    dir: std::path::PathBuf,
+/// 一个可以读写日历的邮箱：Outlook，或用 Google 登录（不是应用专用密码）的 Gmail。
+#[derive(Clone, PartialEq, Debug)]
+pub struct Calendar {
+    /// 来源邮箱序号。
+    pub index: usize,
+    pub account: AccountConfig,
+    pub dir: std::path::PathBuf,
+}
+
+/// 各来源邮箱中可以读写日历的那些（不论是否隐藏）。
+pub fn writable(sources: &[Source]) -> Vec<Calendar> {
+    sources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, s)| match (&s.account, &s.directory) {
+            (
+                Some(
+                    account @ (AccountConfig::Outlook { .. }
+                    | AccountConfig::Gmail {
+                        google_oauth: true, ..
+                    }),
+                ),
+                Some(dir),
+            ) => Some(Calendar {
+                index,
+                account: account.clone(),
+                dir: dir.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// 读取一段时间：缓存覆盖时用缓存，否则向服务器读取（只用已保存的登录）。
@@ -211,26 +239,9 @@ pub fn CalendarView(
     revision: u64,
     managed: bool,
 ) -> Element {
-    let calendars: Vec<Calendar> = sources
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| crate::collection::is_shown(&shown, *index))
-        .filter_map(|(index, s)| match (&s.account, &s.directory) {
-            (
-                Some(
-                    account @ (AccountConfig::Outlook { .. }
-                    | AccountConfig::Gmail {
-                        google_oauth: true, ..
-                    }),
-                ),
-                Some(dir),
-            ) => Some(Calendar {
-                index,
-                account: account.clone(),
-                dir: dir.clone(),
-            }),
-            _ => None,
-        })
+    let calendars: Vec<Calendar> = writable(&sources)
+        .into_iter()
+        .filter(|c| crate::collection::is_shown(&shown, c.index))
         .collect();
     let colors = account_colors(
         &labels,
@@ -254,6 +265,12 @@ pub fn CalendarView(
     let mut refresh_errors = use_signal(Vec::<String>::new);
     // 来源序号 → (这个月的事件或错误, 缓存时间)。
     let mut loaded = use_signal(|| None::<BTreeMap<usize, (Loaded, Option<i64>)>>);
+    // 打开中的新建或修改弹窗。
+    let mut editor = use_signal(|| None::<Draft>);
+    // 等待确认删除的日程 (来源序号, 标识)，以及正在删除的那项。
+    let mut confirm_delete = use_signal(|| None::<(usize, String)>);
+    let mut deleting = use_signal(|| None::<(usize, String)>);
+    let mut action_error = use_signal(|| None::<String>);
     let tz = TimeZone::system();
     let today = Zoned::now().date();
     let month = Month::new(&tz, today, offset());
@@ -347,8 +364,43 @@ pub fn CalendarView(
             }
         }
     }
+    if let Some(e) = action_error() {
+        errors.insert(0, e);
+    }
     let title = dates::month_title(month.first);
     let detail = on_day(&tz, selected, &events);
+    let can_write = !calendars.is_empty();
+    // 新建时默认写入哪个日历：选中日期里最先出现的邮箱，否则第一个。
+    let default_source = detail
+        .first()
+        .map(|(index, _)| *index)
+        .filter(|i| calendars.iter().any(|c| c.index == *i))
+        .or(calendars.first().map(|c| c.index))
+        .unwrap_or(0);
+    let mut new_event = move |date: Date| {
+        action_error.set(None);
+        editor.set(Some(Draft::new(default_source, date, &Zoned::now())));
+    };
+    let delete_list = calendars.clone();
+    let delete_event = use_callback(move |(index, id): (usize, String)| {
+        let Some(calendar) = delete_list.iter().find(|c| c.index == index).cloned() else {
+            return;
+        };
+        confirm_delete.set(None);
+        action_error.set(None);
+        deleting.set(Some((index, id.clone())));
+        spawn(async move {
+            let result = crate::calendar_edit::delete(calendar, managed, id).await;
+            deleting.set(None);
+            if let Err(e) = result {
+                action_error.set(Some(t!(
+                    "删除日程失败：{e}",
+                    "Could not delete the event: {e}"
+                )));
+            }
+            reload += 1;
+        });
+    });
     rsx! {
         section { class: "calendar", aria_label: tr("日历", "Calendar"),
             header { class: "mail-header calendar-header",
@@ -360,10 +412,23 @@ pub fn CalendarView(
                     button { class: "ghost small", onclick: move |_| { offset -= 1; picked.set(None); }, {tr("上个月", "Previous month")} }
                     button { class: "ghost small", disabled: offset() == 0, onclick: move |_| { offset.set(0); picked.set(None); }, {tr("本月", "This month")} }
                     button { class: "ghost small", onclick: move |_| { offset += 1; picked.set(None); }, {tr("下个月", "Next month")} }
+                    if can_write {
+                        button { class: "primary small", disabled: editor().is_some(),
+                            onclick: move |_| new_event(selected),
+                            crate::icons::Glyph { icon: crate::icons::Icon::Plus }
+                            {tr("新建日程", "New event")} }
+                    }
                     if !calendars.is_empty() {
                         button { class: "ghost small", disabled: busy(), onclick: on_refresh,
                             if busy() { {tr("正在刷新…", "Refreshing…")} } else { {tr("刷新", "Refresh")} } }
                     }
+                }
+            }
+            if let Some(draft) = editor() {
+                crate::calendar_edit::EventEditor {
+                    draft, calendars: calendars.clone(), labels: labels.clone(), managed,
+                    on_saved: move |_| { editor.set(None); reload += 1; },
+                    on_close: move |_| editor.set(None),
                 }
             }
             div { class: "calendar-body",
@@ -430,6 +495,13 @@ pub fn CalendarView(
                                 span { class: "calendar-weekday", {dates::weekday(selected)} }
                                 span { {dates::month_day(selected)} }
                                 if selected == today { span { class: "tag", {tr("今天", "Today")} } }
+                                span { class: "spacer" }
+                                if can_write {
+                                    button { class: "ghost small", r#type: "button", onclick: move |_| new_event(selected),
+                                        title: t!("在 {} 新建日程", "New event on {}", dates::month_day(selected)),
+                                        crate::icons::Glyph { icon: crate::icons::Icon::Plus }
+                                        {tr("新建", "New")} }
+                                }
                             }
                             if detail.is_empty() {
                                 div { class: "calendar-empty", {tr("没有安排", "No events")} }
@@ -446,6 +518,38 @@ pub fn CalendarView(
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
                                         if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
+                                        if calendars.iter().any(|c| c.index == *index) {
+                                            {
+                                                let key = (*index, event.id.clone());
+                                                let is_deleting = deleting() == Some(key.clone());
+                                                let confirming = confirm_delete() == Some(key.clone());
+                                                let (source, edit_event) = (*index, event.clone());
+                                                let delete_key = key.clone();
+                                                let ask_key = key.clone();
+                                                rsx! {
+                                                    div { class: "calendar-event-actions",
+                                                        if confirming {
+                                                            span { class: "ai-note", {tr("删除这项日程？", "Delete this event?")} }
+                                                            button { class: "danger-button small", r#type: "button",
+                                                                onclick: move |_| delete_event.call(delete_key.clone()),
+                                                                {tr("删除", "Delete")} }
+                                                            button { class: "ghost small", r#type: "button", onclick: move |_| confirm_delete.set(None),
+                                                                {tr("取消", "Cancel")} }
+                                                        } else {
+                                                            button { class: "ghost small", r#type: "button", disabled: is_deleting,
+                                                                onclick: move |_| {
+                                                                    action_error.set(None);
+                                                                    editor.set(Some(Draft::edit(source, &edit_event, &TimeZone::system())));
+                                                                },
+                                                                {tr("编辑", "Edit")} }
+                                                            button { class: "ghost small delete-trigger", r#type: "button", disabled: is_deleting || deleting().is_some(),
+                                                                onclick: move |_| confirm_delete.set(Some(ask_key.clone())),
+                                                                if is_deleting { {tr("正在删除…", "Deleting…")} } else { {tr("删除", "Delete")} } }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

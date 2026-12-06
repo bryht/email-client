@@ -226,6 +226,11 @@ pub struct AiPanelProps {
     pub mailbox_dir: Option<std::path::PathBuf>,
     #[props(default)]
     pub managed: bool,
+    /// 可以直接写入的各邮箱日历，供“加入日历”选择；默认是这封邮件所在的邮箱。
+    #[props(default)]
+    pub calendars: Vec<crate::calendar::Calendar>,
+    #[props(default)]
+    pub labels: Vec<crate::accounts::Mark>,
 }
 
 /// 一项日程“加入日历”的状态。
@@ -557,6 +562,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
                     EventCards {
                         events: a.events.clone(), email: email.read().clone(),
                         account: props.account.clone(), mailbox_dir: props.mailbox_dir.clone(), managed: props.managed,
+                        calendars: props.calendars.clone(), labels: props.labels.clone(),
                     }
                 }
                 for q in a.questions.clone() {
@@ -687,6 +693,30 @@ pub struct EventCardsProps {
     pub mailbox_dir: Option<std::path::PathBuf>,
     #[props(default)]
     pub managed: bool,
+    /// 可以直接写入的各邮箱日历；有两个及以上时可以选择加入哪一个。为空时只用来信所在的邮箱。
+    #[props(default)]
+    pub calendars: Vec<crate::calendar::Calendar>,
+    #[props(default)]
+    pub labels: Vec<crate::accounts::Mark>,
+}
+
+/// 上次选择加入的日历（邮箱地址），下次默认仍加入它。
+static LAST_CALENDAR: GlobalSignal<Option<String>> = Signal::global(|| None);
+
+/// 默认加入的日历：上次选择的，否则来信所在的邮箱，否则第一个。
+fn default_calendar(
+    options: &[crate::calendar::Calendar],
+    last: Option<&str>,
+    mail_account: Option<&str>,
+) -> Option<usize> {
+    let find = |address: &str| {
+        options
+            .iter()
+            .position(|c| c.account.address().eq_ignore_ascii_case(address))
+    };
+    last.and_then(find)
+        .or_else(|| mail_account.and_then(find))
+        .or((!options.is_empty()).then_some(0))
 }
 
 /// 一组日程卡片：换算后的时间、地点、原句，以及“加入日历”按钮。
@@ -701,18 +731,41 @@ pub fn EventCards(props: EventCardsProps) -> Element {
         added.set(Vec::new());
     }));
     // 能直接写入日历的账号；应用专用密码的 Gmail 账号只能导出 `.ics`。
-    let direct = match (&props.account, &props.mailbox_dir) {
-        (
-            Some(
-                a @ (mail_sync::account::AccountConfig::Outlook { .. }
-                | mail_sync::account::AccountConfig::Gmail {
-                    google_oauth: true, ..
-                }),
-            ),
-            Some(dir),
-        ) => Some((a.clone(), dir.clone())),
-        _ => None,
+    // 没有传入日历列表时，只看来信所在的邮箱。
+    let options: Vec<crate::calendar::Calendar> = if props.calendars.is_empty() {
+        match (&props.account, &props.mailbox_dir) {
+            (
+                Some(
+                    a @ (mail_sync::account::AccountConfig::Outlook { .. }
+                    | mail_sync::account::AccountConfig::Gmail {
+                        google_oauth: true, ..
+                    }),
+                ),
+                Some(dir),
+            ) => vec![crate::calendar::Calendar {
+                index: 0,
+                account: a.clone(),
+                dir: dir.clone(),
+            }],
+            _ => Vec::new(),
+        }
+    } else {
+        props.calendars.clone()
     };
+    let mail_address = props.account.as_ref().map(|a| a.address().to_owned());
+    let picked = default_calendar(
+        &options,
+        LAST_CALENDAR.read().as_deref(),
+        mail_address.as_deref(),
+    );
+    // 来信所在的邮箱不能直接写入日历，或可选的日历不止一个时，显示选择框。
+    let show_picker = options.len() > 1
+        || picked.is_some_and(|i| {
+            mail_address
+                .as_deref()
+                .is_none_or(|a| !options[i].account.address().eq_ignore_ascii_case(a))
+        });
+    let direct = picked.map(|i| (options[i].account.clone(), options[i].dir.clone()));
     let calendar_name = match &direct {
         Some((mail_sync::account::AccountConfig::Outlook { .. }, _)) => "Outlook",
         _ => "Google",
@@ -774,7 +827,29 @@ pub fn EventCards(props: EventCardsProps) -> Element {
     let tz = jiff::tz::TimeZone::system();
     let today = jiff::Zoned::now().date();
     let email_now = props.email.clone();
+    let pick_options = options.clone();
     rsx! {
+        if show_picker {
+            label { class: "event-calendar-pick",
+                span { {tr("加入日历：", "Add to calendar:")} }
+                select {
+                    aria_label: tr("加入哪个日历", "Calendar to add to"),
+                    disabled: added.read().iter().any(|(_, s)| *s == Added::Working),
+                    onchange: move |e| {
+                        let Ok(i) = e.value().parse::<usize>() else { return };
+                        if let Some(c) = pick_options.get(i) {
+                            *LAST_CALENDAR.write() = Some(c.account.address().to_owned());
+                            // 换了日历后可以再加入一次。
+                            added.set(Vec::new());
+                        }
+                    },
+                    for (i, c) in options.iter().enumerate() {
+                        option { key: "{i}", value: "{i}", selected: Some(i) == picked,
+                            {crate::calendar_edit::calendar_label(c, &props.labels)} }
+                    }
+                }
+            }
+        }
         for (i, p) in props.events.iter().enumerate() {
             if let Some(planned) = crate::event::plan(p, &email_now, &tz, today) {
                 {
@@ -840,4 +915,48 @@ async fn pause(ms: u32) {
         "await new Promise(r => setTimeout(r, {ms})); return 0;"
     ))
     .await;
+}
+
+#[cfg(test)]
+mod calendar_choice_tests {
+    use super::default_calendar;
+    use crate::calendar::Calendar;
+    use mail_sync::account::AccountConfig;
+
+    fn outlook(index: usize, address: &str) -> Calendar {
+        Calendar {
+            index,
+            account: AccountConfig::Outlook {
+                aliases: Vec::new(),
+                address: address.into(),
+                client_id: "id".into(),
+                base: None,
+                days: None,
+            },
+            dir: std::path::PathBuf::from(address),
+        }
+    }
+
+    #[test]
+    fn prefers_the_last_choice_then_the_mail_account_then_the_first() {
+        let options = [
+            outlook(0, "home@example.com"),
+            outlook(2, "work@example.com"),
+        ];
+        assert_eq!(default_calendar(&options, None, None), Some(0));
+        assert_eq!(
+            default_calendar(&options, None, Some("WORK@example.com")),
+            Some(1)
+        );
+        assert_eq!(
+            default_calendar(&options, Some("home@example.com"), Some("work@example.com")),
+            Some(0)
+        );
+        // 上次选择的邮箱已断开连接：退回来信所在的邮箱。
+        assert_eq!(
+            default_calendar(&options, Some("gone@example.com"), Some("work@example.com")),
+            Some(1)
+        );
+        assert_eq!(default_calendar(&[], Some("home@example.com"), None), None);
+    }
 }

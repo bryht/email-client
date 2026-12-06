@@ -250,6 +250,14 @@ impl Mailbox {
         }
     }
 
+    /// 删除一项日历事件；找不到时返回 false。
+    pub fn remove_event(&self, id: &str) -> bool {
+        let mut d = self.lock();
+        let before = d.events.len();
+        d.events.retain(|e| e.id != id);
+        d.events.len() != before
+    }
+
     pub fn events(&self) -> Vec<MockEvent> {
         self.lock().events.clone()
     }

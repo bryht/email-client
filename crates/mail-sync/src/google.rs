@@ -1,5 +1,6 @@
 //! Google desktop authorization, Gmail identity and calendars: reads every calendar in the
-//! account's calendar list and adds events from mail to the primary calendar.
+//! account's calendar list, adds events to the primary calendar, and updates or deletes events
+//! in the calendar they belong to.
 use crate::SyncError;
 use crate::account::GoogleClient;
 use crate::calendar::{CalendarEvent, NewEvent, iso};
@@ -380,13 +381,7 @@ fn create_event_at(
     event: &NewEvent,
 ) -> Result<CalendarEvent, SyncError> {
     if !granted(tokens, EVENTS_WRITE) {
-        return Err(SyncError::Auth(
-            tr(
-                "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
-                "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
-            )
-            .into(),
-        ));
+        return Err(write_denied());
     }
     let id = event_id(&event.uid);
     let body = google_event(event, &id);
@@ -418,6 +413,142 @@ fn create_event_at(
         show_as: String::new(),
         cancelled: false,
     }))
+}
+
+fn write_denied() -> SyncError {
+    SyncError::Auth(
+        tr(
+            "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
+            "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
+        )
+        .into(),
+    )
+}
+
+/// The calendar and event IDs behind a cached event ID: events outside `primary` are cached as
+/// `{calendar}/{event}` (see [`read_calendars`]), both percent-encoded for the URL.
+fn event_url(base: &str, id: &str) -> (String, Option<String>) {
+    let (calendar, event) = match id.split_once('/') {
+        Some((calendar, event)) => (calendar, event),
+        None => ("primary", id),
+    };
+    let encode = |s: &str| {
+        percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    (
+        format!(
+            "{base}/calendars/{}/events/{}",
+            encode(calendar),
+            encode(event)
+        ),
+        (calendar != "primary").then(|| calendar.to_owned()),
+    )
+}
+
+/// Changes the title, time and location of an event (notes only when given), in whichever
+/// calendar it belongs to. Returns the saved event under the same cached ID form.
+pub(crate) fn update_event(
+    tokens: &Tokens,
+    id: &str,
+    event: &NewEvent,
+) -> Result<CalendarEvent, SyncError> {
+    update_event_at(CALENDAR_API, tokens, id, event)
+}
+
+fn update_event_at(
+    base: &str,
+    tokens: &Tokens,
+    id: &str,
+    event: &NewEvent,
+) -> Result<CalendarEvent, SyncError> {
+    if !granted(tokens, EVENTS_WRITE) {
+        return Err(write_denied());
+    }
+    let (url, calendar) = event_url(base, id);
+    let mut body = google_event(event, "");
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("id");
+        fields.remove("status");
+    }
+    // An empty location clears the old one.
+    body["location"] = json!(event.location.trim());
+    let (status, reply) = send_json(ureq::patch(&url), &tokens.access_token, &body)?;
+    match status {
+        200..300 => {}
+        401 | 403 => {
+            let reason = reply["error"]["message"].as_str().unwrap_or("Forbidden");
+            return Err(SyncError::Protocol(mail_core::t!(
+                "无法修改这项日程（{reason}）。只读或订阅的日历不能修改",
+                "Could not change this event ({reason}). Read-only and subscribed calendars can't be changed"
+            )));
+        }
+        404 | 410 => {
+            return Err(SyncError::Protocol(
+                tr(
+                    "这项日程已不在日历中，请刷新后重试",
+                    "This event is no longer in the calendar. Refresh and try again",
+                )
+                .into(),
+            ));
+        }
+        _ => {
+            let reason = reply["error"]["message"].as_str().unwrap_or("Google API");
+            return Err(SyncError::Protocol(mail_core::t!(
+                "修改日程失败（HTTP {status}：{reason}）",
+                "Could not update the event (HTTP {status}: {reason})"
+            )));
+        }
+    }
+    let mut saved = parse_event(&reply).unwrap_or_else(|| CalendarEvent {
+        id: id.rsplit('/').next().unwrap_or(id).to_owned(),
+        subject: event.subject.clone(),
+        start: event.start,
+        end: event.end,
+        all_day: event.all_day,
+        location: event.location.clone(),
+        organizer: String::new(),
+        show_as: String::new(),
+        cancelled: false,
+    });
+    if let Some(calendar) = calendar {
+        saved.id = format!("{calendar}/{}", saved.id);
+    }
+    Ok(saved)
+}
+
+/// Deletes an event from the calendar it belongs to; one that is already gone counts as deleted.
+pub(crate) fn delete_event(tokens: &Tokens, id: &str) -> Result<(), SyncError> {
+    delete_event_at(CALENDAR_API, tokens, id)
+}
+
+fn delete_event_at(base: &str, tokens: &Tokens, id: &str) -> Result<(), SyncError> {
+    if !granted(tokens, EVENTS_WRITE) {
+        return Err(write_denied());
+    }
+    let (url, _) = event_url(base, id);
+    let mut res = ureq::delete(&url)
+        .header("Authorization", format!("Bearer {}", tokens.access_token))
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .call()
+        .map_err(|e| {
+            SyncError::Network(mail_core::t!(
+                "Google API 请求失败：{e}",
+                "Google API request failed: {e}"
+            ))
+        })?;
+    let status = res.status().as_u16();
+    if matches!(status, 200..300 | 404 | 410) {
+        return Ok(());
+    }
+    let reply: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+    let reason = reply["error"]["message"].as_str().unwrap_or("Google API");
+    Err(SyncError::Protocol(mail_core::t!(
+        "删除日程失败（HTTP {status}：{reason}）",
+        "Could not delete the event (HTTP {status}: {reason})"
+    )))
 }
 
 /// Google event IDs use base32hex (`0-9a-v`), 5 to 1024 characters: hex of the UID fits.
@@ -766,6 +897,91 @@ mod tests {
         old.scope = Some(format!("{MAIL} {EVENTS} {CALENDARS}"));
         assert!(matches!(
             create_event_at(&endpoint, &old, &event),
+            Err(SyncError::Auth(_))
+        ));
+    }
+
+    #[test]
+    fn updates_and_deletes_events_in_the_calendar_they_belong_to() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.server_addr());
+        let thread = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for step in 0..4 {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(8))
+                    .unwrap()
+                    .unwrap();
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                seen.push((
+                    request.method().to_string(),
+                    request.url().to_owned(),
+                    body.clone(),
+                ));
+                let (status, reply) = match step {
+                    0 => {
+                        let mut reply = body;
+                        reply["id"] = json!("ev1");
+                        (200, reply)
+                    }
+                    1 => (204, Value::Null),
+                    2 => (
+                        410,
+                        json!({"error":{"message":"Resource has been deleted"}}),
+                    ),
+                    _ => (403, json!({"error":{"message":"Forbidden"}})),
+                };
+                let text = if reply.is_null() {
+                    String::new()
+                } else {
+                    reply.to_string()
+                };
+                request
+                    .respond(Response::from_string(text).with_status_code(status))
+                    .unwrap();
+            }
+            seen
+        });
+        let start = 1_796_000_000 / 86_400 * 86_400 + 9 * 3600;
+        let event = NewEvent {
+            uid: String::new(),
+            subject: "Moved".into(),
+            start,
+            end: start + 3600,
+            all_day: false,
+            location: String::new(),
+            description: String::new(),
+        };
+        let team = "team@group.calendar.google.com";
+        let saved = update_event_at(&endpoint, &tokens(), &format!("{team}/ev1"), &event).unwrap();
+        assert_eq!(saved.id, format!("{team}/ev1"));
+        assert_eq!((saved.start, saved.end), (start, start + 3600));
+        delete_event_at(&endpoint, &tokens(), "ev2").unwrap();
+        // Already deleted elsewhere.
+        delete_event_at(&endpoint, &tokens(), "ev2").unwrap();
+        // A read-only calendar refuses changes.
+        let err = update_event_at(&endpoint, &tokens(), "holiday/ev3", &event).unwrap_err();
+        assert!(err.to_string().contains("Read-only"), "{err}");
+        let seen = thread.join().unwrap();
+        assert_eq!(seen[0].0, "PATCH");
+        assert_eq!(
+            seen[0].1,
+            "/calendars/team%40group%2Ecalendar%2Egoogle%2Ecom/events/ev1"
+        );
+        // Clears the location, keeps the notes, and never rewrites the ID or status.
+        assert_eq!(seen[0].2["location"], "");
+        assert!(seen[0].2.get("description").is_none());
+        assert!(seen[0].2.get("id").is_none() && seen[0].2.get("status").is_none());
+        assert_eq!(seen[1].0, "DELETE");
+        assert_eq!(seen[1].1, "/calendars/primary/events/ev2");
+        assert_eq!(seen[3].1, "/calendars/holiday/events/ev3");
+
+        let mut old = tokens();
+        old.scope = Some(format!("{MAIL} {EVENTS} {CALENDARS}"));
+        assert!(matches!(
+            delete_event_at(&endpoint, &old, "ev2"),
             Err(SyncError::Auth(_))
         ));
     }
