@@ -290,6 +290,11 @@ pub struct ActionResultsProps {
     pub mailbox_dir: Option<std::path::PathBuf>,
     #[props(default)]
     pub managed: bool,
+    /// 可以直接写入的各邮箱日历，供“加入日历”选择。
+    #[props(default)]
+    pub calendars: Vec<crate::calendar::Calendar>,
+    #[props(default)]
+    pub labels: Vec<crate::accounts::Mark>,
 }
 
 /// 当前邮件下面的“生成日程”和自定义操作结果，按操作清单的顺序排列。
@@ -348,6 +353,7 @@ pub fn ActionResults(props: ActionResultsProps) -> Element {
                                 EventCards {
                                     events, email: props.email.clone(),
                                     account: props.account.clone(), mailbox_dir: props.mailbox_dir.clone(), managed: props.managed,
+                                    calendars: props.calendars.clone(), labels: props.labels.clone(),
                                 }
                                 div { class: "ai-note", {tr("日程由 AI 提取，加入日历前请核对时间。", "Events are extracted by AI; check the times before adding them.")} }
                             },

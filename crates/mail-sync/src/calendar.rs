@@ -1,8 +1,9 @@
 //! Outlook 日历（只读，PLAN 第 3 节）：用 Graph 的 `calendarView` 读取一段时间内的事件，
 //! 缓存到邮箱目录的 `calendar.json`，离线时也能查看最近一次同步的日程。
 //!
-//! 从邮件加日程：Outlook 账号已授权读写日历时，用 Graph 直接写入默认日历（`POST /me/events`）；
-//! 其他情况生成 iCalendar（`.ics`，RFC 5545）文件，交给系统默认的日历应用导入。
+//! 从邮件加日程或在日历页手动新建：Outlook 账号已授权读写日历时，用 Graph 直接写入默认日历
+//! （`POST /me/events`）；其他情况生成 iCalendar（`.ics`，RFC 5545）文件，交给系统默认的日历应用导入。
+//! 日历页还可以修改（`PATCH /me/events/{id}`）和删除（`DELETE /me/events/{id}`）已有的日程。
 
 use crate::SyncError;
 use serde::{Deserialize, Serialize};
@@ -189,16 +190,49 @@ pub(crate) fn graph_event(event: &NewEvent) -> Value {
     body
 }
 
+/// Graph `PATCH /me/events/{id}` 的请求体：修改主题、时间和地点（清空地点时也发送）；
+/// 备注为空时不改动原有正文。
+pub(crate) fn graph_event_patch(event: &NewEvent) -> Value {
+    let mut body = graph_event(event);
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("transactionId");
+        fields.remove("showAs");
+    }
+    body["location"] = json!({ "displayName": event.location.trim() });
+    body
+}
+
 /// 把新建的日程加入缓存（在缓存范围内时），保持按开始时间排序。
 pub fn insert_cached(dir: &Path, account: &str, event: CalendarEvent) -> Result<(), SyncError> {
+    replace_cached(dir, account, None, Some(event))
+}
+
+/// 修改或删除缓存中的一项日程：先去掉 `old_id`（以及同 id 的旧副本），
+/// 再把 `event` 放回（在缓存范围内时），保持按开始时间排序。没有缓存时什么也不做。
+pub fn replace_cached(
+    dir: &Path,
+    account: &str,
+    old_id: Option<&str>,
+    event: Option<CalendarEvent>,
+) -> Result<(), SyncError> {
     let Some(mut cache) = load_cache(dir, account)? else {
         return Ok(());
     };
-    if !cache.covers(event.start, event.end) {
+    let before = cache.events.len();
+    cache
+        .events
+        .retain(|e| Some(e.id.as_str()) != old_id && event.as_ref().is_none_or(|n| n.id != e.id));
+    let removed = cache.events.len() != before;
+    let added = match event {
+        Some(event) if cache.covers(event.start, event.end) => {
+            cache.events.push(event);
+            true
+        }
+        _ => false,
+    };
+    if !removed && !added {
         return Ok(());
     }
-    cache.events.retain(|e| e.id != event.id);
-    cache.events.push(event);
     cache.events.sort_by_key(|e| (e.start, e.end));
     save_cache(dir, &cache)
 }

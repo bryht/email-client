@@ -14,6 +14,8 @@
 //!   令牌没有 `Calendars.Read` 或 `Calendars.ReadWrite` 时返回 403；刷新令牌时请求未同意的权限返回 `invalid_grant`
 //! - `POST /v1.0/me/events`：新建日历事件（时间须为 UTC），令牌没有 `Calendars.ReadWrite` 时返回 403；
 //!   同一 `transactionId` 重复提交时返回已建的事件
+//! - `PATCH /v1.0/me/events/{id}`：修改主题、时间、地点和正文；`DELETE /v1.0/me/events/{id}`：删除事件。
+//!   令牌没有 `Calendars.ReadWrite` 时返回 403，找不到事件时返回 404
 //! - `GET  /v1.0/me/messages/{id}`、`GET /v1.0/me/messages/{id}/$value`（MIME 原文）
 //! - `PATCH /v1.0/me/messages/{id}`：`{"isRead": bool}`
 //! - `POST /v1.0/me/sendMail`：发信并存入“已发送”
@@ -305,6 +307,30 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                 "ErrorAccessDenied",
                 "Access is denied. Check credentials and try again.",
             )
+        };
+        let _ = request.respond(response);
+        return;
+    }
+    if let ["v1.0", "me", "events", id] = segments.as_slice()
+        && matches!(request.method(), Method::Patch | Method::Delete)
+    {
+        // 模拟的事件 id 只含字母和数字，不需要解码。
+        let id = (*id).to_owned();
+        let response = if !has("Calendars.ReadWrite") {
+            graph_error(
+                403,
+                "ErrorAccessDenied",
+                "Access is denied. Check credentials and try again.",
+            )
+        } else if request.method() == &Method::Delete {
+            if mailbox.remove_event(&id) {
+                Response::from_data(Vec::new()).with_status_code(204)
+            } else {
+                graph_error(404, "ErrorItemNotFound", "not found")
+            }
+        } else {
+            let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            update_event(mailbox, &id, &body)
         };
         let _ = request.respond(response);
         return;
@@ -782,6 +808,56 @@ fn create_event(mailbox: &Mailbox, body: &Value) -> Response<std::io::Cursor<Vec
         .find(|e| e.id == id)
         .expect("just added");
     json_response(201, &event_json(&created))
+}
+
+/// `PATCH /me/events/{id}`：只改请求中给出的字段；时间须为 UTC。
+fn update_event(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let Some(old) = mailbox.events().into_iter().find(|e| e.id == id) else {
+        return graph_error(404, "ErrorItemNotFound", "not found");
+    };
+    let time = |v: &Value| {
+        if v.is_null() {
+            return Ok(None);
+        }
+        v["timeZone"]
+            .as_str()
+            .filter(|z| z.eq_ignore_ascii_case("UTC"))
+            .and(v["dateTime"].as_str())
+            .and_then(parse_iso)
+            .map(Some)
+            .ok_or(())
+    };
+    let (Ok(start), Ok(end)) = (time(&body["start"]), time(&body["end"])) else {
+        return graph_error(
+            400,
+            "ErrorInvalidRequest",
+            "start and end must be UTC dateTime",
+        );
+    };
+    let start = start.unwrap_or(old.start);
+    let end = end.unwrap_or(old.end);
+    let all_day = body["isAllDay"].as_bool().unwrap_or(old.all_day);
+    if end < start || (all_day && (start % 86_400 != 0 || end % 86_400 != 0 || end == start)) {
+        return graph_error(400, "ErrorInvalidRequest", "invalid start or end");
+    }
+    mailbox.edit_event(id, |e| {
+        if let Some(subject) = body["subject"].as_str() {
+            e.subject = subject.to_owned();
+        }
+        if let Some(location) = body["location"]["displayName"].as_str() {
+            e.location = location.to_owned();
+        }
+        if let Some(content) = body["body"]["content"].as_str() {
+            e.body = content.to_owned();
+        }
+        (e.start, e.end, e.all_day) = (start, end, all_day);
+    });
+    let saved = mailbox
+        .events()
+        .into_iter()
+        .find(|e| e.id == id)
+        .expect("just edited");
+    json_response(200, &event_json(&saved))
 }
 
 /// `calendarView`：与 `[startDateTime, endDateTime)` 重叠的事件，时间按 UTC 返回，分页。

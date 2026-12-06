@@ -560,6 +560,17 @@ impl AccountConfig {
     }
 }
 
+/// 应用专用密码登录的 Gmail 账号无法访问日历。
+fn no_calendar() -> SyncError {
+    SyncError::Auth(
+        mail_core::i18n::tr(
+            "此账号用应用专用密码登录，无法修改日历。请在“设置 › 邮箱账号”中重新连接，选择“Google（邮箱和日历）”",
+            "This account signs in with an app password and can't change the calendar. Reconnect it in Settings › Mail accounts and select Google (mail and calendar)",
+        )
+        .into(),
+    )
+}
+
 /// 要转发的原信：Outlook 按服务端标识转发，Gmail 用原信 MIME 生成转发并附上附件。
 pub struct Forward<'a> {
     pub original: &'a Email,
@@ -672,6 +683,42 @@ impl SyncConnection<'_> {
         // 缓存只是离线查看用的副本，更新失败不影响已经写入的日程。
         let _ = crate::calendar::insert_cached(dir, self.account.address(), created.clone());
         Ok(Some(created))
+    }
+
+    /// 修改账号日历中的一项日程（`id` 为日历页读到的事件标识），并更新日历缓存。
+    pub fn update_event(
+        &mut self,
+        dir: &Path,
+        id: &str,
+        event: &crate::calendar::NewEvent,
+    ) -> Result<crate::calendar::CalendarEvent, SyncError> {
+        let saved = match &mut self.provider {
+            Provider::Outlook(client) => client.update_event(id, event)?,
+            Provider::Gmail(config) => match &config.google_tokens {
+                Some(tokens) => crate::google::update_event(tokens, id, event)?,
+                None => return Err(no_calendar()),
+            },
+        };
+        let _ = crate::calendar::replace_cached(
+            dir,
+            self.account.address(),
+            Some(id),
+            Some(saved.clone()),
+        );
+        Ok(saved)
+    }
+
+    /// 从账号日历中删除一项日程，并从日历缓存中去掉。
+    pub fn delete_event(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+        match &mut self.provider {
+            Provider::Outlook(client) => client.delete_event(id)?,
+            Provider::Gmail(config) => match &config.google_tokens {
+                Some(tokens) => crate::google::delete_event(tokens, id)?,
+                None => return Err(no_calendar()),
+            },
+        }
+        let _ = crate::calendar::replace_cached(dir, self.account.address(), Some(id), None);
+        Ok(())
     }
 
     /// 刷新邮箱目录中的日历缓存（默认范围）。应用专用密码账号跳过。

@@ -554,6 +554,23 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .calendar-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .calendar-subject { font-weight: 600; }
 .calendar-event.cancelled .calendar-subject { text-decoration: line-through; color: var(--muted); }
+.calendar-date .spacer { min-width: 0; }
+.calendar-date .ghost.small, .calendar-nav .primary.small { align-self: center; }
+.primary.small, .danger-button.small { height: 26px; padding: 0 9px; font-size: 12px; gap: 4px; }
+.primary.small .icon { width: 14px; height: 14px; }
+.calendar-event-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.event-editor { display: flex; flex-direction: column; gap: 10px; width: min(440px, 100%); max-height: 90vh; overflow-y: auto; padding: 20px 22px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); }
+.event-editor h2 { margin: 0 0 4px; font-size: 17px; }
+.event-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 0; }
+.event-field > span { color: var(--muted); }
+.event-editor input:not([type="checkbox"]), .event-editor select, .event-editor textarea { padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); min-width: 0; }
+.event-editor textarea { resize: vertical; }
+.event-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.event-when-inputs { display: flex; gap: 6px; }
+.event-when-inputs input[type="date"] { flex: 1; }
+.event-calendar-pick { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.event-calendar-pick select { min-width: 0; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
 
 /* 窄窗口：收起写信栏的左右留白，保证正文可读 */
 @media (max-width: 1100px) {

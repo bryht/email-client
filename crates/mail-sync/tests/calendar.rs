@@ -275,3 +275,75 @@ fn a_read_only_login_keeps_reading_and_asks_to_reconnect_before_adding() {
     let refreshed = load_outlook_tokens(&store, ADDRESS).unwrap().unwrap();
     assert!(refreshed.can_read_calendar() && !refreshed.can_write_calendar());
 }
+
+#[test]
+fn edits_and_deletes_events_and_keeps_the_cache_in_step() {
+    let mb = Mailbox::new(ADDRESS, "Lin Chen");
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let today = calendar::now().div_euclid(DAY) * DAY;
+    let standup = mb.add_event(
+        "Standup",
+        today + DAY + 9 * 3600,
+        today + DAY + 9 * 3600 + 900,
+        false,
+    );
+    mb.edit_event(&standup, |e| e.body = "Agenda".into());
+    let config = OutlookConfig::with_base(&mock.base_url, &mock.base_url, CLIENT_ID);
+    let store = MemoryStore::default();
+    save_outlook_tokens(&store, ADDRESS, &login(&config)).unwrap();
+    let account = account(&mock.base_url);
+    let dir = tempfile::tempdir().unwrap();
+    let mut connection = account.connection(&store, LoginMode::SavedOnly).unwrap();
+    assert_eq!(
+        connection
+            .sync_calendar(dir.path())
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        1
+    );
+
+    // 改主题、时间和地点；没写备注时保留原有正文。
+    let moved = today + 2 * DAY + 10 * 3600;
+    let mut change = meeting(moved);
+    change.uid = String::new();
+    change.subject = "Standup (moved)".into();
+    change.description = String::new();
+    let saved = connection
+        .update_event(dir.path(), &standup, &change)
+        .unwrap();
+    assert_eq!(saved.id, standup);
+    assert_eq!((saved.start, saved.end), (moved, moved + 1800));
+    assert_eq!(saved.subject, "Standup (moved)");
+    let stored = &mb.events()[0];
+    assert_eq!(
+        (stored.location.as_str(), stored.body.as_str()),
+        ("Teams", "Agenda")
+    );
+    let cache = calendar::load_cache(dir.path(), ADDRESS).unwrap().unwrap();
+    assert_eq!(cache.events, vec![saved.clone()]);
+
+    // 清空地点，改为全天。
+    change.location.clear();
+    change.all_day = true;
+    change.start = today + 3 * DAY;
+    change.end = today + 4 * DAY;
+    let day = connection
+        .update_event(dir.path(), &standup, &change)
+        .unwrap();
+    assert!(day.all_day && day.location.is_empty());
+    assert_eq!(mb.events()[0].location, "");
+
+    // 删除后服务器和缓存中都没有了；再删一次也算成功。
+    connection.delete_event(dir.path(), &standup).unwrap();
+    assert!(mb.events().is_empty());
+    let cache = calendar::load_cache(dir.path(), ADDRESS).unwrap().unwrap();
+    assert!(cache.events.is_empty());
+    connection.delete_event(dir.path(), &standup).unwrap();
+    // 已不存在的日程无法修改。
+    let err = connection
+        .update_event(dir.path(), &standup, &change)
+        .unwrap_err();
+    assert!(err.to_string().contains("no longer"), "{err}");
+}

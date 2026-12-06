@@ -16,6 +16,17 @@ fn message_path_id(id: &str) -> percent_encoding::PercentEncode<'_> {
     percent_encoding::utf8_percent_encode(id, ESCAPE)
 }
 
+/// 令牌没有写入日历的权限（较早连接的账号）或日历不允许修改。
+fn calendar_write_denied() -> SyncError {
+    SyncError::Auth(
+        mail_core::i18n::tr(
+            "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
+            "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
+        )
+        .into(),
+    )
+}
+
 /// 首次 delta 查询的地址；`since_days` 有值时只要求这段时间内收到的邮件。
 fn delta_start_url(
     graph: &str,
@@ -364,15 +375,7 @@ impl OutlookClient {
         let (status, body) = self.call("POST", &url, Some(&graph_event(event)))?;
         match status {
             200 | 201 => {}
-            401 | 403 => {
-                return Err(SyncError::Auth(
-                    mail_core::i18n::tr(
-                        "此账号尚未授权写入日历，请在“设置 › 邮箱账号”中重新连接",
-                        "This account hasn't allowed adding calendar events yet. Reconnect it in Settings › Mail accounts",
-                    )
-                    .into(),
-                ));
-            }
+            401 | 403 => return Err(calendar_write_denied()),
             _ => {
                 let code = body["error"]["code"].as_str().unwrap_or("unknown");
                 return Err(SyncError::Protocol(mail_core::t!(
@@ -402,6 +405,73 @@ impl OutlookClient {
             show_as: String::new(),
             cancelled: false,
         }))
+    }
+
+    /// 修改日历中的一项日程（主题、时间、地点），返回服务端保存的事件。
+    pub fn update_event(
+        &mut self,
+        id: &str,
+        event: &crate::calendar::NewEvent,
+    ) -> Result<crate::calendar::CalendarEvent, SyncError> {
+        use crate::calendar::{CalendarEvent, graph_event_patch, parse_event};
+        let url = format!(
+            "{}/v1.0/me/events/{}",
+            self.config.graph,
+            message_path_id(id)
+        );
+        let (status, body) = self.call("PATCH", &url, Some(&graph_event_patch(event)))?;
+        match status {
+            200 | 201 => {}
+            401 | 403 => return Err(calendar_write_denied()),
+            404 => {
+                return Err(SyncError::Protocol(
+                    mail_core::i18n::tr(
+                        "这项日程已不在日历中，请刷新后重试",
+                        "This event is no longer in the calendar. Refresh and try again",
+                    )
+                    .into(),
+                ));
+            }
+            _ => {
+                let code = body["error"]["code"].as_str().unwrap_or("unknown");
+                return Err(SyncError::Protocol(mail_core::t!(
+                    "修改日程失败（HTTP {status}：{code}）",
+                    "Could not update the event (HTTP {status}: {code})"
+                )));
+            }
+        }
+        Ok(parse_event(&body).unwrap_or_else(|| CalendarEvent {
+            id: body["id"].as_str().unwrap_or(id).to_owned(),
+            subject: event.subject.clone(),
+            start: event.start,
+            end: event.end,
+            all_day: event.all_day,
+            location: event.location.clone(),
+            organizer: String::new(),
+            show_as: String::new(),
+            cancelled: false,
+        }))
+    }
+
+    /// 从日历中删除一项日程；已经不在时也算成功。
+    pub fn delete_event(&mut self, id: &str) -> Result<(), SyncError> {
+        let url = format!(
+            "{}/v1.0/me/events/{}",
+            self.config.graph,
+            message_path_id(id)
+        );
+        let (status, body) = self.call("DELETE", &url, None)?;
+        match status {
+            200 | 204 | 404 => Ok(()),
+            401 | 403 => Err(calendar_write_denied()),
+            _ => {
+                let code = body["error"]["code"].as_str().unwrap_or("unknown");
+                Err(SyncError::Protocol(mail_core::t!(
+                    "删除日程失败（HTTP {status}：{code}）",
+                    "Could not delete the event (HTTP {status}: {code})"
+                )))
+            }
+        }
     }
 
     pub fn mark_read(&mut self, id: &str) -> Result<(), SyncError> {
@@ -506,20 +576,14 @@ impl OutlookClient {
         for attempt in 0..2 {
             let auth = format!("Bearer {}", self.tokens.access_token);
             let result = match method {
-                "DELETE" => self
-                    .agent
-                    .delete(url)
-                    .header("Authorization", &auth)
-                    .header(
-                        "If-Match",
-                        etag.ok_or_else(|| {
-                            SyncError::Protocol(
-                                mail_core::i18n::tr("缺少草稿版本", "The draft version is missing")
-                                    .into(),
-                            )
-                        })?,
-                    )
-                    .call(),
+                // 草稿按版本删除（If-Match）；日历事件直接删除。
+                "DELETE" => {
+                    let mut req = self.agent.delete(url).header("Authorization", &auth);
+                    if let Some(etag) = etag {
+                        req = req.header("If-Match", etag);
+                    }
+                    req.call()
+                }
                 "PATCH" => {
                     let mut req = self.agent.patch(url).header("Authorization", &auth);
                     if let Some(etag) = etag {
