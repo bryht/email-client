@@ -217,27 +217,29 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm); }
 .msg.received { margin-right: 40px; }
 .msg.mine { margin-left: 40px; background: var(--mine); border-left: 3px solid var(--accent); }
-.msg-when { display: flex; align-items: center; gap: 8px; }
-.msg.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm); }
+.msg-when { display: flex; align-items: center; gap: 8px; flex: none; padding-top: 1px; }
+.msg.active { border-color: var(--accent); }
 .msg:not(.active):not(.found):hover { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
 .msg.found { border-color: var(--mark-strong); box-shadow: 0 0 0 3px var(--mark); }
-/* 头部放不下时，操作按钮整行换到发件人下面，而不是把发件人一栏挤成几个像素宽。 */
-.msg-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 10px; }
-.msg-who { display: flex; gap: 10px; min-width: 0; flex: 1 1 240px; }
-.msg-who .avatar { width: 34px; height: 34px; border: 0; }
-.msg-people { min-width: 0; display: grid; gap: 1px; }
+/* 头部只放发件人、来源邮箱和时间；操作按钮在下面单独一行。 */
+.msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.msg-head .avatar { width: 34px; height: 34px; border: 0; flex: none; }
+.msg-people { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .msg-from { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg-from b { font-weight: 600; }
 .msg-address { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
 .msg-recipients { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .msg-recipients .k { color: var(--faint); margin-right: 4px; }
 .msg-recipients .k + span + .k { margin-left: 10px; }
-.msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .msg-time { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.msg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.msg-origin { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+/* 操作一行：AI 操作在左，回复、转发等在右；窄时整行换行。 */
+.msg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.msg-toolbar .ghost.small { align-self: center; }
+.msg-toolbar .ghost.small.icon-button { width: 28px; height: 26px; }
+.msg-toolbar-end { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.msg-plain[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .unread-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
-.frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; }
+.frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: #fff; }
 .msg-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
 /* 邮件正文滚到头后把滚动交给外层的邮件列表。上面的 `*` 规则对这两层也生效，会把滚动拦在 iframe 里。 */
 .frame-wrap, .msg-frame { overscroll-behavior: auto; }
@@ -575,7 +577,9 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .account-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; vertical-align: middle; }
 .account-tag .account-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-tag .account-address { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg-origin { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.msg-origin { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.msg-origin .account-stripe { align-self: stretch; margin: 2px 0; }
+.msg-mailbox { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 邮件列表每行左边的邮箱颜色细线；选中时由背景色表示，不再画强调色竖线。 */
 .account-stripe { display: inline-block; flex: none; width: 2px; border-radius: 1px; }
 .conv-accounts { position: absolute; left: 0; top: 6px; bottom: 6px; display: flex; }

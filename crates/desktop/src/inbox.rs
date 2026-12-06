@@ -1,6 +1,6 @@
 //! 按人浏览：左栏对话列表与中间的对话时间线（PLAN 第 2 节）。
 
-use crate::account_view::{AccountStripe, AccountTag};
+use crate::account_view::AccountStripe;
 use crate::accounts::Mark;
 use crate::collection::MessageKey;
 use crate::html;
@@ -555,6 +555,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
                     let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
                     let unread_key = key.clone();
+                    let origin = props.origins.get(i).cloned();
+                    let show_recipients = e.to.iter().chain(&e.cc).any(|m| {
+                        !is_me(m, &props.me)
+                            && origin.as_ref().is_none_or(|o| !o.address.eq_ignore_ascii_case(m.address.trim()))
+                    });
                     let mut class = String::from("msg");
                     if is_found { class.push_str(" found"); } else if is_active { class.push_str(" active"); }
                     class.push_str(if mine { " mine" } else { " received" });
@@ -573,111 +578,126 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },
                                 if is_found { div { class: "found-label", {tr("搜索结果", "Search result")} } }
                                 div { class: "msg-head",
-                                    div { class: "msg-who",
-                                        span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
-                                        div { class: "msg-people",
-                                            div { class: "msg-from",
-                                                b { if mine { {tr("我", "Me")} } else { "{e.from.display_name()}" } }
-                                                span { class: "msg-address", "{e.from.address}" }
+                                    span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
+                                    div { class: "msg-people",
+                                        div { class: "msg-from",
+                                            b { if mine { {tr("我", "Me")} } else { "{e.from.display_name()}" } }
+                                            span { class: "msg-address", "{e.from.address}" }
+                                        }
+                                        // 收件邮箱一行：“来源邮箱 ▏地址”，细线是这个邮箱在各处用的颜色。
+                                        if let Some(mark) = origin.clone() {
+                                            div { class: "msg-origin", title: "{mark.address}",
+                                                span { if mine { {tr("发件邮箱", "Sent from")} } else { {tr("来源邮箱", "Received in")} } }
+                                                AccountStripe { colors: vec![mark.color] }
+                                                span { class: "msg-mailbox", "{mark.address}" }
                                             }
-                                            if !e.to.is_empty() || !e.cc.is_empty() {
-                                                div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
-                                                    if !e.to.is_empty() { span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
-                                                    if !e.cc.is_empty() { span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
-                                                }
+                                        }
+                                        // 只发给自己的邮件不再重复收件人；有别人一起收到时才列出。
+                                        if show_recipients {
+                                            div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
+                                                if !e.to.is_empty() { span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
+                                                if !e.cc.is_empty() { span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
                                             }
                                         }
                                     }
-                                    div { class: "msg-side",
-                                        div { class: "msg-when",
-                                            DirectionMark { sent: mine, label: true }
-                                            span { class: "msg-time", title: "{crate::dates::exact(e.date.as_deref())}", "{crate::dates::long(e.date.as_deref())}" }
-                                        }
-                                        div { class: "msg-actions",
-                                            if unread {
-                                                span { class: "unread-pill", {tr("未读", "Unread")} }
-                                                if props.can_mark_read {
-                                                    button { class:"ghost small", disabled:read_disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call((i, true)) }, {tr("标为已读", "Mark as read")} }
-                                                }
-                                            } else if can_unread {
-                                                button { class:"ghost small msg-unread", disabled:read_disabled,
-                                                    aria_label: match props.origins.get(i) { Some(m) => t!("标为未读 · {}", "Mark as unread · {}", m.address), None => tr("标为未读", "Mark as unread").to_owned() },
-                                                    onclick: move |event| {
-                                                        event.stop_propagation();
-                                                        if let Some(key) = unread_key.clone() { place.write().keep_unread(key); }
-                                                        props.on_read.call((i, false))
-                                                    },
-                                                    {tr("标为未读", "Mark as unread")} }
-                                            }
-                                            // 设置中配置的 AI 操作，按设置的顺序显示在“回复”“转发”左边。
-                                            for action in actions.iter().filter(|a| a.shown()).cloned() {
-                                                match action.kind {
-                                                    crate::actions::ActionKind::Analyze => rsx! {
-                                                        if can_analyze {
-                                                            button { key: "{action.id}", class: "ghost small msg-analyze", disabled: analyzing,
-                                                                title: action.kind.description(),
-                                                                aria_label: t!("{} · {}", "{} · {}", action.label(), e.subject),
-                                                                onclick: move |event| { event.stop_propagation(); props.on_analyze.call(i) },
-                                                                crate::icons::Glyph { icon: action.kind.icon() }
-                                                                if analyzing { {tr("正在分析…", "Analyzing…")} } else { "{action.label()}" } }
-                                                        }
-                                                    },
-                                                    crate::actions::ActionKind::Translate => {
-                                                        let translate_key = translate_key.clone();
-                                                        let label = if translated.is_none() { action.label() } else { translate_label.clone() };
-                                                        rsx! {
-                                                            if key.is_some() {
-                                                                button { key: "{action.id}", class: "ghost small msg-translate", disabled: translate_busy,
-                                                                    title: action.kind.description(),
-                                                                    aria_label: t!("{} · {}", "{} · {}", label, e.subject),
-                                                                    onclick: move |event| {
-                                                                        event.stop_propagation();
-                                                                        let Some(k) = translate_key.clone() else { return };
-                                                                        match crate::translate::get(&k) {
-                                                                            Some(t) if t.status == crate::translate::Status::Done => crate::translate::set_shown(&k, !t.shown),
-                                                                            Some(crate::translate::Translated { status: crate::translate::Status::Working { .. }, .. }) => {}
-                                                                            _ => props.on_translate.call(i),
-                                                                        }
-                                                                    },
-                                                                    crate::icons::Glyph { icon: action.kind.icon() } "{label}" }
-                                                            }
-                                                        }
-                                                    }
-                                                    crate::actions::ActionKind::Event | crate::actions::ActionKind::Custom => {
-                                                        let running = key.as_ref().is_some_and(|k| crate::actions::outcome(k, &action.id) == Some(crate::actions::Outcome::Working));
-                                                        let title = if action.kind == crate::actions::ActionKind::Custom { action.prompt.trim().to_owned() } else { action.kind.description().to_owned() };
-                                                        let class = if action.kind == crate::actions::ActionKind::Event { "ghost small msg-event" } else { "ghost small msg-custom" };
-                                                        let run = action.clone();
-                                                        rsx! {
-                                                            if can_run {
-                                                                button { key: "{action.id}", class, disabled: running,
-                                                                    title,
-                                                                    aria_label: t!("{} · {}", "{} · {}", action.label(), e.subject),
-                                                                    onclick: move |event| { event.stop_propagation(); props.on_action.call((i, run.clone())) },
-                                                                    crate::icons::Glyph { icon: action.kind.icon() }
-                                                                    if running { {tr("正在处理…", "Working…")} } else { "{action.label()}" } }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            // 任何一封都能回复：点击后展开回信面板，回复这封。正在回复的那封不再显示。
-                                            if !(is_active && props.replying) {
-                                                button { class: "ghost small msg-reply", disabled: props.disabled,
-                                                    aria_label: match props.origins.get(i) { Some(m) => t!("从 {} 回复 {}", "Reply to {1} from {0}", m.address, e.subject), None => t!("回复 {}", "Reply to {}", e.subject) },
-                                                    onclick: move |event| { event.stop_propagation(); props.on_reply.call(i) },
-                                                    crate::icons::Glyph { icon: crate::icons::Icon::Reply } {tr("回复", "Reply")} }
-                                            }
-                                            button { class: "ghost small msg-forward", disabled: props.disabled,
-                                                aria_label: t!("转发 {}", "Forward {}", e.subject), onclick: move |event| { event.stop_propagation(); props.on_forward.call(i) },
-                                                crate::icons::Glyph { icon: crate::icons::Icon::Forward } {tr("转发", "Forward")} }
-                                        }
+                                    div { class: "msg-when",
+                                        if unread { span { class: "unread-pill", {tr("未读", "Unread")} } }
+                                        span { class: "msg-time", title: "{crate::dates::exact(e.date.as_deref())}", "{crate::dates::long(e.date.as_deref())}" }
                                     }
                                 }
-                                if let Some(mark) = props.origins.get(i) {
-                                    div { class: "msg-origin",
-                                        span { {tr("来源邮箱", "Received in")} }
-                                        AccountTag { mark: mark.clone(), full: true }
+                                div { class: "msg-toolbar",
+                                    // 设置中配置的 AI 操作，按设置的顺序显示在“回复”“转发”左边。
+                                    for action in actions.iter().filter(|a| a.shown()).cloned() {
+                                        match action.kind {
+                                            crate::actions::ActionKind::Analyze => rsx! {
+                                                if can_analyze {
+                                                    button { key: "{action.id}", class: "ghost small msg-analyze", disabled: analyzing,
+                                                        title: action.kind.description(),
+                                                        aria_label: t!("{} · {}", "{} · {}", action.label(), e.subject),
+                                                        onclick: move |event| { event.stop_propagation(); props.on_analyze.call(i) },
+                                                        crate::icons::Glyph { icon: action.kind.icon() }
+                                                        if analyzing { {tr("正在分析…", "Analyzing…")} } else { "{action.label()}" } }
+                                                }
+                                            },
+                                            crate::actions::ActionKind::Translate => {
+                                                let translate_key = translate_key.clone();
+                                                let label = if translated.is_none() { action.label() } else { translate_label.clone() };
+                                                rsx! {
+                                                    if key.is_some() {
+                                                        button { key: "{action.id}", class: "ghost small msg-translate", disabled: translate_busy,
+                                                            title: action.kind.description(),
+                                                            aria_label: t!("{} · {}", "{} · {}", label, e.subject),
+                                                            onclick: move |event| {
+                                                                event.stop_propagation();
+                                                                let Some(k) = translate_key.clone() else { return };
+                                                                match crate::translate::get(&k) {
+                                                                    Some(t) if t.status == crate::translate::Status::Done => crate::translate::set_shown(&k, !t.shown),
+                                                                    Some(crate::translate::Translated { status: crate::translate::Status::Working { .. }, .. }) => {}
+                                                                    _ => props.on_translate.call(i),
+                                                                }
+                                                            },
+                                                            crate::icons::Glyph { icon: action.kind.icon() } "{label}" }
+                                                    }
+                                                }
+                                            }
+                                            crate::actions::ActionKind::Event | crate::actions::ActionKind::Custom => {
+                                                let running = key.as_ref().is_some_and(|k| crate::actions::outcome(k, &action.id) == Some(crate::actions::Outcome::Working));
+                                                let title = if action.kind == crate::actions::ActionKind::Custom { action.prompt.trim().to_owned() } else { action.kind.description().to_owned() };
+                                                let class = if action.kind == crate::actions::ActionKind::Event { "ghost small msg-event" } else { "ghost small msg-custom" };
+                                                let run = action.clone();
+                                                rsx! {
+                                                    if can_run {
+                                                        button { key: "{action.id}", class, disabled: running,
+                                                            title,
+                                                            aria_label: t!("{} · {}", "{} · {}", action.label(), e.subject),
+                                                            onclick: move |event| { event.stop_propagation(); props.on_action.call((i, run.clone())) },
+                                                            crate::icons::Glyph { icon: action.kind.icon() }
+                                                            if running { {tr("正在处理…", "Working…")} } else { "{action.label()}" } }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // 右侧一组：放不下时整组换到下一行并保持靠右。
+                                    div { class: "msg-toolbar-end",
+                                    if unread && props.can_mark_read {
+                                        button { class:"ghost small", disabled:read_disabled, aria_label:props.origins.get(i).map(|m|t!("标为已读 · {}", "Mark as read · {}", m.address)), onclick: move |event| { event.stop_propagation(); props.on_read.call((i, true)) }, {tr("标为已读", "Mark as read")} }
+                                    }
+                                    // 任何一封都能回复：点击后展开回信面板，回复这封。正在回复的那封不再显示。
+                                    if !(is_active && props.replying) {
+                                        button { class: "ghost small msg-reply", disabled: props.disabled,
+                                            aria_label: match props.origins.get(i) { Some(m) => t!("从 {} 回复 {}", "Reply to {1} from {0}", m.address, e.subject), None => t!("回复 {}", "Reply to {}", e.subject) },
+                                            onclick: move |event| { event.stop_propagation(); props.on_reply.call(i) },
+                                            crate::icons::Glyph { icon: crate::icons::Icon::Reply } {tr("回复", "Reply")} }
+                                    }
+                                    button { class: "ghost small icon-button msg-forward", disabled: props.disabled,
+                                        title: tr("转发", "Forward"),
+                                        aria_label: t!("转发 {}", "Forward {}", e.subject), onclick: move |event| { event.stop_propagation(); props.on_forward.call(i) },
+                                        crate::icons::Glyph { icon: crate::icons::Icon::Forward } }
+                                    if can_unread {
+                                        button { class:"ghost small icon-button msg-unread", disabled:read_disabled,
+                                            title: tr("标为未读", "Mark as unread"),
+                                            aria_label: match props.origins.get(i) { Some(m) => t!("标为未读 · {}", "Mark as unread · {}", m.address), None => tr("标为未读", "Mark as unread").to_owned() },
+                                            onclick: move |event| {
+                                                event.stop_propagation();
+                                                if let Some(key) = unread_key.clone() { place.write().keep_unread(key); }
+                                                props.on_read.call((i, false))
+                                            },
+                                            crate::icons::Glyph { icon: crate::icons::Icon::Mail } }
+                                    }
+                                    if can_toggle && translated_shown.is_none() {
+                                        button { class: "ghost small icon-button msg-plain",
+                                            title: toggle_label, aria_label: toggle_label,
+                                            "aria-pressed": if text_view { "true" } else { "false" },
+                                            onclick: move |event| {
+                                                event.stop_propagation();
+                                                if let Some(key) = key.clone() {
+                                                    let mut set = plain.write();
+                                                    if !set.remove(&key) { set.insert(key); }
+                                                }
+                                            },
+                                            crate::icons::Glyph { icon: crate::icons::Icon::PlainText } }
+                                    }
                                     }
                                 }
                                 if is_active && let Some(card) = props.assistant.clone() {
@@ -717,19 +737,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                     }
                                 } else {
                                     pre { class: "msg-text", "{text}" }
-                                }
-                                if can_toggle && translated_shown.is_none() {
-                                    button {
-                                        class: "ghost small",
-                                        onclick: move |event| {
-                                            event.stop_propagation();
-                                            if let Some(key) = key.clone() {
-                                                let mut set = plain.write();
-                                                if !set.remove(&key) { set.insert(key); }
-                                            }
-                                        },
-                                        "{toggle_label}"
-                                    }
                                 }
                             }
                         }
