@@ -12,7 +12,9 @@ pub enum ParseError {
 }
 
 /// 一封已解析的邮件。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// 实现 `Eq`：界面用 `Arc` 共享邮件列表，`Arc<T: Eq>` 比较时先比指针，同一份列表不必逐字节比较。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Email {
     pub message_id: Option<String>,
     pub subject: String,

@@ -19,7 +19,7 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 
 /// 一个对话：与同一个人或同一组人的往来。
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Conversation {
     pub id: usize,
     /// 直接参与人（不含自己），按地址排序。
@@ -35,7 +35,7 @@ pub struct Conversation {
 }
 
 /// 对话中的一个话题（标准邮件线程）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Thread {
     /// 线程根邮件的 Message-ID；没有时为合成的标识。
     pub root: String,

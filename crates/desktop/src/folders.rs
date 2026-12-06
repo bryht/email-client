@@ -16,13 +16,13 @@ pub struct Item {
 }
 
 /// 合并显示中的邮箱的文件夹区邮件，按时间从新到旧。
-pub fn collect(batches: &[FiledBatch], shown: &[bool]) -> Vec<Item> {
+pub fn collect<B: AsRef<FiledBatch>>(batches: &[B], shown: &[bool]) -> Vec<Item> {
     let mut items: Vec<Item> = batches
         .iter()
         .enumerate()
         .filter(|(source, _)| crate::collection::is_shown(shown, *source))
         .flat_map(|(source, batch)| {
-            batch.iter().map(move |(folder, email, id)| Item {
+            batch.as_ref().iter().map(move |(folder, email, id)| Item {
                 folder: *folder,
                 key: MessageKey {
                     source,
