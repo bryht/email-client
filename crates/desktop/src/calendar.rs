@@ -371,6 +371,8 @@ pub fn CalendarView(
     let mut confirm_delete = use_signal(|| None::<(usize, String)>);
     let mut deleting = use_signal(|| None::<(usize, String)>);
     let mut action_error = use_signal(|| None::<String>);
+    // 右键菜单：对应的日程和鼠标位置。
+    let mut menu = use_signal(|| None::<EventMenu>);
     let tz = TimeZone::system();
     let now = Zoned::now();
     let today = now.date();
@@ -490,6 +492,11 @@ pub fn CalendarView(
         let (source, calendar) = default_target.clone();
         editor.set(Some(Draft::new(source, calendar, date, &Zoned::now())));
     });
+    let mut open_editor = move |source: usize, event: &CalendarEvent| {
+        menu.set(None);
+        action_error.set(None);
+        editor.set(Some(Draft::edit(source, event, &TimeZone::system())));
+    };
     let delete_list = calendars.clone();
     let delete_event = use_callback(move |(index, id): (usize, String)| {
         let Some(calendar) = delete_list.iter().find(|c| c.index == index).cloned() else {
@@ -512,6 +519,7 @@ pub fn CalendarView(
     });
     rsx! {
         section { class: "calendar", aria_label: tr("日历", "Calendar"),
+            onkeydown: move |e| if e.key() == Key::Escape && menu.peek().is_some() { e.stop_propagation(); menu.set(None); },
             header { class: "mail-header calendar-header",
                 div {
                     h1 { {tr("日历", "Calendar")} }
@@ -610,12 +618,44 @@ pub fn CalendarView(
                                 div { class: "calendar-empty", {tr("没有安排", "No events")} }
                             }
                             for (index, event) in detail {
-                                div { key: "{index}:{event.id}",
-                                    class: format!("calendar-event{}{}",
-                                        if event.cancelled { " cancelled" } else if is_past(event, now, today) { " past" } else { "" },
-                                        if colors.contains_key(index) { " tinted" } else { "" }),
+                                {
+                                // 只读日历（例如订阅的节假日）中的日程不能修改或删除。
+                                let writable = calendars.iter().any(|c| c.index == *index)
+                                    && infos.get(index).and_then(|list| calendar_of(list, event)).is_none_or(|i| i.writable);
+                                let mut class = String::from(match (event.cancelled, is_past(event, now, today)) {
+                                    (true, _) => "calendar-event cancelled",
+                                    (false, true) => "calendar-event past",
+                                    (false, false) => "calendar-event",
+                                });
+                                if colors.contains_key(index) { class.push_str(" tinted"); }
+                                if writable { class.push_str(" editable"); }
+                                if menu().is_some_and(|m| m.index == *index && m.event.id == event.id) { class.push_str(" menu-open"); }
+                                let (source, menu_event, key_event, click_event) = (*index, event.clone(), event.clone(), event.clone());
+                                // 悬停提示：多个邮箱时给出所属邮箱，可编辑时提示双击和右键。
+                                let hint = [
+                                    labels.get(*index).filter(|_| colors.contains_key(index)).map(|mark| mark.address.clone()),
+                                    writable.then(|| tr("双击编辑，右键查看更多操作", "Double-click to edit, right-click for more").to_string()),
+                                ].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                                rsx! {
+                                div { key: "{index}:{event.id}", class: "{class}",
                                     style: colors.get(index).map(|c| tint(c)),
-                                    title: labels.get(*index).filter(|_| colors.contains_key(index)).map(|mark| mark.address.clone()),
+                                    tabindex: if writable { "0" },
+                                    title: (!hint.is_empty()).then_some(hint),
+                                    oncontextmenu: move |e| {
+                                        if !writable { return; }
+                                        e.prevent_default();
+                                        let at = e.client_coordinates();
+                                        menu.set(Some(EventMenu { index: source, event: menu_event.clone(), x: at.x, y: at.y }));
+                                    },
+                                    ondoubleclick: move |_| if writable && deleting.peek().is_none() { open_editor(source, &click_event) },
+                                    onkeydown: move |e| {
+                                        if !writable || deleting.peek().is_some() { return; }
+                                        match e.key() {
+                                            Key::Enter => { e.prevent_default(); open_editor(source, &key_event); }
+                                            Key::Delete => { e.prevent_default(); confirm_delete.set(Some((source, key_event.id.clone()))); }
+                                            _ => {}
+                                        }
+                                    },
                                     div { class: "calendar-time", "{span(event, selected)}" }
                                     div { class: "calendar-text",
                                         div { class: "calendar-subject",
@@ -632,49 +672,69 @@ pub fn CalendarView(
                                                 {t!("日历：{}", "Calendar: {}", info.name)}
                                             }
                                         }
-                                        if calendars.iter().any(|c| c.index == *index)
-                                            && infos.get(index).and_then(|list| calendar_of(list, event)).is_none_or(|i| i.writable)
                                         {
-                                            {
-                                                let key = (*index, event.id.clone());
-                                                let is_deleting = deleting() == Some(key.clone());
-                                                let confirming = confirm_delete() == Some(key.clone());
-                                                let (source, edit_event) = (*index, event.clone());
-                                                let delete_key = key.clone();
-                                                let ask_key = key.clone();
-                                                rsx! {
+                                            let key = (*index, event.id.clone());
+                                            let is_deleting = deleting() == Some(key.clone());
+                                            let confirming = confirm_delete() == Some(key.clone());
+                                            rsx! {
+                                                if confirming {
                                                     div { class: "calendar-event-actions",
-                                                        if confirming {
-                                                            span { class: "ai-note", {tr("删除这项日程？", "Delete this event?")} }
-                                                            button { class: "danger-button small", r#type: "button",
-                                                                onclick: move |_| delete_event.call(delete_key.clone()),
-                                                                {tr("删除", "Delete")} }
-                                                            button { class: "ghost small", r#type: "button", onclick: move |_| confirm_delete.set(None),
-                                                                {tr("取消", "Cancel")} }
-                                                        } else {
-                                                            button { class: "ghost small", r#type: "button", disabled: is_deleting,
-                                                                onclick: move |_| {
-                                                                    action_error.set(None);
-                                                                    editor.set(Some(Draft::edit(source, &edit_event, &TimeZone::system())));
-                                                                },
-                                                                {tr("编辑", "Edit")} }
-                                                            button { class: "ghost small delete-trigger", r#type: "button", disabled: is_deleting || deleting().is_some(),
-                                                                onclick: move |_| confirm_delete.set(Some(ask_key.clone())),
-                                                                if is_deleting { {tr("正在删除…", "Deleting…")} } else { {tr("删除", "Delete")} } }
-                                                        }
+                                                        span { class: "ai-note", {tr("删除这项日程？", "Delete this event?")} }
+                                                        button { class: "danger-button small", r#type: "button", autofocus: true,
+                                                            onclick: move |_| delete_event.call(key.clone()),
+                                                            {tr("删除", "Delete")} }
+                                                        button { class: "ghost small", r#type: "button", onclick: move |_| confirm_delete.set(None),
+                                                            {tr("取消", "Cancel")} }
+                                                    }
+                                                } else if is_deleting {
+                                                    div { class: "calendar-event-actions",
+                                                        span { class: "ai-note", {tr("正在删除…", "Deleting…")} }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                                }
+                                }
                             }
+                        }
+                    }
+                }
+            }
+            if let Some(m) = menu() {
+                {
+                    let (source, edit_event, delete_key) = (m.index, m.event.clone(), (m.index, m.event.id.clone()));
+                    rsx! {
+                        div { class: "context-backdrop",
+                            onclick: move |_| menu.set(None),
+                            onwheel: move |_| menu.set(None),
+                            oncontextmenu: move |e| { e.prevent_default(); menu.set(None); },
+                        }
+                        div { class: "context-menu", role: "menu", aria_label: "{m.event.subject}",
+                            style: "left: min({m.x}px, calc(100vw - 172px)); top: min({m.y}px, calc(100vh - 86px));",
+                            oncontextmenu: move |e| e.prevent_default(),
+                            button { class: "context-item", role: "menuitem", r#type: "button", autofocus: true,
+                                onclick: move |_| open_editor(source, &edit_event),
+                                {tr("编辑", "Edit")} }
+                            button { class: "context-item danger", role: "menuitem", r#type: "button", disabled: deleting().is_some(),
+                                onclick: move |_| { menu.set(None); confirm_delete.set(Some(delete_key.clone())); },
+                                {tr("删除", "Delete")} }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// 日程的右键菜单。
+#[derive(Clone, PartialEq)]
+struct EventMenu {
+    index: usize,
+    event: CalendarEvent,
+    x: f64,
+    y: f64,
 }
 
 #[cfg(test)]
