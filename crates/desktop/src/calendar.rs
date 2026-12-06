@@ -555,13 +555,6 @@ pub fn CalendarView(
                 if calendars.is_empty() {
                     if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
-                    if !colors.is_empty() {
-                        div { class: "calendar-legend", aria_label: tr("账户颜色", "Account colors"),
-                            for mark in calendars.iter().filter_map(|c| labels.get(c.index)) {
-                                crate::account_view::AccountTag { key: "{mark.address}", mark: mark.clone(), full: true }
-                            }
-                        }
-                    }
                     for error in errors { p { class: "send-status error", "{error}" } }
                     if state.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
@@ -634,13 +627,20 @@ pub fn CalendarView(
                                     (false, true) => "calendar-event past",
                                     (false, false) => "calendar-event",
                                 });
+                                if colors.contains_key(index) { class.push_str(" tinted"); }
                                 if writable { class.push_str(" editable"); }
                                 if menu().is_some_and(|m| m.index == *index && m.event.id == event.id) { class.push_str(" menu-open"); }
                                 let (source, menu_event, key_event, click_event) = (*index, event.clone(), event.clone(), event.clone());
+                                // 悬停提示：多个邮箱时给出所属邮箱，可编辑时提示双击和右键。
+                                let hint = [
+                                    labels.get(*index).filter(|_| colors.contains_key(index)).map(|mark| mark.address.clone()),
+                                    writable.then(|| tr("双击编辑，右键查看更多操作", "Double-click to edit, right-click for more").to_string()),
+                                ].into_iter().flatten().collect::<Vec<_>>().join("\n");
                                 rsx! {
                                 div { key: "{index}:{event.id}", class: "{class}",
+                                    style: colors.get(index).map(|c| tint(c)),
                                     tabindex: if writable { "0" },
-                                    title: if writable { tr("双击编辑，右键查看更多操作", "Double-click to edit, right-click for more") },
+                                    title: (!hint.is_empty()).then_some(hint),
                                     oncontextmenu: move |e| {
                                         if !writable { return; }
                                         e.prevent_default();
@@ -666,7 +666,6 @@ pub fn CalendarView(
                                         }
                                         if !event.location.is_empty() { div { class: "meta", {t!("地点：{}", "Location: {}", event.location)} } }
                                         if !event.organizer.is_empty() { div { class: "meta", {t!("组织者：{}", "Organizer: {}", event.organizer)} } }
-                                        if let Some(label) = labels.get(*index) { div { class: "ai-note", crate::account_view::AccountTag { mark: label.clone(), full: true } } }
                                         if let Some(info) = infos.get(index).filter(|list| list.len() > 1).and_then(|list| calendar_of(list, event)) {
                                             div { class: "meta calendar-name",
                                                 if !info.color.is_empty() { span { class: "calendar-swatch", style: format!("background:{}", info.color), aria_hidden: "true" } }
