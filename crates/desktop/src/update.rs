@@ -36,7 +36,7 @@ const RELEASE_API_URL: &str = "https://api.github.com/repositories/1474200493/re
 /// 改名前后，安装包和校验文件都必须来自本仓库的 Release。
 const DOWNLOAD_PREFIXES: [&str; 2] = [
     "https://github.com/bryht/email-client/releases/download/",
-    "https://github.com/bryht/Parley/releases/download/",
+    "https://github.com/bryht/parley/releases/download/",
 ];
 const SUMS: &str = "SHA256SUMS.txt";
 /// 启动后多久第一次检查，之后每隔多久检查一次。
@@ -665,7 +665,7 @@ mod tests {
         let mut assets = vec![asset("Letterdesk-0.2.0-x64-setup.exe"), asset(SUMS)];
         for asset in &mut assets {
             asset.browser_download_url = format!(
-                "https://github.com/bryht/Parley/releases/download/v0.2.0/{}",
+                "https://github.com/bryht/parley/releases/download/v0.2.0/{}",
                 asset.name
             );
         }
