@@ -55,6 +55,69 @@ pub fn sanitize_email(html: &str) -> String {
     b.clean(html).to_string()
 }
 
+/// 正文是否自己指定了文字或背景颜色（内联样式、`bgcolor`、`<font color>` 或 `<style>` 中的规则）。
+/// 输入是 ammonia 的输出：文字里的 `<` 都已转义，属性值一律用双引号且其中的双引号已转义。
+fn sets_own_colors(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    let colorful = |s: &str| s.contains("color") || s.contains("background");
+    let mut rest = lower.as_str();
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start + 1..];
+        let mut quoted = false;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| {
+                if c == '"' {
+                    quoted = !quoted;
+                }
+                c == '>' && !quoted
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        let tag = &rest[..end];
+        rest = &rest[end..];
+        if tag_name(tag) == "style" && !tag.starts_with('/') {
+            let css_end = rest.find("</style").unwrap_or(rest.len());
+            if colorful(&rest[..css_end]) {
+                return true;
+            }
+            rest = &rest[css_end..];
+            continue;
+        }
+        if [" bgcolor=\"", " color=\"", " background=\""]
+            .iter()
+            .any(|a| tag.contains(a))
+        {
+            return true;
+        }
+        if let Some(style) = tag.split(" style=\"").nth(1)
+            && colorful(style.split('"').next().unwrap_or(""))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 正文的配色方式，由 [`wrap_email_document`] 按正文内容选定，随系统（也就是应用）的深浅色切换。
+fn email_theme_css(body_html: &str) -> &'static str {
+    // 没有自带颜色的邮件，以及自己写了深色样式的邮件：直接用应用的配色，背景透明，与所在卡片一致。
+    const NATIVE: &str = ":root{color-scheme:light dark}@media (prefers-color-scheme: dark){body{color:#e5e8e6}\
+a{color:#8ab4f8}a:visited{color:#c58af9}}";
+    // 自带颜色的邮件按白底设计：浅色时照原样显示在白底上；
+    // 深色时把整体反色（色相转回原样），图片再反回来，所以图片颜色不变，只是对比度稍有降低。
+    // 背景是反色后的白色（#1a1a1a），正文铺满整个框，页面背景也设成同一颜色。
+    const DESIGNED: &str = ":root{color-scheme:light}html{background:#fff}body{background:#fff;min-height:100vh}\
+@media (prefers-color-scheme: dark){html{background:#1a1a1a}\
+body{filter:invert(1) hue-rotate(180deg) contrast(.8)}\
+img{filter:invert(1) hue-rotate(180deg) contrast(1.25)}}";
+    let lower = body_html.to_ascii_lowercase();
+    if lower.contains("prefers-color-scheme") || !sets_own_colors(body_html) {
+        NATIVE
+    } else {
+        DESIGNED
+    }
+}
+
 /// 把（已清洗的）正文包装成 iframe 的 `srcdoc` 文档，并注入 CSP。
 /// `allow_remote_images` 为假时只允许内嵌图片（`cid:`、`data:`）。
 ///
@@ -66,13 +129,16 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
     } else {
         "data: cid:"
     };
+    let theme = email_theme_css(body_html);
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {img_src}; \
 style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'\">\
 <base target=\"_self\">\
-<style>body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:16px;color:#1f2328;\
-line-height:1.5;word-wrap:break-word}}img{{max-width:100%;height:auto}}</style>\
+<style>html{{margin:0}}\
+body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;padding:16px;\
+box-sizing:border-box;color:#1f2328;line-height:1.5;word-wrap:break-word}}\
+img{{max-width:100%;height:auto}}{theme}</style>\
 </head><body>{body_html}</body></html>"
     )
 }
@@ -519,6 +585,39 @@ mod tests {
         let off = email_srcdoc("<p>x</p>", false);
         assert!(off.contains("img-src data: cid:;"));
         assert!(!off.contains("https: http:"));
+    }
+
+    #[test]
+    fn message_colors_follow_the_app_theme() {
+        // 没有自带颜色：用应用的深浅配色，背景透明。
+        for plain in [
+            "<p>Hi <b>Maya</b>, see <a href=\"https://e.com/color\">colors</a></p>",
+            "<p style=\"font-family:serif\">x</p><style>p{margin:0}</style>",
+            "<p>a &lt;font color=\"red\"&gt; b</p>",
+        ] {
+            let doc = email_srcdoc(plain, false);
+            assert!(doc.contains("color-scheme:light dark"), "{plain}");
+            assert!(!doc.contains("invert"), "{plain}");
+        }
+        // 自带颜色：浅色时白底原样显示，深色时反色。
+        for designed in [
+            "<table bgcolor=\"#ffffff\"><tr><td>x</td></tr></table>",
+            "<font color=\"#333\">x</font>",
+            "<table><tr><td style=\"background-color:#fff\">x</td></tr></table>",
+            "<p style=\"COLOR: #333\">x</p>",
+            "<style>.x{color:#333}</style><p class=\"x\">x</p>",
+        ] {
+            let doc = email_srcdoc(designed, false);
+            assert!(doc.contains("color-scheme:light}"), "{designed}");
+            assert!(doc.contains("invert(1)"), "{designed}");
+        }
+        // 自己写了深色样式的邮件交给它自己处理。
+        let own_dark = email_srcdoc(
+            "<style>p{color:#333}@media (prefers-color-scheme: dark){p{color:#eee}}</style><p>x</p>",
+            false,
+        );
+        assert!(own_dark.contains("color-scheme:light dark"));
+        assert!(!own_dark.contains("invert"));
     }
 
     #[test]

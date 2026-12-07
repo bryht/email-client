@@ -239,14 +239,14 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg-toolbar-end { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .msg-plain[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .unread-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
-.frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: #fff; }
-.msg-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: transparent; }
+.msg-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 /* 邮件正文滚到头后把滚动交给外层的邮件列表。上面的 `*` 规则对这两层也生效，会把滚动拦在 iframe 里。 */
 .frame-wrap, .msg-frame { overscroll-behavior: auto; }
 .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; color: var(--text); line-height: 1.5; }
 .found-label { align-self: flex-start; font-size: 11px; font-weight: 600; color: #6b5200; background: var(--mark); border-radius: 4px; padding: 0 6px; }
 @media (prefers-color-scheme: dark) { .found-label { color: #f2dc8a; } }
-.email-frame { flex: 1; min-height: 140px; width: 100%; border: 0; background: #fff; }
+.email-frame { flex: 1; min-height: 140px; width: 100%; border: 0; background: transparent; }
 .email-frame.raw { flex: 0 0 120px; border-top: 4px dashed #c33; }
 
 /* ───────────── 回复建议（AI） ───────────── */
