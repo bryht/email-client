@@ -393,6 +393,9 @@ pub struct TimelineProps {
     pub focus: Option<usize>,
     /// 每封邮件来自哪个邮箱，与 `emails` 一一对应；只有一个邮箱时为空。
     pub origins: Vec<Mark>,
+    /// 各来源邮箱的本地目录（按 `MessageKey::source` 取），打开附件时从中读取 MIME 原文。
+    #[props(default)]
+    pub dirs: Vec<Option<std::path::PathBuf>>,
     pub on_message: EventHandler<usize>,
     /// 在新邮件面板中转发这封邮件。
     pub on_forward: EventHandler<usize>,
@@ -586,6 +589,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
                     let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
                     let unread_key = key.clone();
+                    let attachment_key = key.clone();
+                    let attachment_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
                     let origin = props.origins.get(i).cloned();
                     let show_recipients = e.to.iter().chain(&e.cc).any(|m| {
                         !is_me(m, &props.me)
@@ -753,6 +758,13 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                             }
                                         },
                                         _ => rsx! {},
+                                    }
+                                }
+                                if !e.attachments.is_empty() {
+                                    crate::attachments::AttachmentList {
+                                        attachments: e.attachments.clone(),
+                                        message: attachment_key,
+                                        dir: attachment_dir,
                                     }
                                 }
                                 if show_html {
