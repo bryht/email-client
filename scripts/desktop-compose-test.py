@@ -225,6 +225,10 @@ def run(root):
                 print((root / "desktop.log").read_text(), file=sys.stderr)
                 raise
 
+    def stall_imap(ms):
+        with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/stall-imap", str(ms).encode(), timeout=3):
+            pass
+
     mail = root / "mail"
     account = root / "account.json"
     account.write_text(json.dumps(dict(kind="gmail", address="lin@example.com",
@@ -313,14 +317,19 @@ def run(root):
             assert "Q2,120" in attachments[0].get_content()
             wait_for("转发后删除本地草稿", lambda: not new_drafts(mail))
 
+            # 同步不锁住联系人列表：服务器很慢时，同步进行中也能打开其他对话，
+            # 同步结束后停在刚打开的对话，不被拉回同步开始时的那个。
+            stall_imap(1500)
+            press("Sync")
+            control("button|push button", "Syncing…")
+            press("Open conversation with Maya Patel")
+            wait_for("同步中打开 Maya 的对话", lambda: heading("Maya Patel"))
+            assert any(n == "Syncing…" for _, _, n in nodes()), "应在同步结束前打开对话"
+            stall_imap(0)
+            control("button|push button", "Sync", timeout=60)
+            assert heading("Maya Patel"), "同步结束后应停在 Maya 的对话"
+
             # 不只能回复最新一封：在 Maya 的对话里选中较早的那封回复。
-            # 发出转发后会同步，同步期间点击对话不生效，所以点到对话真正打开为止。
-            def open_maya():
-                if not heading("Maya Patel"):
-                    press("Open conversation with Maya Patel")
-                    return False
-                return True
-            wait_for("打开 Maya 的对话", open_maya)
             assert not heading("Reply to Maya Patel"), "只浏览时不应展开回信面板"
             press("Reply to Re: Pilot meeting")
             control("button|push button", "Reply to Pilot rollout plan (HTML)")
