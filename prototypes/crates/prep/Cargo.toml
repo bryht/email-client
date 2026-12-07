@@ -1,0 +1,12 @@
+[package]
+name = "prep"
+description = "用应用自己的 html.rs 清洗测试邮件，生成各渲染器共用的输入文档"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ammonia = "4"
+mail-core = { path = "../../../crates/mail-core" }
+similar = "2"

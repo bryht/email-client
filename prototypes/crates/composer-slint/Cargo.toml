@@ -1,0 +1,13 @@
+[package]
+name = "composer-slint"
+description = "方案 C：Slint（软件渲染器）实现写信框"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+editor-model = { path = "../editor-model" }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }

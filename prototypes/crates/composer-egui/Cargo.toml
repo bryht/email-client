@@ -1,0 +1,14 @@
+[package]
+name = "composer-egui"
+description = "方案 D：egui 实现写信框（CPU 软件渲染截图）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+egui = "0.34"
+egui_software_backend = "0.0.3"
+editor-model = { path = "../editor-model" }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }

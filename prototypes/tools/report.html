@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>纯 Rust 界面还原度对比</title>
+<meta name="claude:search" content="An evaluation report comparing pure-Rust rendering options for a desktop email client against its current Chromium WebView baseline. Readers switch between test emails and composer states and compare screenshots side by side, with a swipe overlay or a pixel-diff view, next to similarity scores and a capability table. Also known as a renderer bake-off or visual regression comparison.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering decision report, calm and exact
+   IDEA a print proofing table: each candidate proof laid against the master (Chromium) under a loupe
+   PICTURE the proof viewer: master and proof side by side, swipe overlay, or red diff marks
+   COLOUR parley's own tokens: paper #f5f4f0, white panels, forest #1f5b3f leads, red #a3362e marks differences
+   TYPE Inter Tight for headings and figures, Inter for text (matches the app's system-ui)
+   LAYOUT title and verdict, score strips beside it; viewer full width; then findings, capability table, method */
+:root{color-scheme:light dark;--bg:light-dark(#f5f4f0,#141716);--panel:light-dark(#fff,#1c201f);--panel2:light-dark(#faf9f6,#191c1b);--ink:light-dark(#1d2125,#e5e8e6);--muted:light-dark(#5f646c,#9ca39f);--line:light-dark(#e2dfd7,#2c3230);--accent:light-dark(#1f5b3f,#7fcca3);--accent-soft:light-dark(#e6efe9,#1f3529);--red:light-dark(#a3362e,#e0786f);--warn-soft:light-dark(#fbf1e2,#3a2c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,52px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,"PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:-.01em;line-height:1.15;margin:0}
+h1{font-size:clamp(28px,4vw,44px);text-wrap:balance;max-width:20em}
+h2{font-size:26px;margin-bottom:14px}
+h3{font-size:18px;margin:22px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+.lede{font-size:17px;margin-top:14px}
+.top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start}
+.strips{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.strip h3{margin:0 0 8px;font-size:15px}
+.strip+.strip{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 3.4em 3.6em;gap:10px;align-items:center;font-size:14px;margin:5px 0}
+.row .bar{height:12px;background:var(--panel2);border-radius:3px;overflow:hidden;border:1px solid var(--line)}
+.row .bar i{display:block;height:100%;background:var(--accent)}
+.row.weak .bar i{background:color-mix(in srgb,var(--accent) 40%,var(--panel))}
+.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;font-weight:600}
+.dim{color:var(--muted);font-weight:400}
+.axis{font-size:13px;color:var(--muted);margin-top:8px}
+.verdict{margin-top:18px;display:grid;gap:8px}
+.verdict div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:15px}
+.verdict b{color:var(--accent)}
+.verdict .stop{border-color:color-mix(in srgb,var(--red) 45%,var(--line));background:color-mix(in srgb,var(--red) 7%,var(--panel))}
+.verdict .stop b{color:var(--red)}
+.viewer{background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-bottom:12px}
+.ctl label{font-size:13px;color:var(--muted);margin-right:4px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px}
+.seg button{font:inherit;font-size:14px;min-height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer}
+.seg button:hover{border-color:var(--accent)}
+.seg button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:light-dark(#fff,#0f1a14)}
+.seg button:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 40%,transparent);outline-offset:2px}
+.score{font-size:14px;color:var(--muted);margin:4px 0 12px}
+.score b{color:var(--ink);font-variant-numeric:tabular-nums}
+.note{font-size:14px;background:var(--warn-soft);border-radius:8px;padding:8px 12px;margin:0 0 12px;max-width:none}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.stage figure{margin:0}
+.stage figcaption{font-size:13px;font-weight:600;margin-bottom:6px;color:var(--muted)}
+.stage img,.swipe img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}
+.stage.one{grid-template-columns:minmax(0,760px)}
+.swipe{position:relative;max-width:760px}
+.swipe .over{position:absolute;inset:0 auto auto 0;overflow:hidden;height:100%}
+.swipe .over img{width:var(--w);max-width:none}
+.swipe .line{position:absolute;top:0;bottom:0;width:2px;background:var(--red)}
+#rng{display:block;width:100%;max-width:760px;height:32px;margin-top:8px;accent-color:var(--accent)}
+.legend{font-size:13px;color:var(--muted)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,3vw,40px)}
+ul.tight{margin:0;padding-left:1.2em}ul.tight li{margin:6px 0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--panel)}
+th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+thead th{font-size:13px;color:var(--muted);font-weight:600;background:var(--panel2);white-space:nowrap}
+td:first-child{font-weight:600}
+.y{color:var(--accent)}.n{color:var(--red)}.m{color:light-dark(#93530f,#e3a45c)}
+code{font-size:.92em;background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
+pre{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;overflow-x:auto}
+footer{font-size:13px;color:var(--muted)}
+@media(max-width:860px){.top,.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.stage{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:7.5em minmax(0,1fr) 3.2em 3.4em}table{font-size:13px}th,td{padding:6px 5px}}
+</style>
+</head>
+<body>
+<section class="band"><div class="wrap top">
+  <div>
+    <h1>纯 Rust 可以画得和 WebView 一样，难点在输入法</h1>
+    <p class="lede">把 parley 现在最难的两部分（来信 HTML 正文、富文本写信框）分别用 4 种纯 Rust 方案实现，与现在的 Chromium/WebView2 渲染逐像素对比。写信框的外观两种方案都能做到 97% 一致；来信正文只有 Blitz 接近原样。真正卡住的是交互：Dioxus Native 目前不会把中文输入法事件交给自定义编辑器。</p>
+    <div class="verdict">
+      <div><b>来信正文：</b>只有 Blitz（Dioxus Native 的 HTML/CSS 引擎）能保住邮件原有的设计，平均 SSIM 0.876；缺口是几处具体的 CSS 功能，可修。不用 HTML 引擎的阅读模式只剩文字结构（0.741）。</div>
+      <div><b>写信框外观：</b>Blitz 渲染编辑器 DOM（0.972）和 Parley 自绘（0.970）都几乎与浏览器一致；egui 能凑出来但有结构妥协（0.788）；Slint 的可编辑控件只有纯文本（0.715）。</div>
+      <div class="stop"><b>卡点：</b><code>dioxus-native-dom 0.8.0-alpha.4</code> 的 <code>convert_composition_data</code> 是 <code>unimplemented!</code>，Blitz 也没有 contenteditable，输入法只对内置 <code>&lt;input&gt;</code>/<code>&lt;textarea&gt;</code> 生效。自定义富文本编辑器要么自己接 winit 的输入法事件，要么给上游补上。</div>
+    </div>
+  </div>
+  <div class="strips" id="strips"></div>
+</div></section>
+
+<section class="band viewer" id="viewer"><div class="wrap">
+  <h2>对照台：基准与各方案</h2>
+  <div class="ctl">
+    <div><label>部分</label><span class="seg" id="part"></span></div>
+    <div><label>显示</label><span class="seg" id="mode"></span></div>
+  </div>
+  <div class="ctl"><div><label>用例</label><span class="seg" id="case"></span></div></div>
+  <div class="ctl"><div><label>方案</label><span class="seg" id="cand"></span></div></div>
+  <p class="score" id="score"></p>
+  <p class="note" id="note" hidden></p>
+  <div id="view"></div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>Blitz 在来信里的具体缺口</h2>
+    <p>以下都在截图中确认过，均属于 Blitz 尚未实现的 CSS/HTML 功能，不是架构问题，可以向上游提交修复或在清洗阶段转换：</p>
+    <ul class="tight">
+      <li>表格的 <code>border="1"</code> 属性不画边框（中文通知、样例里的排期表格）。</li>
+      <li><code>border-collapse: collapse</code> 时单元格自身的 <code>border-bottom</code> 不画（账单的分隔线）。</li>
+      <li>行内元素的 <code>padding</code> 不画（账单里做成按钮的链接、样例里的黄色高亮块）。</li>
+      <li>两列各 <code>width="50%"</code> 的表格列宽不等（新闻信里两张商品卡片相差约 14px）。</li>
+      <li>字体缺少粗体字形时不合成粗体，Chromium 会。容器里的中文字体没有粗体所以中文 <code>&lt;b&gt;</code> 不显粗；Windows 的微软雅黑自带粗体，预计不受影响。</li>
+    </ul>
+    <p>渲染速度（CPU 渲染，整封邮件 680 px 宽）：Blitz 17–60 ms，阅读模式 6–37 ms。</p>
+  </div>
+  <div>
+    <h2>写信框的结构差异</h2>
+    <ul class="tight">
+      <li><b>Blitz：</b>编辑内容由 Rust 文档模型保存，每次变化生成 HTML（选区、候选文字、光标是带类名的 span），用应用原有的 <code>style.css</code> 排版。外观几乎不需要额外工作。</li>
+      <li><b>Parley 自绘：</b>同一个文档模型直接交给 Parley 排字，Parley 提供光标、选区几何和点击定位；工具栏、列表符号、边距照着 CSS 数值手写。</li>
+      <li><b>egui：</b>一个 <code>TextEdit</code> 加自定义 <code>LayoutJob</code>。没有段落间距（用小号空行凑）、没有悬挂缩进；下划线画在行底，选中文字会被改色；图片放不进 TextEdit，只能把正文拆成前后两段，选区无法跨过图片。中文字体要自己找文件加载。</li>
+      <li><b>Slint：</b>可编辑的 <code>TextInput</code> 只有单一样式的纯文本，不能设行高；只读的 <code>StyledText</code> 不能编辑，也不给光标和选区几何。做富文本需要像 Parley 自绘那样在 Slint 外排字。</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>截图看不出来的能力</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>能力</th><th>现在（WebView）</th><th>Blitz / Dioxus Native</th><th>Parley 自绘 + winit</th><th>egui</th><th>Slint</th></tr></thead>
+    <tbody id="caps"></tbody>
+  </table></div>
+  <p class="legend" style="margin-top:8px">“源码”表示本次从依赖源码确认、未实际运行；其余在截图中验证。中文输入法、读屏、剪贴板都需要在 Windows 上实际操作才能定论。</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap cols">
+  <div>
+    <h2>建议的下一步</h2>
+    <ol class="tight">
+      <li>做一个可在 Windows 上实际打字的写信框原型：用 winit 自己的事件循环接收输入法事件（预编辑、提交、候选框位置），文档模型复用这次的 <code>editor-model</code>，分别用 Blitz 和 Parley 绘制。用微软拼音实测：候选框位置、预编辑下划线、退格撤销、跨段选择、复制粘贴。</li>
+      <li>同时评估给 Blitz / Dioxus Native 补 composition 事件的工作量；若能合入上游，整个界面可以留在 Dioxus（rsx 代码大多保留）。</li>
+      <li>来信正文按上面的缺口清单逐项确认，决定是在清洗阶段改写（如把 <code>border</code> 属性转成内联样式）还是修上游。</li>
+    </ol>
+  </div>
+  <div>
+    <h2>怎么测的</h2>
+    <ul class="tight">
+      <li>来信：6 封测试邮件（表格排版的新闻信、账单、Outlook 生成的 HTML、中英文 Gmail 回信串、中文通知、仓库自带样例），先经过应用自己的 <code>html.rs</code> 清洗和包装，所有方案读同一份文档。680 px 宽，按内容高度整页截图。</li>
+      <li>写信框：同一份草稿（粗体、斜体、链接、两种列表、引用、粘贴的图片、落款），两种状态：选中一段文字；输入法正在输入“下周三前回复”。宽 640 px。</li>
+      <li>基准是 Chromium（与 Windows 上的 WebView2 同一内核）。指标：8×8 窗口灰度 SSIM，和 RGB 差不超过 24 的像素比例。高度不同的图先补齐，错位会拉低分数。</li>
+      <li>环境偏差：截图在 Linux 容器里做。Chromium 会按 fontconfig 把 Calibri、Georgia 换成度量兼容字体，Blitz 不会，所以 Outlook 那封的字形差异有一部分是环境造成的。Chromium 无头模式把输入法候选文字画成黄底，其余方案按 Windows 习惯画下划线。</li>
+    </ul>
+  </div>
+</div></section>
+
+<footer class="band" style="padding-top:0"><div class="wrap">原型代码在仓库的 <code>prototypes/</code> 目录，可用 <code>prototypes/README.md</code> 中的命令重新生成全部截图与分数。</div></footer>
+
+<script>
+{
+const SCORES = /*SCORES*/{};
+const PARTS = {
+  email: {label:'来信正文', cases:[
+    ['01-newsletter','营销新闻信'],['02-receipt','账单'],['03-outlook','Outlook 生成'],['04-gmail-thread','Gmail 回信串（中英）'],['05-chinese-notice','中文通知'],['06-sample-rollout','仓库样例']],
+    cands:[['blitz','Blitz'],['native','阅读模式（Parley 自绘）']]},
+  composer: {label:'写信框', cases:[['selection','选中文字'],['ime','输入法输入中']],
+    cands:[['blitz','Blitz 渲染编辑器 DOM'],['native','Parley 自绘'],['egui','egui'],['slint','Slint']]}
+};
+const NOTES = {
+  'email/03-outlook':'这封的字体差异部分来自容器环境：Chromium 用 Carlito 代替 Calibri，Blitz 退回到 Inter。Windows 上两者都会用真正的 Calibri。',
+  'email/02-receipt':'Blitz：单元格下边线和按钮链接的内边距缺失。',
+  'email/05-chinese-notice':'Blitz：表格 border 属性未画；中文粗体未合成（容器字体没有粗体）。',
+  'email/06-sample-rollout':'Blitz：表格 border 属性未画，高亮块的内边距缺失。',
+  'composer/ime':'Chromium 无头模式把候选文字画成黄底；其余方案按 Windows 输入法习惯画下划线，这部分差异不算错。'
+};
+const CAPS = [
+  ['来信 HTML 排版','完整','接近完整，缺 5 处 CSS 功能','阅读模式，丢失设计','无，需嵌入 Blitz 位图或阅读模式','无，同 egui'],
+  ['富文本编辑','contenteditable','无 contenteditable，需 Rust 文档模型（已做）','需 Rust 文档模型（已做）','部分：单 TextEdit + LayoutJob','只有纯文本 TextInput'],
+  ['中文输入法','浏览器处理','<span class=n>自定义元素收不到</span>（源码）','winit 直接给事件，需自己定位候选框（源码）','TextEdit 内置','TextInput 内置'],
+  ['选区与光标几何','自带','Blitz 有 Parley 布局，需自己取几何','Parley 提供（已用）','TextEdit 自带，不能跨图片','TextInput 内'],
+  ['行内图片','自带','DOM 渲染（已做）','自绘（已做）','<span class=n>不能放进 TextEdit</span>','<span class=n>不能放进 TextInput</span>'],
+  ['拼写检查','WebView2 自带','无','无','无','无'],
+  ['读屏 / 无障碍','自带','AccessKit 特性（源码）','需自己接 AccessKit','AccessKit（源码）','内置（源码）'],
+  ['中文伪粗体','有','<span class=m>无</span>','<span class=m>无</span>','取决于加载的字体','取决于字体'],
+  ['现有界面代码','Dioxus rsx','大部分 rsx 可保留，去掉 document::eval','整套重写','整套重写','整套重写'],
+];
+const $ = id => document.getElementById(id);
+const st = {part:'email', mode:'side', email:{c:'01-newsletter',k:'blitz'}, composer:{c:'ime',k:'blitz'}};
+try { Object.assign(st, JSON.parse(localStorage.getItem('rust-ui-view')||'{}')); } catch(e) {}
+const save = () => { try { localStorage.setItem('rust-ui-view', JSON.stringify(st)); } catch(e) {} };
+const mean = (part,k,f) => { const v = Object.values(SCORES[part]||{}).map(c=>c[k]&&c[k][f]).filter(x=>x!=null); return v.length? v.reduce((a,b)=>a+b,0)/v.length : 0; };
+const seg = (el, items, cur, on) => { el.innerHTML = items.map(([id,l])=>`<button type="button" data-id="${id}" aria-pressed="${id===cur}">${l}</button>`).join(''); el.onclick = e => { const b = e.target.closest('button'); if (b) on(b.dataset.id); }; };
+function strips(){
+  const block = (part,title) => {
+    const rows = PARTS[part].cands.map(([k,l])=>[k,l,mean(part,k,'ssim'),mean(part,k,'pixels')]).sort((a,b)=>b[2]-a[2]);
+    return `<div class="strip"><h3>${title}</h3>` + rows.map(([k,l,s,p])=>`<div class="row${s<0.85?' weak':''}"><span>${l}</span><span class="bar"><i style="width:${Math.max(0,(s-0.5)/0.5*100).toFixed(1)}%"></i></span><span class="num">${s.toFixed(3)}</span><span class="num dim">${(p*100).toFixed(1)}%</span></div>`).join('') + `</div>`;
+  };
+  $('strips').innerHTML = block('composer','写信框，平均（2 种状态）') + block('email','来信正文，平均（6 封）') + `<p class="axis">条长为 SSIM，从 0.5 起画到 1.0（1 = 与 Chromium 完全相同）；右列为像素一致率。</p>`;
+}
+function render(){
+  const P = PARTS[st.part], cur = st[st.part];
+  seg($('part'), Object.entries(PARTS).map(([k,v])=>[k,v.label]), st.part, v=>{st.part=v;render();});
+  seg($('mode'), [['side','并排'],['swipe','滑动叠看'],['diff','差异']], st.mode, v=>{st.mode=v;render();});
+  seg($('case'), P.cases, cur.c, v=>{cur.c=v;render();});
+  seg($('cand'), P.cands, cur.k, v=>{cur.k=v;render();});
+  const s = (SCORES[st.part]||{})[cur.c]||{}, r = s[cur.k];
+  const label = P.cands.find(x=>x[0]===cur.k)[1];
+  $('score').innerHTML = r ? `${label}：SSIM <b>${r.ssim.toFixed(3)}</b> · 像素一致 <b>${(r.pixels*100).toFixed(1)}%</b> · 高度 ${r.height}px（基准 ${r.baseline_height}px）` : '';
+  const note = NOTES[st.part+'/'+cur.c];
+  $('note').hidden = !note; $('note').textContent = note||'';
+  const dir = `shots/${st.part}/${cur.c}/`, base = dir+'chromium.png', cand = dir+cur.k+'.png';
+  const v = $('view');
+  if (st.mode==='side') v.innerHTML = `<div class="stage"><figure><figcaption>基准 · Chromium（WebView2 同内核）</figcaption><img src="${base}" alt="Chromium 基准截图"></figure><figure><figcaption>${label}</figcaption><img src="${cand}" alt="${label} 截图"></figure></div>`;
+  else if (st.mode==='diff') v.innerHTML = `<div class="stage one"><figure><figcaption>红色：与基准相差超过 24 的像素（${label}）</figcaption><img src="${dir}diff-${cur.k}.png" alt="差异图"></figure></div>`;
+  else {
+    v.innerHTML = `<div class="swipe" id="sw"><img src="${cand}" alt="${label} 截图"><div class="over" id="ov"><img src="${base}" alt="Chromium 基准截图"></div><div class="line" id="ln"></div></div><input type="range" id="rng" min="0" max="100" value="50" aria-label="滑动对比位置"><p class="legend">左侧为 Chromium 基准，右侧为 ${label}。拖动滑块对比。</p>`;
+    const sw=$('sw'), ov=$('ov'), ln=$('ln'), rng=$('rng');
+    const set = () => { const w = sw.clientWidth; sw.style.setProperty('--w', w+'px'); ov.style.width = rng.value+'%'; ln.style.left = `calc(${rng.value}% - 1px)`; };
+    rng.oninput = set; const ro = new ResizeObserver(set); ro.observe(sw); set();
+  }
+  save();
+}
+$('caps').innerHTML = CAPS.map(r=>`<tr>${r.map((c,i)=>`<td>${c}</td>`).join('')}</tr>`).join('');
+strips(); render();
+}
+</script>
+</body>
+</html>
