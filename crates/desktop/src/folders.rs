@@ -164,6 +164,9 @@ pub fn FolderReader(
     busy: bool,
     status: Option<String>,
     on_restore: EventHandler<MessageKey>,
+    /// 这封邮件所在邮箱的本地目录，打开附件时从中读取 MIME 原文。
+    #[props(default)]
+    dir: Option<std::path::PathBuf>,
 ) -> Element {
     let Some(item) = item else {
         return rsx! {
@@ -205,6 +208,11 @@ pub fn FolderReader(
                         span { class: "ai-note", {tr("连接邮箱账号后才能移回收件箱。", "Connect a mail account to move messages back to the inbox.")} }
                     }
                     if let Some(status) = status { span { class: "ai-note folder-status", role: "status", "{status}" } }
+                }
+                crate::attachments::AttachmentList {
+                    attachments: e.attachments.clone(),
+                    message: Some(item.key.clone()),
+                    dir,
                 }
                 div { class: "frame-wrap",
                     iframe {

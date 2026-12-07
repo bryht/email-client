@@ -47,6 +47,8 @@ pub enum Icon {
     Keyboard,
     /// 切换纯文本 / 原格式显示。
     PlainText,
+    /// 附件（回形针）。
+    Attachment,
 }
 
 impl Icon {
@@ -105,6 +107,9 @@ impl Icon {
                 r#"<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6"/>"#
             }
             Icon::PlainText => r#"<path d="M5 6.5h14M5 11h14M5 15.5h9M5 20h6"/>"#,
+            Icon::Attachment => {
+                r#"<path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>"#
+            }
             Icon::Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
             Icon::Key => {
                 r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>"#

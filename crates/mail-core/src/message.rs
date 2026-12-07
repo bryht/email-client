@@ -1,6 +1,6 @@
 use crate::address::{Mailbox, normalize};
 use crate::body::{has_quoted, strip_quoted};
-use mail_parser::{Address, MessageParser};
+use mail_parser::{Address, MessageParser, MessagePart, MimeHeaders};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +32,21 @@ pub struct Email {
     pub body: String,
     /// HTML 正文；只有纯文本时由解析器转换为简单 HTML。未经清洗，显示前必须隔离处理。
     pub html: String,
+    /// 附件（含内嵌图片）的名称、类型和大小，按原顺序。内容不放在这里，打开时用
+    /// [`Email::attachment_data`] 从 MIME 原文中取出。
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// 邮件中的一个附件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// 附件的文件名；没有文件名时为“附件 N”。来自发件人，可能含路径分隔符等字符，存盘前须另行处理。
+    pub name: String,
+    /// MIME 类型，例如 `application/pdf`。
+    pub content_type: String,
+    /// 解码后的字节数。
+    pub size: usize,
 }
 
 /// 回复时的默认收件人。
@@ -69,7 +84,23 @@ impl Email {
                 .map(|b| b.replace("\r\n", "\n"))
                 .unwrap_or_default(),
             html: msg.body_html(0).map(|b| b.into_owned()).unwrap_or_default(),
+            attachments: msg
+                .attachments()
+                .enumerate()
+                .map(|(i, part)| Attachment {
+                    name: attachment_name(i, part),
+                    content_type: content_type(part),
+                    size: part.contents().len(),
+                })
+                .collect(),
         })
+    }
+
+    /// 从 MIME 原文中取出第 `index` 个附件（与 [`Email::attachments`] 的顺序一致）的内容。
+    pub fn attachment_data(raw: &[u8], index: usize) -> Option<Vec<u8>> {
+        let msg = MessageParser::default().parse(raw)?;
+        let part = msg.attachments().nth(index)?;
+        Some(part.contents().to_vec())
     }
 
     /// 去掉引用历史后的正文。
@@ -119,6 +150,23 @@ impl Email {
             .collect();
         ReplyRecipients { to, cc }
     }
+}
+
+fn attachment_name(index: usize, part: &MessagePart<'_>) -> String {
+    match part.attachment_name().map(str::trim) {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => crate::t!("附件 {}", "Attachment {}", index + 1),
+    }
+}
+
+fn content_type(part: &MessagePart<'_>) -> String {
+    part.content_type().map_or_else(
+        || "application/octet-stream".to_owned(),
+        |t| match t.subtype() {
+            Some(sub) => format!("{}/{sub}", t.ctype()).to_ascii_lowercase(),
+            None => t.ctype().to_ascii_lowercase(),
+        },
+    )
 }
 
 fn mailboxes(addr: Option<&Address<'_>>) -> Vec<Mailbox> {
@@ -209,6 +257,41 @@ On Mon, 2 Mar 2026 at 09:00, Maya <maya@example.com> wrote:\r\n\
         let email = Email::parse(raw.as_bytes()).unwrap();
         assert_eq!(email.body.trim(), "Hello");
         assert!(email.html.contains("<b>Hello</b>"));
+    }
+
+    #[test]
+    fn lists_attachments_and_reads_their_contents() {
+        let raw = b"From: Maya <maya@example.com>\r\nTo: lin@example.com\r\nSubject: Plan\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n--B\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--B\r\nContent-Type: image/PNG\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw==\r\n--B--\r\n";
+        let email = Email::parse(raw).unwrap();
+        assert_eq!(email.body.trim(), "See attached.");
+        assert_eq!(
+            email.attachments,
+            vec![
+                Attachment {
+                    name: "plan.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    size: 8,
+                },
+                Attachment {
+                    name: "Attachment 2".into(),
+                    content_type: "image/png".into(),
+                    size: 4,
+                },
+            ]
+        );
+        assert_eq!(Email::attachment_data(raw, 0).unwrap(), b"%PDF-1.4");
+        assert_eq!(Email::attachment_data(raw, 1).unwrap(), b"\x89PNG");
+        assert!(Email::attachment_data(raw, 2).is_none());
+    }
+
+    #[test]
+    fn plain_message_has_no_attachments() {
+        assert!(
+            Email::parse(MAYA.as_bytes())
+                .unwrap()
+                .attachments
+                .is_empty()
+        );
     }
 
     #[test]

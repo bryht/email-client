@@ -239,6 +239,15 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg-toolbar-end { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .msg-plain[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .unread-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
+.msg-attachments { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 2px; }
+.attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.attachment-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; }
+.attachment-chip:hover:not(:disabled) { border-color: var(--accent-text); }
+.attachment-chip:disabled { cursor: default; opacity: .7; }
+.attachment-chip .icon { flex: none; }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+.attachment-size { flex: none; color: var(--muted); font-size: 11.5px; }
+.attachment-note { font-size: 12.5px; overflow-wrap: anywhere; }
 .frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: #fff; }
 .msg-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
 /* 邮件正文滚到头后把滚动交给外层的邮件列表。上面的 `*` 规则对这两层也生效，会把滚动拦在 iframe 里。 */

@@ -62,6 +62,7 @@ jobs:
               xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
               xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-timeline-test.py
               xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-people-test.py
+              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-attachments-test.py
               xvfb-run -a cargo run -p letterdesk-desktop -- --selftest
               xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-link-test.sh
           - name: send, accounts
