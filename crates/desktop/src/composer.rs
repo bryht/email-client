@@ -154,6 +154,76 @@ fn apply_format(format: Format, value: Option<&str>) {
     document::eval(&js);
 }
 
+/// 粘贴图片（例如 Windows 截图、从网页或图片查看器复制的图片）：剪贴板里只有图片、没有文字时，
+/// 读出图片，作为 `data:` 图片插入光标处，再交给 Rust 清洗。发信时这些图片作为内嵌部分随邮件发出。
+///
+/// 太大的图片先缩小、改用 JPEG 压缩，单张不超过 [`MAX_PASTED_IMAGE`]：Outlook 账号逐张上传图片，
+/// 每张须小于 3 MB。剪贴板同时有文字时（如从 Word 复制）照常粘贴文字。
+/// 在 `paste` 事件中执行，`el` 是编辑区，`snapshot` 把编辑区内容传回 Rust，`e` 是事件。
+const PASTE_IMAGES_JS: &str = r#"
+const data = e.clipboardData;
+if (!data) return;
+const files = [...data.items]
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+if (!files.length || (data.getData('text/plain') || '').trim()) return;
+e.preventDefault();
+e.stopPropagation();
+const sel = window.getSelection();
+const range = sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)
+    ? sel.getRangeAt(0).cloneRange() : null;
+const MAX = __MAX__;
+const size = (url) => Math.floor((url.length - url.indexOf(',') - 1) * 3 / 4);
+const read = (file) => new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+});
+const encode = (img, scale, type, quality) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (type === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL(type, quality);
+};
+const prepare = async (file) => {
+    const url = await read(file);
+    if (!url) return null;
+    if (/^data:image\/(png|jpeg|gif|webp);base64,/.test(url) && size(url) <= MAX) return url;
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); } catch { return null; }
+    if (!img.naturalWidth) return null;
+    let scale = Math.min(1, 2560 / Math.max(img.naturalWidth, img.naturalHeight));
+    for (let round = 0; round < 6; round++, scale *= 0.75) {
+        const png = encode(img, scale, 'image/png');
+        if (size(png) <= MAX) return png;
+        for (const quality of [0.9, 0.8, 0.7]) {
+            const jpeg = encode(img, scale, 'image/jpeg', quality);
+            if (size(jpeg) <= MAX) return jpeg;
+        }
+    }
+    return null;
+};
+(async () => {
+    const urls = (await Promise.all(files.map(prepare))).filter(Boolean);
+    if (!urls.length) return;
+    el.focus();
+    if (range && el.contains(range.commonAncestorContainer)) {
+        const s = window.getSelection(); s.removeAllRanges(); s.addRange(range);
+    }
+    document.execCommand('insertHTML', false, urls.map((u) => `<img src="${u}">`).join(''));
+    snapshot();
+})();
+"#;
+
+/// 粘贴图片的大小上限（字节）。
+const MAX_PASTED_IMAGE: usize = 2_500_000;
+
 #[derive(Props, Clone, PartialEq)]
 pub struct ComposerProps {
     /// Rust 一侧保存的内容：始终是清洗后的 HTML。与回复建议面板共用。
@@ -180,8 +250,10 @@ pub fn Composer(props: ComposerProps) -> Element {
              el.addEventListener('input', snapshot);
              el.addEventListener('compositionend', snapshot);
              el.addEventListener('blur', snapshot);
+             el.addEventListener('paste', (e) => {{ {paste} }});
              el.contentEditable = 'true';",
-            id = js_string(EDITOR_ID)
+            id = js_string(EDITOR_ID),
+            paste = PASTE_IMAGES_JS.replace("__MAX__", &MAX_PASTED_IMAGE.to_string()),
         ));
         let html = content.peek();
         if !html.is_empty() {

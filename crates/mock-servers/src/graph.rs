@@ -28,6 +28,8 @@
 //! - `POST /v1.0/me/messages/{id}/createForward`：生成引用原信的转发草稿
 //! - `POST /v1.0/me/messages/{id}/createReplyAll`：生成带线程信息的回复草稿
 //! - `PATCH /v1.0/me/messages/{id}`：草稿可改 `toRecipients`、`ccRecipients`、`subject`、`body`
+//! - `GET|POST /v1.0/me/messages/{id}/attachments`、`DELETE …/attachments/{attachmentId}`：
+//!   草稿的内嵌图片（`isInline` 的 `fileAttachment`），随正文放进 `multipart/related`
 //! - `POST /v1.0/me/messages/{id}/send`：发送草稿（移入“已发送”）
 //! - `POST /v1.0/me/messages/{id}/move`：`{"destinationId": "inbox"}`，移动后的邮件使用新 id
 //! - `GET  /v1.0/me/mailFolders/{folder}/messages?$filter=internetMessageId eq '<…>'`
@@ -460,7 +462,7 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         let _ = request.respond(graph_error(404, "ErrorFolderNotFound", "folder not found"));
         return;
     }
-    let response = match (method, segments.as_slice()) {
+    let response = match (method.clone(), segments.as_slice()) {
         (Method::Get, ["v1.0", "me"]) => {
             let (owner, name) = mailbox.owner();
             json_response(
@@ -499,6 +501,13 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
             } else {
                 graph_error(404, "ErrorItemNotFound", "not found")
             }
+        }
+        (Method::Get | Method::Post, ["v1.0", "me", "messages", id, "attachments"]) => {
+            let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
+            draft_attachments(mailbox, id, &method, None, &body)
+        }
+        (Method::Delete, ["v1.0", "me", "messages", id, "attachments", attachment]) => {
+            draft_attachments(mailbox, id, &method, Some(attachment), &Value::Null)
         }
         (Method::Patch, ["v1.0", "me", "messages", id]) => {
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
@@ -605,7 +614,7 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
         }
         (Method::Post, ["v1.0", "me", "sendMail"]) => {
             let body: Value = serde_json::from_slice(&read_body(&mut request)).unwrap_or_default();
-            match build_mime(&body["message"], &mailbox.owner(), &Threading::fresh()) {
+            match build_mime(&body["message"], &mailbox.owner(), &Threading::fresh(), &[]) {
                 Some(raw) => {
                     if body.get("saveToSentItems").and_then(Value::as_bool) != Some(false) {
                         mailbox.record_sent(raw);
@@ -1054,7 +1063,7 @@ fn create_forward(mailbox: &Mailbox, id: &str) -> Response<std::io::Cursor<Vec<u
         in_reply_to: orig.email.message_id.clone(),
         references,
     };
-    let Some(raw) = build_mime(&message, &owner, &threading) else {
+    let Some(raw) = build_mime(&message, &owner, &threading, &[]) else {
         return graph_error(500, "ErrorInternalServerError", "could not create draft");
     };
     match mailbox.append(Folder::Drafts, raw) {
@@ -1080,7 +1089,7 @@ fn create_draft(mailbox: &Mailbox, fields: &Value) -> Response<std::io::Cursor<V
             message[key] = value.clone();
         }
     }
-    let Some(raw) = build_mime(&message, &mailbox.owner(), &Threading::fresh()) else {
+    let Some(raw) = build_mime(&message, &mailbox.owner(), &Threading::fresh(), &[]) else {
         return graph_error(400, "ErrorInvalidRecipients", "draft needs toRecipients");
     };
     match mailbox.append(Folder::Drafts, raw) {
@@ -1133,7 +1142,7 @@ fn create_reply_all(
         in_reply_to: orig.email.message_id.clone(),
         references,
     };
-    let Some(raw) = build_mime(&message, &owner, &threading) else {
+    let Some(raw) = build_mime(&message, &owner, &threading, &[]) else {
         return graph_error(
             400,
             "ErrorInvalidRecipients",
@@ -1166,6 +1175,26 @@ fn patch_message(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io:
         if m.folder != Folder::Drafts {
             return graph_error(400, "ErrorInvalidOperation", "only drafts can be edited");
         }
+        let images = mail_core::inline::inline_images(&m.raw);
+        let Some(raw) = rebuild_draft(mailbox, m, body, &images) else {
+            return graph_error(400, "ErrorInvalidRecipients", "draft needs toRecipients");
+        };
+        mailbox.update(n, None, Some(raw));
+    } else if body.get("isRead").is_none() {
+        return graph_error(400, "BadRequest", "nothing to update");
+    }
+    with_message(mailbox, id, |m| json_response(200, &message_json(m)))
+}
+
+/// 按修改后的字段和内嵌图片重新生成草稿的 MIME，保留线程信息与 Message-ID。
+fn rebuild_draft(
+    mailbox: &Mailbox,
+    m: &StoredMessage,
+    body: &Value,
+    images: &[mail_core::InlineImage],
+) -> Option<Vec<u8>> {
+    let edits = ["from", "toRecipients", "ccRecipients", "subject", "body"];
+    {
         let e = &m.email;
         let (text_type, text) = if e.html.trim().is_empty() {
             ("Text", e.body.clone())
@@ -1192,18 +1221,104 @@ fn patch_message(mailbox: &Mailbox, id: &str, body: &Value) -> Response<std::io:
             in_reply_to: e.in_reply_to.first().cloned(),
             references: e.references.clone(),
         };
-        let Some(raw) = build_mime(&message, &mailbox.owner(), &threading) else {
-            return graph_error(400, "ErrorInvalidRecipients", "draft needs toRecipients");
-        };
-        mailbox.update(n, None, Some(raw));
-    } else if body.get("isRead").is_none() {
-        return graph_error(400, "BadRequest", "nothing to update");
+        build_mime(&message, &mailbox.owner(), &threading, images)
     }
-    with_message(mailbox, id, |m| json_response(200, &message_json(m)))
+}
+
+/// 附件的 id：Content-ID 的十六进制。
+fn attachment_id(image: &mail_core::InlineImage) -> String {
+    image
+        .content_id
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// 草稿的内嵌图片：列出、添加（`fileAttachment`）和删除。
+fn draft_attachments(
+    mailbox: &Mailbox,
+    id: &str,
+    method: &Method,
+    attachment: Option<&str>,
+    body: &Value,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    use base64::Engine;
+    let (messages, _) = mailbox.snapshot();
+    let Some(m) = parse_id(id).and_then(|n| messages.iter().find(|m| m.n == n && !m.deleted))
+    else {
+        return graph_error(404, "ErrorItemNotFound", "not found");
+    };
+    let mut images = mail_core::inline::inline_images(&m.raw);
+    match (method, attachment) {
+        (Method::Get, None) => {
+            let items: Vec<Value> = images
+                .iter()
+                .map(|i| {
+                    json!({
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "id": attachment_id(i),
+                        "name": i.file_name(),
+                        "contentType": i.content_type,
+                        "size": i.data.len(),
+                        "isInline": true,
+                    })
+                })
+                .collect();
+            return json_response(200, &json!({ "value": items }));
+        }
+        _ if m.folder != Folder::Drafts => {
+            return graph_error(400, "ErrorInvalidOperation", "only drafts can be edited");
+        }
+        (Method::Post, None) => {
+            let data = body["contentBytes"]
+                .as_str()
+                .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok());
+            let (Some(data), Some(content_id), Some(content_type), Some(true)) = (
+                data,
+                body["contentId"].as_str(),
+                body["contentType"].as_str(),
+                body["isInline"].as_bool(),
+            ) else {
+                return graph_error(400, "BadRequest", "inline fileAttachment expected");
+            };
+            if data.len() >= 3 * 1024 * 1024 {
+                return graph_error(413, "ErrorAttachmentSizeLimitExceeded", "too large");
+            }
+            images.push(mail_core::InlineImage {
+                content_id: content_id.to_owned(),
+                content_type: content_type.to_owned(),
+                data,
+            });
+        }
+        (Method::Delete, Some(attachment)) => {
+            let before = images.len();
+            images.retain(|i| attachment_id(i) != attachment);
+            if images.len() == before {
+                return graph_error(404, "ErrorItemNotFound", "attachment not found");
+            }
+        }
+        _ => return graph_error(405, "ErrorInvalidRequest", "method not allowed"),
+    }
+    let Some(raw) = rebuild_draft(mailbox, m, &json!({}), &images) else {
+        return graph_error(400, "ErrorInvalidRecipients", "draft needs toRecipients");
+    };
+    mailbox.update(m.n, None, Some(raw));
+    match method {
+        Method::Post => json_response(
+            201,
+            &json!({ "id": attachment_id(images.last().expect("added")) }),
+        ),
+        _ => Response::from_data(Vec::new()).with_status_code(204),
+    }
 }
 
 /// 根据 Graph 的 message JSON 生成 MIME 原文（纯文本或 HTML 正文）。
-fn build_mime(message: &Value, owner: &(String, String), threading: &Threading) -> Option<Vec<u8>> {
+fn build_mime(
+    message: &Value,
+    owner: &(String, String),
+    threading: &Threading,
+    images: &[mail_core::InlineImage],
+) -> Option<Vec<u8>> {
     let addrs = |key: &str| -> Vec<String> {
         message[key]
             .as_array()
@@ -1253,9 +1368,31 @@ fn build_mime(message: &Value, owner: &(String, String), threading: &Threading) 
         raw.push_str(&format!("References: {}\r\n", refs.join(" ")));
     }
     raw.push_str(&format!(
-        "Subject: {subject}\r\nDate: {d:02} {} {y} {h:02}:{mi:02}:{s:02} +0000\r\nMessage-ID: <{}>\r\nMIME-Version: 1.0\r\nContent-Type: {content_type}; charset=utf-8\r\n\r\n{content}\r\n",
+        "Subject: {subject}\r\nDate: {d:02} {} {y} {h:02}:{mi:02}:{s:02} +0000\r\nMessage-ID: <{}>\r\nMIME-Version: 1.0\r\n",
         crate::store::MONTHS[(mo - 1) as usize],
         threading.message_id
     ));
+    if images.is_empty() {
+        raw.push_str(&format!(
+            "Content-Type: {content_type}; charset=utf-8\r\n\r\n{content}\r\n"
+        ));
+    } else {
+        use base64::Engine;
+        let boundary = format!("related-{}", token());
+        raw.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\nContent-Type: {content_type}; charset=utf-8\r\n\r\n{content}\r\n"
+        ));
+        for image in images {
+            let data = base64::engine::general_purpose::STANDARD.encode(&image.data);
+            raw.push_str(&format!(
+                "--{boundary}\r\nContent-Type: {}; name=\"{}\"\r\nContent-ID: <{}>\r\nContent-Disposition: inline; filename=\"{}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{data}\r\n",
+                image.content_type,
+                image.file_name(),
+                image.content_id,
+                image.file_name(),
+            ));
+        }
+        raw.push_str(&format!("--{boundary}--\r\n"));
+    }
     Some(raw.into_bytes())
 }

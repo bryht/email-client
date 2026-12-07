@@ -143,12 +143,33 @@ img{{max-width:100%;height:auto}}{theme}</style>\
     )
 }
 
-/// 清洗并包装来信，得到可以放进 sandbox iframe 的 `srcdoc`。
-pub fn email_srcdoc(html: &str, allow_remote_images: bool) -> String {
-    wrap_email_document(&sanitize_email(html), allow_remote_images)
+/// 清洗并包装来信，得到可以放进 sandbox iframe 的 `srcdoc`。`images` 是正文用 `cid:` 引用的内嵌图片。
+pub fn email_srcdoc(
+    html: &str,
+    allow_remote_images: bool,
+    images: Option<&[mail_core::InlineImage]>,
+) -> String {
+    wrap_email_document(
+        &with_inline_images(&sanitize_email(html), images),
+        allow_remote_images,
+    )
 }
 
-/// 写信框只保留简单格式：段落、换行、粗体、斜体、下划线、列表、引用和链接。
+/// 把（已清洗的）正文中的 `cid:` 图片换成内嵌的 `data:` 地址。在清洗之后替换，免得每次渲染都清洗大段图片数据。
+pub fn with_inline_images<'a>(
+    clean_html: &'a str,
+    images: Option<&[mail_core::InlineImage]>,
+) -> Cow<'a, str> {
+    match images {
+        Some(images) if !images.is_empty() => {
+            Cow::Owned(mail_core::inline::embed_inline_images(clean_html, images))
+        }
+        _ => Cow::Borrowed(clean_html),
+    }
+}
+
+/// 写信框只保留简单格式：段落、换行、粗体、斜体、下划线、列表、引用、链接，
+/// 以及粘贴进来的图片（只限内嵌的 `data:image/…` 图片，发信时作为内嵌部分随邮件发出）。
 pub fn clean_composer_html(html: &str) -> String {
     let mut b = ammonia::Builder::empty();
     b.add_tags(&[
@@ -165,13 +186,60 @@ pub fn clean_composer_html(html: &str) -> String {
         "li",
         "a",
         "blockquote",
+        "img",
     ])
     .add_clean_content_tags(&["script", "style"])
     .add_allowed_classes("p", &["letterdesk-signature"])
     .add_tag_attributes("a", &["href"])
-    .url_schemes(HashSet::from(["http", "https", "mailto"]))
-    .link_rel(Some("noopener noreferrer"));
-    b.clean(html).to_string()
+    .add_tag_attributes("img", &["src", "alt"])
+    .url_schemes(HashSet::from(["http", "https", "mailto", "data"]))
+    .link_rel(Some("noopener noreferrer"))
+    .attribute_filter(|element, attribute, value| match (element, attribute) {
+        // 图片只保留内嵌的 data: 图片：远程图片发出去会被对方客户端拦下，也会让写信框自己去加载。
+        ("img", "src") => mail_core::inline::decode_data_url(value)
+            .is_some()
+            .then_some(Cow::Borrowed(value)),
+        // data: 只用于图片，不能作为链接。
+        ("a", "href")
+            if value
+                .trim_start()
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:")) =>
+        {
+            None
+        }
+        _ => Some(Cow::Borrowed(value)),
+    });
+    drop_empty_images(&b.clean(html).to_string())
+}
+
+/// 去掉清洗后没有 `src` 的 `<img>`（原来是远程图片或无效的 data: 地址）。
+/// 输入是 ammonia 的输出：属性值一律用双引号，其中的 `>` 已转义。
+fn drop_empty_images(html: &str) -> String {
+    if !html.contains("<img") {
+        return html.to_owned();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<img") {
+        let end = rest[start..]
+            .find('>')
+            .map_or(rest.len(), |e| start + e + 1);
+        out.push_str(&rest[..start]);
+        let tag = &rest[start..end];
+        if tag.contains(" src=\"") {
+            out.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 写信框正文（不含落款）里有没有内容：文字或图片。
+pub fn has_body(html: &str) -> bool {
+    let body = split_signature(html).0;
+    !html_to_text(body).trim().is_empty() || body.contains("<img")
 }
 
 pub fn escape(text: &str) -> String {
@@ -245,7 +313,9 @@ pub fn without_generated_signature<'a>(generated: &'a str, signature: &str) -> &
 /// 配置的落款本身不算已撰写正文；用户手改了落款则正常保存草稿。
 pub fn empty_signed_body(html: &str, signature: &str) -> bool {
     let (body, footer) = split_signature(html);
-    (footer.is_empty() || footer == signature) && html_to_text(body).trim().is_empty()
+    (footer.is_empty() || footer == signature)
+        && html_to_text(body).trim().is_empty()
+        && !body.contains("<img")
 }
 
 pub(crate) fn decode_entities(s: &str) -> String {
@@ -448,6 +518,20 @@ pub fn split_blocks(html: &str) -> Vec<String> {
     blocks
 }
 
+/// 块中的 `<img …>` 标签（输入是清洗后的写信框 HTML）。
+fn image_tags(html: &str) -> Vec<&str> {
+    let mut tags = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<img") {
+        let end = rest[start..]
+            .find('>')
+            .map_or(rest.len(), |e| start + e + 1);
+        tags.push(&rest[start..end]);
+        rest = &rest[end..];
+    }
+    tags
+}
+
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -455,11 +539,23 @@ fn collapse_ws(s: &str) -> String {
 /// 采用改写结果时尽量保留格式：把改写后的纯文本按段落与原有的块对齐，
 /// 文字没变的段落沿用原来的 HTML（粗体、列表、链接都保留），变了的段落按纯文本重建。
 pub fn merge_formatting(old_html: &str, new_text: &str) -> String {
+    // 只有图片的块没有文字，用一个不会出现在改写结果里的键占位，好让它留在原来的位置。
     let old: Vec<(String, String)> = split_blocks(old_html)
         .into_iter()
-        .map(|b| (collapse_ws(&html_to_text(&b)), b))
+        .enumerate()
+        .map(|(i, b)| match collapse_ws(&html_to_text(&b)) {
+            t if t.is_empty() && b.contains("<img") => (format!("\u{0}image {i}"), b),
+            t => (t, b),
+        })
         .filter(|(t, _)| !t.is_empty())
         .collect();
+    // 改写后不再沿用的块里的图片：放到改写后的段落之后，不随文字一起丢掉。
+    let keep_images = |out: &mut String, range: std::ops::Range<usize>| {
+        let images: String = old[range].iter().flat_map(|(_, b)| image_tags(b)).collect();
+        if !images.is_empty() {
+            out.push_str(&format!("<p>{images}</p>"));
+        }
+    };
     let new_paras: Vec<String> = new_text
         .replace("\r\n", "\n")
         .split("\n\n")
@@ -478,11 +574,12 @@ pub fn merge_formatting(old_html: &str, new_text: &str) -> String {
                     out.push_str(&old[i].1);
                 }
             }
-            similar::DiffTag::Delete => {}
+            similar::DiffTag::Delete => keep_images(&mut out, old_range),
             similar::DiffTag::Insert | similar::DiffTag::Replace => {
                 for j in new_range {
                     out.push_str(&text_to_html(&new_paras[j]));
                 }
+                keep_images(&mut out, old_range);
             }
         }
     }
@@ -494,7 +591,7 @@ mod tests {
     #[test]
     fn message_document_lets_scrolling_continue_to_the_list() {
         // 文档里设了 overscroll-behavior 就会把滚轮拦在邮件内部，到底后列表不再滚动。
-        let doc = super::email_srcdoc("<p>hi</p>", false);
+        let doc = super::email_srcdoc("<p>hi</p>", false, None);
         assert!(!doc.contains("overscroll"));
     }
 
@@ -578,11 +675,11 @@ mod tests {
 
     #[test]
     fn email_document_has_csp_and_remote_image_switch() {
-        let on = email_srcdoc("<p>x</p>", true);
+        let on = email_srcdoc("<p>x</p>", true, None);
         assert!(on.contains("Content-Security-Policy"));
         assert!(on.contains("default-src 'none'"));
         assert!(on.contains("img-src data: cid: https: http:"));
-        let off = email_srcdoc("<p>x</p>", false);
+        let off = email_srcdoc("<p>x</p>", false, None);
         assert!(off.contains("img-src data: cid:;"));
         assert!(!off.contains("https: http:"));
     }
@@ -595,7 +692,7 @@ mod tests {
             "<p style=\"font-family:serif\">x</p><style>p{margin:0}</style>",
             "<p>a &lt;font color=\"red\"&gt; b</p>",
         ] {
-            let doc = email_srcdoc(plain, false);
+            let doc = email_srcdoc(plain, false, None);
             assert!(doc.contains("color-scheme:light dark"), "{plain}");
             assert!(!doc.contains("invert"), "{plain}");
         }
@@ -607,7 +704,7 @@ mod tests {
             "<p style=\"COLOR: #333\">x</p>",
             "<style>.x{color:#333}</style><p class=\"x\">x</p>",
         ] {
-            let doc = email_srcdoc(designed, false);
+            let doc = email_srcdoc(designed, false, None);
             assert!(doc.contains("color-scheme:light}"), "{designed}");
             assert!(doc.contains("invert(1)"), "{designed}");
         }
@@ -615,6 +712,7 @@ mod tests {
         let own_dark = email_srcdoc(
             "<style>p{color:#333}@media (prefers-color-scheme: dark){p{color:#eee}}</style><p>x</p>",
             false,
+            None,
         );
         assert!(own_dark.contains("color-scheme:light dark"));
         assert!(!own_dark.contains("invert"));
@@ -684,5 +782,41 @@ mod tests {
             merge_formatting(old, new_text),
             "<div><b>Hi</b></div><div>keep <i>this</i></div><p>new line</p>"
         );
+    }
+
+    #[test]
+    fn merge_keeps_pasted_images() {
+        let img = "<img src=\"data:image/png;base64,iVBORw==\">";
+        let old = format!("<p>Hi Maya,</p><p>{img}</p><p>See {img} above.</p><p>Best,</p>");
+        let new_text = "Hi Maya,\n\nPlease see the screenshot.\n\nBest,";
+        assert_eq!(
+            merge_formatting(&old, new_text),
+            // 改写的段落之后放回原来那几段里的图片，一张都不丢。
+            format!(
+                "<p>Hi Maya,</p><p>Please see the screenshot.</p><p>{img}{img}</p><p>Best,</p>"
+            )
+        );
+    }
+
+    #[test]
+    fn composer_keeps_only_embedded_images() {
+        let png = "data:image/png;base64,iVBORw==";
+        let clean = clean_composer_html(&format!(
+            "<p>a<img src=\"{png}\" width=\"10\" onerror=\"x()\" alt=\"shot\"></p>\
+             <img src=\"https://tracker.example/p.gif\"><img src=\"data:image/svg+xml;base64,PHN2Zz4=\">\
+             <a href=\"{png}\">link</a>"
+        ));
+        assert_eq!(
+            clean,
+            format!(
+                "<p>a<img src=\"{png}\" width=\"10\" alt=\"shot\"></p><a rel=\"noopener noreferrer\">link</a>"
+            )
+        );
+        assert!(has_body(&format!("<p><img src=\"{png}\"></p>")));
+        assert!(!has_body("<p><br></p>"));
+        assert!(!empty_signed_body(
+            &format!("<p><img src=\"{png}\"></p>"),
+            ""
+        ));
     }
 }

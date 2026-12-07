@@ -4,7 +4,20 @@ use crate::SyncError;
 use crate::compose::ReplyDraft;
 use crate::oauth::{OutlookConfig, Tokens, refresh};
 use crate::send::{SendReport, SendStatus};
+use base64::Engine;
+use mail_core::InlineImage;
 use serde_json::{Value, json};
+
+/// 由 parley 上传的内嵌图片：名称是 `img-` 加 24 位十六进制摘要和扩展名（见 [`InlineImage::file_name`]）。
+fn is_pasted_image_name(name: &str) -> bool {
+    name.strip_prefix("img-")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(hex, ext)| {
+            hex.len() == 24
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(ext, "png" | "jpg" | "gif" | "webp" | "bmp")
+        })
+}
 
 /// Graph 的 ID 是不透明的字符串，作为单个 URL 路径段传送。
 fn message_path_id(id: &str) -> percent_encoding::PercentEncode<'_> {
@@ -683,35 +696,135 @@ impl OutlookClient {
         )
     }
 
-    fn draft_fields(draft: &ReplyDraft) -> Value {
+    /// 草稿的收件人和正文。正文中粘贴的图片（`data:` 地址）换成 `cid:` 引用，图片另行上传为内嵌附件。
+    fn draft_fields(draft: &ReplyDraft) -> (Value, Vec<InlineImage>) {
+        let (html, images) = mail_core::inline::extract_data_images(&draft.html);
         let mut fields = json!({
             "toRecipients": Self::recipients(&draft.to),
             "ccRecipients": Self::recipients(&draft.cc),
-            "body": { "contentType": "HTML", "content": draft.html },
+            "body": { "contentType": "HTML", "content": html },
         });
         if let Some(address) = &draft.sender {
             fields["from"] = json!({"emailAddress": {"address": address}});
         }
-        fields
+        (fields, images)
+    }
+
+    /// 让草稿的内嵌附件与正文中的图片一致：上传缺少的，删除正文中已不再使用的（只删 parley 上传的图片，
+    /// 转发时原信的附件不动）。`prune` 为假且没有图片时不访问服务器。返回附件是否有变化。
+    ///
+    /// 图片按名称对应：名称由图片内容决定（见 [`InlineImage::file_name`]），重写草稿时不会重复上传。
+    fn sync_inline_images(
+        &mut self,
+        id: &str,
+        images: &[InlineImage],
+        prune: bool,
+    ) -> Result<bool, SyncError> {
+        if images.is_empty() && !prune {
+            return Ok(false);
+        }
+        let base = format!(
+            "{}/v1.0/me/messages/{}/attachments",
+            self.config.graph,
+            message_path_id(id)
+        );
+        let listed = self.get_json(&format!("{base}?$select=id,name,isInline"))?;
+        let present: Vec<(String, String)> = listed["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["isInline"].as_bool() == Some(true))
+            .filter_map(|a| Some((a["id"].as_str()?.to_owned(), a["name"].as_str()?.to_owned())))
+            .collect();
+        let wanted: Vec<String> = images.iter().map(InlineImage::file_name).collect();
+        let mut changed = false;
+        for (attachment, name) in &present {
+            if is_pasted_image_name(name) && !wanted.contains(name) {
+                let url = format!("{base}/{}", message_path_id(attachment));
+                let (status, body) = self.call("DELETE", &url, None)?;
+                if !matches!(status, 200 | 204 | 404) {
+                    return Err(SyncError::Protocol(mail_core::t!(
+                        "无法删除草稿中的图片：{status} {}",
+                        "Could not remove an image from the draft: {status} {}",
+                        body["error"]["code"]
+                    )));
+                }
+                changed = true;
+            }
+        }
+        for (image, name) in images.iter().zip(&wanted) {
+            if present.iter().any(|(_, n)| n == name) {
+                continue;
+            }
+            let attachment = json!({
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": name,
+                "contentType": image.content_type,
+                "contentBytes": base64::engine::general_purpose::STANDARD.encode(&image.data),
+                "isInline": true,
+                "contentId": image.content_id,
+            });
+            let (status, body) = self.call("POST", &base, Some(&attachment))?;
+            if status != 201 && status != 200 {
+                return Err(SyncError::Protocol(mail_core::t!(
+                    "无法上传正文中的图片：{status} {}",
+                    "Could not upload an image in the message body: {status} {}",
+                    body["error"]["code"]
+                )));
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// 草稿当前的 ETag（改动附件后版本会变）。
+    fn current_etag(&mut self, id: &str) -> Result<Option<String>, SyncError> {
+        let url = format!(
+            "{}/v1.0/me/messages/{}?$select=id",
+            self.config.graph,
+            message_path_id(id)
+        );
+        Ok(self.get_json(&url)?["@odata.etag"]
+            .as_str()
+            .map(String::from))
+    }
+
+    /// 写入草稿后同步内嵌图片；附件有变化时返回新的 ETag，否则沿用写入时的 ETag。
+    fn finish_draft(
+        &mut self,
+        id: Option<&str>,
+        etag: Option<String>,
+        images: &[InlineImage],
+        prune: bool,
+    ) -> Result<Option<String>, SyncError> {
+        match id {
+            Some(id) if !id.is_empty() && self.sync_inline_images(id, images, prune)? => {
+                self.current_etag(id)
+            }
+            _ => Ok(etag),
+        }
     }
 
     /// 创建或按版本更新、删除原信的回复草稿。创建时一次写入正文，避免留下空草稿。
+    /// `prune`：服务端草稿可能带有 parley 上传的图片，正文中不再使用的要删掉。
     pub fn write_reply_draft(
         &mut self,
         parent: &str,
         existing: Option<(&str, &str)>,
         draft: Option<&ReplyDraft>,
+        prune: bool,
     ) -> Result<Option<String>, SyncError> {
         let base = format!("{}/v1.0/me/messages", self.config.graph);
-        let (status, body) = match (existing, draft) {
-            (None, Some(draft)) => self.call(
+        let (fields, images) = draft.map(Self::draft_fields).unzip();
+        let images = images.unwrap_or_default();
+        let (status, body) = match (existing, &fields) {
+            (None, Some(fields)) => self.call(
                 "POST",
                 &format!("{base}/{}/createReplyAll", message_path_id(parent)),
-                Some(&json!({"message": Self::draft_fields(draft)})),
+                Some(&json!({"message": fields})),
             )?,
-            (Some((id, etag)), draft) => {
+            (Some((id, etag)), fields) => {
                 let url = format!("{base}/{}", message_path_id(id));
-                let fields = draft.map(Self::draft_fields);
                 self.conditional_call(
                     if fields.is_some() { "PATCH" } else { "DELETE" },
                     &url,
@@ -722,6 +835,11 @@ impl OutlookClient {
             (None, None) => return Ok(None),
         };
         match status {
+            200 | 201 if fields.is_some() => {
+                let id = existing.map(|(id, _)| id).or(body["id"].as_str());
+                let etag = body["@odata.etag"].as_str().map(String::from);
+                self.finish_draft(id, etag, &images, prune && existing.is_some())
+            }
             200 | 201 | 204 => Ok(body["@odata.etag"].as_str().map(String::from)),
             404 | 412 => Err(SyncError::Protocol(
                 mail_core::i18n::tr(
@@ -740,19 +858,25 @@ impl OutlookClient {
 
     /// 新邮件或转发草稿：创建（转发用 `createForward` 保留原信附件）、按 ETag 更新或删除。
     /// 返回服务端确认的新 ETag。
+    /// `prune` 见 [`Self::write_reply_draft`]。
     pub fn write_new_draft(
         &mut self,
         existing: Option<(&str, &str)>,
         forward_of: Option<&str>,
         subject: &str,
         draft: Option<&ReplyDraft>,
+        prune: bool,
     ) -> Result<Option<String>, SyncError> {
         let base = format!("{}/v1.0/me/messages", self.config.graph);
-        let fields = draft.map(|d| {
-            let mut fields = Self::draft_fields(d);
-            fields["subject"] = json!(subject.trim());
-            fields
-        });
+        let (fields, images) = draft
+            .map(|d| {
+                let (mut fields, images) = Self::draft_fields(d);
+                fields["subject"] = json!(subject.trim());
+                (fields, images)
+            })
+            .unzip();
+        let images = images.unwrap_or_default();
+        let writing = fields.is_some();
         let (status, body) = match (existing, fields) {
             (None, Some(fields)) => match forward_of {
                 None => self.call("POST", &base, Some(&fields))?,
@@ -789,6 +913,11 @@ impl OutlookClient {
             (None, None) => return Ok(None),
         };
         match status {
+            200 | 201 if writing => {
+                let id = existing.map(|(id, _)| id).or(body["id"].as_str());
+                let etag = body["@odata.etag"].as_str().map(String::from);
+                self.finish_draft(id, etag, &images, prune && existing.is_some())
+            }
             200 | 201 | 204 => Ok(body["@odata.etag"].as_str().map(String::from)),
             404 | 412 => Err(SyncError::Protocol(
                 mail_core::i18n::tr(
@@ -832,7 +961,7 @@ impl OutlookClient {
             .unwrap_or_default()
             .trim_matches(['<', '>'])
             .to_string();
-        let patch = Self::draft_fields(draft);
+        let (patch, images) = Self::draft_fields(draft);
         let (status, body) = self.call(
             "PATCH",
             &format!("{base}/{}", message_path_id(&draft_id)),
@@ -845,6 +974,7 @@ impl OutlookClient {
                 body["error"]["code"]
             )));
         }
+        self.sync_inline_images(&draft_id, &images, false)?;
         let status = self.send_draft(&draft_id, &message_id);
         Ok(SendReport {
             message_id,
@@ -903,7 +1033,7 @@ impl OutlookClient {
                 mail_core::i18n::tr("新邮件没有收件人", "The new message has no recipients").into(),
             ));
         }
-        let mut fields = Self::draft_fields(draft);
+        let (mut fields, images) = Self::draft_fields(draft);
         fields["subject"] = json!(subject.trim());
         let base = format!("{}/v1.0/me/messages", self.config.graph);
         let (status, created) = match forward_of {
@@ -942,6 +1072,7 @@ impl OutlookClient {
             .unwrap_or_default()
             .trim_matches(['<', '>'])
             .to_string();
+        self.sync_inline_images(&draft_id, &images, false)?;
         let status = self.send_draft(&draft_id, &message_id);
         Ok(SendReport {
             message_id,

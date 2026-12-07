@@ -578,10 +578,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => {
                     Err(tr("请填写收件人。", "Add at least one recipient.").into())
                 }
-                _ if html_to_text(crate::html::split_signature(&html).0)
-                    .trim()
-                    .is_empty() =>
-                {
+                _ if !crate::html::has_body(&html) => {
                     Err(tr("正文是空的。", "The message body is empty.").into())
                 }
                 (Ok(to), Ok(cc)) => Ok(ReplyDraft {

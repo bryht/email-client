@@ -11,8 +11,10 @@ pub const APP_NAME: &str = "Parley";
 mod address;
 mod body;
 pub mod i18n;
+pub mod inline;
 mod message;
 
 pub use address::Mailbox;
 pub use body::{has_quoted, strip_quoted};
+pub use inline::InlineImage;
 pub use message::{Attachment, Email, ParseError, ReplyRecipients};

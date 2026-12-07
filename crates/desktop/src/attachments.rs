@@ -219,7 +219,7 @@ pub fn is_risky(name: &str) -> bool {
 }
 
 /// 读取一封邮件的 MIME 原文：同步的邮箱在 SQLite 中，普通 `.eml` 目录直接读文件。
-fn read_raw(dir: &Path, id: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_raw(dir: &Path, id: &str) -> Result<Vec<u8>, String> {
     let file = format!("{id}.eml");
     match mail_store::read_message(dir, &file) {
         Ok(Some(raw)) => return Ok(raw),
@@ -335,21 +335,27 @@ pub fn AttachmentList(
     message: Option<MessageKey>,
     dir: Option<PathBuf>,
 ) -> Element {
-    if attachments.is_empty() {
+    // 正文中显示的内嵌图片不再列为附件。序号仍按原信中的顺序，打开时据此取出内容。
+    let shown: Vec<(usize, Attachment)> = attachments
+        .iter()
+        .cloned()
+        .enumerate()
+        .filter(|(_, a)| !a.inline)
+        .collect();
+    if shown.is_empty() {
         return rsx! {};
     }
     let notes: Vec<(String, Status)> = message
         .as_ref()
         .map(|key| {
-            attachments
+            shown
                 .iter()
-                .enumerate()
-                .filter_map(|(i, a)| status(key, i).map(|s| (safe_file_name(&a.name), s)))
+                .filter_map(|(i, a)| status(key, *i).map(|s| (safe_file_name(&a.name), s)))
                 .filter(|(_, s)| !matches!(s, Status::Opened))
                 .collect()
         })
         .unwrap_or_default();
-    let summary = match attachments.len() {
+    let summary = match shown.len() {
         1 => tr("1 个附件", "1 attachment").to_owned(),
         n => t!("{n} 个附件", "{n} attachments"),
     };
@@ -357,7 +363,7 @@ pub fn AttachmentList(
         div { class: "msg-attachments", role: "group", aria_label: "{summary}",
             onclick: move |event| event.stop_propagation(),
             div { class: "attachment-chips",
-                for (i, a) in attachments.iter().cloned().enumerate() {
+                for (i, a) in shown {
                     {
                         let key = message.clone();
                         let dir = dir.clone();

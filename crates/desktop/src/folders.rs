@@ -178,7 +178,12 @@ pub fn FolderReader(
         };
     };
     let e = &item.email;
-    let srcdoc = html::email_srcdoc(&e.html, crate::settings::remote_images());
+    let inline = crate::inline_images::images(Some(&item.key), dir.as_deref(), &e.html);
+    let srcdoc = html::email_srcdoc(
+        &e.html,
+        crate::settings::remote_images(),
+        inline.as_deref().map(Vec::as_slice),
+    );
     let key = item.key.clone();
     rsx! {
         header { class: "mail-header", id: "ld-folder-reader",
