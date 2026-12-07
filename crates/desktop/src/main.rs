@@ -29,6 +29,7 @@ mod accounts;
 mod actions;
 mod ai_panel;
 mod ai_settings;
+mod attachments;
 mod calendar;
 mod calendar_edit;
 mod collection;
@@ -1575,6 +1576,7 @@ fn MailboxSession(
                 if folder_view().is_some() {
                     section { class: if panel.is_some() { "reader" } else { "reader folder-reader" }, hidden: calendar_open(),
                         folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
+                            dir: picked.as_ref().and_then(|p| collection.peek().sources.get(p.key.source).and_then(|s| s.directory.clone())),
                             busy, status: shown_status.clone(), on_restore: move |k| {
                                 spawn(async move {
                                     if save_empty_editor(false).await { restore.call((k, None)); }
@@ -2263,6 +2265,7 @@ fn MailboxView(
             if folder_mode {
                 section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""), hidden: calendar_open(),
                     folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
+                        dir: picked.as_ref().and_then(|p| all_sources.peek().get(p.key.source).and_then(|s| s.directory.clone())),
                         busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(),
                         on_restore: move |k| {
                             spawn(async move {
@@ -2318,6 +2321,7 @@ fn MailboxView(
                     place: timeline_place,
                     plain: plain_view,
                     me: me.peek().clone(),
+                    dirs: all_sources.peek().iter().map(|s| s.directory.clone()).collect(),
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     replying: replying() && !new_open,
                     on_reply: move |i: usize| open_reply.call(i),

@@ -255,8 +255,9 @@ pub fn open_with_default_app(path: &Path) -> Result<(), String> {
     };
     let mut child = command.arg(path).spawn().map_err(|e| {
         t!(
-            "无法打开默认日历应用：{e}",
-            "Could not open the default calendar app: {e}"
+            "无法用默认应用打开 {}：{e}",
+            "Could not open {} in the default app: {e}",
+            path.display()
         )
     })?;
     // 在后台等它结束，避免留下僵尸进程。

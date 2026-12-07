@@ -15,4 +15,4 @@ mod message;
 
 pub use address::Mailbox;
 pub use body::{has_quoted, strip_quoted};
-pub use message::{Email, ParseError, ReplyRecipients};
+pub use message::{Attachment, Email, ParseError, ReplyRecipients};
