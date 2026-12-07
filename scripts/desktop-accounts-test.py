@@ -190,7 +190,9 @@ def run(root):
         wait_for(name + "接收焦点", focus)
 
     def open_reply():
-        """只浏览时回信面板收起：点当前邮件上的“回复”展开它。已展开时不用再点。"""
+        """只浏览时回信面板收起：点当前邮件上的“回复”展开它。已展开时不用再点。
+
+        同步中阅读区照常显示，“回复”按钮停用；同步带来新邮件时界面会重建，按钮可能刚好消失。"""
         def opened():
             if any(r in ("entry", "text") and n == "Message body" for _, r, n in nodes()):
                 return True
@@ -198,7 +200,11 @@ def run(root):
                 if role == "article" and name.startswith("Current message: "):
                     for button, r, n in nodes(node):
                         if r in ("button", "push button") and n.startswith("Reply to "):
-                            click_node(button)
+                            try:
+                                if button.get_state_set().contains(Atspi.StateType.ENABLED):
+                                    click_node(button)
+                            except GLib.Error:
+                                pass
                             break
             return False
         wait_for("展开回信面板", opened)

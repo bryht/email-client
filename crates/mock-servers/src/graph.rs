@@ -37,6 +37,7 @@
 //! `POST /mock/hide-folder/{name}`（此后该 well-known 文件夹返回 404）、
 //! `POST /mock/file/{id}/{archive|junkemail|deleteditems|inbox}`（原地移动，id 不变，模拟 Gmail 的标签）、
 //! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）、
+//! `POST /mock/stall-imap`（请求体为毫秒数，此后 IMAP 每次打开文件夹前等这么久，0 恢复）、
 //! `POST /mock/calendar/{writable|readonly}`（请求体为日历名称，新增一个日历，返回其 id）。
 
 use crate::store::{DEFAULT_CALENDAR, Folder, Mailbox, StoredMessage, iso8601};
@@ -266,6 +267,16 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                     .unwrap_or_else(|e| e.into_inner())
                     .drop_next_send = true;
                 json_response(200, &json!({}))
+            }
+            (Method::Post, ["stall-imap"]) => {
+                let body = read_body(&mut request);
+                match String::from_utf8_lossy(&body).trim().parse() {
+                    Ok(ms) => {
+                        mailbox.set_imap_stall(ms);
+                        json_response(200, &json!({}))
+                    }
+                    Err(_) => graph_error(400, "BadRequest", "milliseconds required"),
+                }
             }
             (Method::Post, ["calendar", access @ ("writable" | "readonly")]) => {
                 let body = read_body(&mut request);

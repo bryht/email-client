@@ -109,6 +109,8 @@ pub struct MailboxData {
     pub events: Vec<MockEvent>,
     /// 默认日历以外的日历。
     pub calendars: Vec<MockCalendar>,
+    /// IMAP 每次打开文件夹前等待的毫秒数，模拟很慢的服务器。
+    pub imap_stall_ms: u64,
 }
 
 /// 线程安全的共享邮箱。
@@ -143,6 +145,15 @@ impl Mailbox {
             }
         }
         Ok(count)
+    }
+
+    /// 此后 IMAP 每次打开文件夹（SELECT / EXAMINE）前等待 `ms` 毫秒；0 表示不等。
+    pub fn set_imap_stall(&self, ms: u64) {
+        self.lock().imap_stall_ms = ms;
+    }
+
+    pub fn imap_stall(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.lock().imap_stall_ms)
     }
 
     pub fn owner(&self) -> (String, String) {

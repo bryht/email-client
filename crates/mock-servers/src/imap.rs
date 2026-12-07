@@ -410,6 +410,7 @@ impl Session {
                 self.send(&format!("{tag} OK Success"))?;
             }
             "SELECT" | "EXAMINE" => {
+                std::thread::sleep(self.mailbox.imap_stall());
                 let name = args.first().map(String::as_str).unwrap_or_default();
                 match Mbox::by_name(name) {
                     Some(mbox) => {

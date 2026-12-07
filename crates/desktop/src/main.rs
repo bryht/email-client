@@ -921,6 +921,27 @@ fn MailboxSession(
             set_read.call((index, true));
         }
     });
+    // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
+    let locate = move |snapshot: &Messages| {
+        let data = collection.peek();
+        let convs = &snapshot.conversations;
+        if convs.is_empty() {
+            return (0, None, None);
+        }
+        snapshot.open_reply(
+            &convs[selected.peek().min(convs.len() - 1)],
+            &data.me,
+            &data.sources,
+            pinned.peek().as_ref(),
+        )
+    };
+    // 当前打开的原信。同步、移回收件箱和服务器搜索期间仍可切换对话，后台任务结束后
+    // 按这时打开的原信重新定位，而不是拉回开始时的那封。
+    let current_anchor = move || {
+        let snapshot = mail.peek();
+        let (active, _, _) = locate(&snapshot);
+        snapshot.keys.get(active).cloned()
+    };
     // 把文件夹区中的一封邮件移回收件箱：服务商确认后同步该邮箱并重新读取。
     let restore = use_callback(move |(key, anchor): (MessageKey, Option<MessageKey>)| {
         if syncing() || dialog.peek().is_some() {
@@ -947,6 +968,7 @@ fn MailboxSession(
             });
             match rx.await {
                 Ok(Ok((folder, (messages, now_filed)))) => {
+                    let anchor = anchor.and_then(|_| current_anchor());
                     batches.write()[key.source] = Arc::new(messages);
                     filed.write()[key.source] = Arc::new(now_filed);
                     if let Some(anchor) = anchor {
@@ -1058,6 +1080,7 @@ fn MailboxSession(
             match rx.await {
                 Ok((updates, status)) => {
                     if !updates.is_empty() {
+                        let anchor = anchor.and_then(|_| current_anchor());
                         let mut current = batches.write();
                         for (i, (messages, now_filed)) in updates {
                             current[i] = Arc::new(messages);
@@ -1165,6 +1188,10 @@ fn MailboxSession(
             });
             match rx.await {
                 Ok((updates, synced, status, anchor, changed)) => {
+                    // 同步期间换过原信时，它的写信框是在同步途中载入的：结束后重新读取草稿。
+                    let here = anchor.as_ref().and_then(|_| current_anchor());
+                    let changed = changed || here != anchor;
+                    let anchor = here;
                     if !updates.is_empty() {
                         let mut current = batches.write();
                         let mut arrived = Vec::new();
@@ -1354,20 +1381,6 @@ fn MailboxSession(
         search_task.set(Some(task));
     });
 
-    // 选中对话、邮件集合或同步结果变化时，重新定位有未发草稿的原信。
-    let locate = move |snapshot: &Messages| {
-        let data = collection.peek();
-        let convs = &snapshot.conversations;
-        if convs.is_empty() {
-            return (0, None, None);
-        }
-        snapshot.open_reply(
-            &convs[selected.peek().min(convs.len() - 1)],
-            &data.me,
-            &data.sources,
-            pinned.peek().as_ref(),
-        )
-    };
     let open_reply = use_memo(move || {
         let _ = (revision(), selected(), pinned(), collection.read());
         let snapshot = mail.read();
@@ -1565,7 +1578,7 @@ fn MailboxSession(
                         div { class:"empty-list", {tr("还没有对话。收到或发出的邮件会按联系人列在这里。", "No conversations yet. Mail you send and receive is listed here by person.")} }
                     }
                     SyncStatus { status: sync_status(), syncing: syncing(), on_dismiss: move |_| sync_status.set(None) }
-                    folders::FolderNav { items: items.clone(), active: folder_view(), disabled: busy,
+                    folders::FolderNav { items: items.clone(), active: folder_view(), disabled: new_busy(),
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }
                 if !calendar_open() && folder_view().is_none() && panel.is_none() {
@@ -1796,6 +1809,11 @@ fn MailboxView(
     let parent = use_hook(|| active_id.clone());
     let draft_unreadable = load_error.is_some();
     let persist = use_callback(move |draft: LocalDraft| {
+        // 同步也在写草稿库。同步中写信框是锁定的，没有新输入；同步中切换过来时，
+        // 载入的草稿不在这里回写，同步结束后会重新载入。
+        if syncing {
+            return true;
+        }
         let config = session.peek();
         let Some(dir) = config.directory.as_deref() else {
             return true;
@@ -1990,27 +2008,35 @@ fn MailboxView(
         });
     });
     // 先保存 DOM 中尚未送达 Rust 的文字，成功后才切换原信或对话。
+    // 同步中写信框已在同步前保存并锁定，不用再保存，直接切换：同步不锁住联系人列表和阅读区。
     let navigate = use_callback(move |(i, target): (usize, Navigate)| {
-        if sending() || syncing || ai_busy() || new_busy() {
+        if sending() || ai_busy() || new_busy() {
+            return;
+        }
+        let mut go = move || {
+            // 写到一半的转发随邮件收起（草稿已保存），回到原信时再打开。
+            if compose
+                .peek()
+                .as_ref()
+                .is_some_and(|c| c.draft.forward.is_some())
+                && let Some(state) = compose.write().take()
+            {
+                parked.write().push(state);
+            }
+            match target {
+                Navigate::Conversation => on_select.call(i),
+                Navigate::Message => on_message.call(i),
+                Navigate::Found => on_found.call(i),
+                Navigate::Reply => on_reply.call(i),
+            }
+        };
+        if syncing {
+            go();
             return;
         }
         spawn(async move {
             if save_editors(false).await {
-                // 写到一半的转发随邮件收起（草稿已保存），回到原信时再打开。
-                if compose
-                    .peek()
-                    .as_ref()
-                    .is_some_and(|c| c.draft.forward.is_some())
-                    && let Some(state) = compose.write().take()
-                {
-                    parked.write().push(state);
-                }
-                match target {
-                    Navigate::Conversation => on_select.call(i),
-                    Navigate::Message => on_message.call(i),
-                    Navigate::Found => on_found.call(i),
-                    Navigate::Reply => on_reply.call(i),
-                }
+                go();
             }
         });
     });
@@ -2258,12 +2284,12 @@ fn MailboxView(
                 SyncStatus { status: sync_status.clone(), syncing, on_dismiss: on_dismiss_status }
                 if !args.selftest {
                     folders::FolderNav { items: filed_items.clone(), active: folder_view(),
-                        disabled: syncing || sending() || ai_busy() || new_busy(),
+                        disabled: sending() || ai_busy() || new_busy(),
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }
             }
             if folder_mode {
-                section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, inert: syncing.then_some(""), hidden: calendar_open(),
+                section { class: if new_panel.is_some() { "reader" } else { "reader folder-reader" }, hidden: calendar_open(),
                     folders::FolderReader { item: picked.clone(), origin: picked_origin.clone(), can_restore,
                         dir: picked.as_ref().and_then(|p| all_sources.peek().get(p.key.source).and_then(|s| s.directory.clone())),
                         busy: syncing || sending() || ai_busy() || new_busy(), status: folder_status.clone(),
@@ -2279,11 +2305,14 @@ fn MailboxView(
                     }
                 }
             }
-            section { class: if !new_open && !replying() { "reader wide" } else { "reader" }, inert: syncing.then_some(""), hidden: folder_mode || calendar_open(),
+            // 同步中阅读区照常可读、可滚动；回复、转发和标记已读按钮另行停用。
+            section { class: if !new_open && !replying() { "reader wide" } else { "reader" }, hidden: folder_mode || calendar_open(),
                 Timeline {
                     no_ai: args.selftest,
                     // AI 分析显示在当前邮件下面：先选答案，生成草稿时才展开回信面板，草稿写进写信框。
+                    // AI 生成的草稿会写进写信框，同步中锁定。
                     assistant: (!args.selftest).then(|| rsx! {
+                        div { inert: syncing.then_some(""), style: "display:contents",
                         AiPanel {
                             key: "{ai_settings::CURRENT.read().id}",
                             message: current.clone(),
@@ -2309,6 +2338,7 @@ fn MailboxView(
                             managed,
                             calendars: calendar::writable(&all_sources.peek()),
                             labels: source_labels.clone(),
+                        }
                         }
                     }),
                     on_translate: move |i: usize| translate.call(i),
