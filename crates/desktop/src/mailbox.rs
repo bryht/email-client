@@ -77,7 +77,8 @@ impl Snapshot {
                     continue;
                 };
                 // Outlook 发送的是服务端草稿本身，附件留在服务端；Gmail 只能还原转发原信的附件。
-                let attachments_ok = mime.attachment_count() == 0
+                // 正文中粘贴的图片随正文还原，不算附件。
+                let attachments_ok = email.attachments.iter().all(|a| a.inline)
                     || matches!(account, AccountConfig::Outlook { .. })
                     || forward_of.is_some();
                 if email.from.address.is_empty()
@@ -105,9 +106,7 @@ impl Snapshot {
                             to: reply::format_list(&email.to),
                             cc: reply::format_list(&email.cc),
                             subject: email.subject.clone(),
-                            html: html::clean_composer_html(
-                                email.html.trim_end_matches(['\r', '\n']),
-                            ),
+                            html: draft_html(&email, &raw),
                             forward: forward_of,
                         },
                     },
@@ -132,7 +131,7 @@ impl Snapshot {
             };
             if email.from.address.is_empty()
                 || mime.bcc().is_some()
-                || mime.attachment_count() > 0
+                || email.attachments.iter().any(|a| !a.inline)
                 || mime.text_body_count() > 1
                 || mime.html_body_count() > 1
                 || email.subject != reply_subject(&parent.0.subject)
@@ -148,13 +147,13 @@ impl Snapshot {
                 RemoteDraft {
                     location,
                     key,
-                    message_id: email.message_id,
+                    message_id: email.message_id.clone(),
                     content: LocalDraft {
                         sender: (!email.from.address.eq_ignore_ascii_case(account.address()))
                             .then(|| email.from.address.clone()),
                         to: reply::format_list(&email.to),
                         cc: reply::format_list(&email.cc),
-                        html: html::clean_composer_html(email.html.trim_end_matches(['\r', '\n'])),
+                        html: draft_html(&email, &raw),
                     },
                 },
             );
@@ -174,6 +173,17 @@ impl Snapshot {
         drafts::reconcile(dir, &self.remote, &self.blocked, &self.skipped, published)
             .map_err(|e| e.to_string())
     }
+}
+
+/// 邮箱草稿的正文在写信框中的样子：内嵌图片（`cid:`）还原成粘贴时的 `data:` 图片。
+fn draft_html(email: &Email, raw: &[u8]) -> String {
+    let body = email.html.trim_end_matches(['\r', '\n']);
+    let images = if email.attachments.iter().any(|a| a.inline) {
+        mail_core::inline::inline_images(raw)
+    } else {
+        Vec::new()
+    };
+    html::clean_composer_html(&mail_core::inline::embed_inline_images(body, &images))
 }
 
 /// 新邮件草稿的发信内容。没有收件人的草稿只保存在本机，返回 None。

@@ -42,6 +42,7 @@ mod icon;
 mod icons;
 mod identity;
 mod inbox;
+mod inline_images;
 mod instance;
 mod lang;
 mod links;

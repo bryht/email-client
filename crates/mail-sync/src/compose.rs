@@ -233,7 +233,23 @@ fn build(
     for m in &draft.cc {
         builder = builder.cc(mailbox(m)?);
     }
-    let body = MultiPart::alternative_plain_html(draft.text.clone(), draft.html.clone());
+    // 写信框里粘贴的图片是 data: 地址：换成 cid: 引用，图片作为内嵌部分（multipart/related）发出。
+    let (html, images) = mail_core::inline::extract_data_images(&draft.html);
+    let body = MultiPart::alternative_plain_html(draft.text.clone(), html);
+    let body = if images.is_empty() {
+        body
+    } else {
+        let mut related = MultiPart::related().multipart(body);
+        for image in images {
+            let content_type = ContentType::parse(&image.content_type)
+                .unwrap_or(ContentType::parse("image/png").expect("valid type"));
+            related = related.singlepart(
+                LAttachment::new_inline_with_name(image.content_id.clone(), image.file_name())
+                    .body(image.data, content_type),
+            );
+        }
+        related
+    };
     let body = if attachments.is_empty() {
         body
     } else {
@@ -378,6 +394,46 @@ mod tests {
         let copy = original_attachments(&built.raw);
         assert_eq!(copy, attachments);
         assert!(parsed.body_text(0).unwrap().contains("FYI"));
+    }
+
+    #[test]
+    fn pasted_images_are_sent_inline() {
+        let me = Mailbox::new(None, "lin@example.com");
+        let png = mail_core::inline::data_uri("image/png", b"\x89PNG-shot");
+        let html = format!("<p>Look:</p><p><img src=\"{png}\"></p>");
+        let draft = ReplyDraft {
+            sender: None,
+            to: vec![Mailbox::new(None, "maya@example.com")],
+            cc: vec![],
+            text: "Look:".into(),
+            html: html.clone(),
+        };
+        let built = build_new(&me, "Screenshot", &draft, None).unwrap();
+        let raw = String::from_utf8_lossy(&built.raw);
+        assert!(raw.contains("multipart/related"), "{raw}");
+        assert!(!raw.contains("data:image"), "{raw}");
+        let parsed = Email::parse(&built.raw).unwrap();
+        assert!(parsed.html.contains("src=\"cid:img-"), "{}", parsed.html);
+        assert_eq!(parsed.attachments.len(), 1);
+        assert!(parsed.attachments[0].inline);
+        assert!(parsed.attachments[0].name.ends_with(".png"));
+        let images = mail_core::inline::inline_images(&built.raw);
+        assert_eq!(images[0].data, b"\x89PNG-shot");
+        // 读回草稿时还原成原来的写信框内容。
+        let back = mail_core::inline::embed_inline_images(&parsed.html, &images);
+        assert!(back.contains(&html), "{back}");
+        // 转发时原信附件仍在外层，与内嵌图片分开。
+        let original = original();
+        let file = Attachment {
+            name: "plan.pdf".into(),
+            content_type: "application/pdf".into(),
+            data: b"%PDF".to_vec(),
+        };
+        let forward = build_forward(&original, &[file], &me, "Fwd: x", &draft, None).unwrap();
+        let parsed = Email::parse(&forward.raw).unwrap();
+        let inline: Vec<bool> = parsed.attachments.iter().map(|a| a.inline).collect();
+        assert_eq!(inline.iter().filter(|i| **i).count(), 1);
+        assert_eq!(inline.len(), 2);
     }
 
     #[test]

@@ -566,10 +566,13 @@ pub fn Timeline(props: TimelineProps) -> Element {
                         (false, true) => tr("仅看新内容", "Show new content only"),
                         (false, false) => tr("查看纯文本", "Show plain text"),
                     };
+                    let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
+                    let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
+                    let inline = inline.as_deref().map(Vec::as_slice);
                     let srcdoc = match &translated_shown {
                         // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍（再清洗会去掉改写过的 mailto 链接）。
-                        Some(t) => html::wrap_email_document(&t.html, crate::settings::remote_images()),
-                        None => html::email_srcdoc(&e.html, crate::settings::remote_images()),
+                        Some(t) => html::wrap_email_document(&html::with_inline_images(&t.html, inline), crate::settings::remote_images()),
+                        None => html::email_srcdoc(&e.html, crate::settings::remote_images(), inline),
                     };
                     let translate_key = key.clone();
                     let (translate_label, translate_busy) = match &translated {

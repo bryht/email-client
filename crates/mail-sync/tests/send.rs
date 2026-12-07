@@ -268,3 +268,124 @@ fn forwards_through_outlook_and_gmail() {
         vec!["casey@example.com"]
     );
 }
+
+/// 写信框里粘贴的图片：Outlook 上传为内嵌附件，Gmail 放进 multipart/related；对方收到的正文用 cid: 引用。
+#[test]
+fn pasted_images_go_out_inline() {
+    let shot = mail_core::inline::data_uri("image/png", b"\x89PNG-screenshot");
+    let other = mail_core::inline::data_uri("image/png", b"\x89PNG-second");
+    let with_images = |images: &[&str]| ReplyDraft {
+        html: format!(
+            "<p>See below:</p><p>{}</p>",
+            images
+                .iter()
+                .map(|u| format!("<img src=\"{u}\">"))
+                .collect::<String>()
+        ),
+        ..draft()
+    };
+    let inline_parts = |raw: &[u8]| {
+        let mut ids: Vec<String> = mail_core::inline::inline_images(raw)
+            .into_iter()
+            .map(|i| i.content_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    let mb = mailbox();
+    let mock = graph::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let mut client = outlook_client(&mock.base_url);
+    let report = client
+        .send_new("Screenshot", &with_images(&[&shot]))
+        .unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let sent = mb
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|m| m.email.message_id.as_deref() == Some(report.message_id.as_str()))
+        .unwrap();
+    assert!(!sent.email.html.contains("data:"), "{}", sent.email.html);
+    let images = mail_core::inline::inline_images(&sent.raw);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].data, b"\x89PNG-screenshot");
+    assert!(
+        sent.email
+            .html
+            .contains(&format!("cid:{}", images[0].content_id))
+    );
+    assert!(sent.email.attachments.iter().all(|a| a.inline));
+
+    // 草稿：重写时不重复上传；正文中删掉的图片从草稿附件中删掉。
+    let etag = client
+        .write_new_draft(
+            None,
+            None,
+            "Draft",
+            Some(&with_images(&[&shot, &shot])),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    let draft_of = |mb: &Mailbox| {
+        mb.snapshot()
+            .0
+            .into_iter()
+            .find(|m| m.folder == Folder::Drafts && !m.deleted)
+            .unwrap()
+    };
+    let stored = draft_of(&mb);
+    assert_eq!(inline_parts(&stored.raw).len(), 1);
+    assert_eq!(
+        etag,
+        format!("W/\"{}\"", stored.version),
+        "etag after upload"
+    );
+    let id = stored.graph_id();
+    let etag = client
+        .write_new_draft(
+            Some((&id, &etag)),
+            None,
+            "Draft",
+            Some(&with_images(&[&shot, &other])),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(inline_parts(&draft_of(&mb).raw).len(), 2);
+    let etag = client
+        .write_new_draft(
+            Some((&id, &etag)),
+            None,
+            "Draft",
+            Some(&with_images(&[&other])),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    let stored = draft_of(&mb);
+    let left = mail_core::inline::inline_images(&stored.raw);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].data, b"\x89PNG-second");
+    assert_eq!(etag, format!("W/\"{}\"", stored.version));
+    // 读回的草稿还原成粘贴时的样子。
+    let back = mail_core::inline::embed_inline_images(&stored.email.html, &left);
+    assert!(back.contains(&format!("<img src=\"{other}\">")), "{back}");
+
+    // Gmail：multipart/related。
+    let imap = imap::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let smtp = smtp::start(mb.clone(), "127.0.0.1:0").unwrap();
+    let config = GmailConfig::plain(
+        "127.0.0.1",
+        imap.port,
+        smtp.port,
+        "lin@example.com",
+        APP_PASSWORD,
+    );
+    let me = Addr::new(Some("Lin Chen"), "lin@example.com");
+    let report = send_new_gmail(&config, &me, "Shot", &with_images(&[&shot])).unwrap();
+    assert_eq!(report.status, SendStatus::Sent);
+    let raw = smtp.sent().last().unwrap().raw.clone();
+    assert_eq!(inline_parts(&raw).len(), 1);
+}

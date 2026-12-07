@@ -440,7 +440,12 @@ impl AccountConfig {
         })?;
         let mut client = self.outlook_client(store, LoginMode::Interactive)?;
         let result = client
-            .write_reply_draft("", Some((&remote.key, etag)), Some(draft))
+            .write_reply_draft(
+                "",
+                Some((&remote.key, etag)),
+                Some(draft),
+                remote.content.html.contains("<img"),
+            )
             .map(|_| SendReport {
                 status: client.send_draft(&remote.key, message_id),
                 message_id: message_id.clone(),
@@ -524,7 +529,13 @@ impl AccountConfig {
         })?;
         let mut client = self.outlook_client(store, LoginMode::Interactive)?;
         let result = client
-            .write_new_draft(Some((&remote.key, etag)), None, subject, Some(draft))
+            .write_new_draft(
+                Some((&remote.key, etag)),
+                None,
+                subject,
+                Some(draft),
+                remote.content.html.contains("<img"),
+            )
             .map(|_| SendReport {
                 status: client.send_draft(&remote.key, &message_id),
                 message_id: message_id.clone(),
@@ -939,7 +950,15 @@ impl SyncConnection<'_> {
                     })
                     .transpose()?;
                 let draft = draft.map(|d| self.account.resolved_draft(d)).transpose()?;
-                client.write_new_draft(target, forward.map(|f| f.id), subject, draft.as_ref())
+                // 服务端草稿里有图片时，正文中删掉的图片也要从草稿附件中删掉。
+                let prune = existing.is_some_and(|r| r.content.html.contains("<img"));
+                client.write_new_draft(
+                    target,
+                    forward.map(|f| f.id),
+                    subject,
+                    draft.as_ref(),
+                    prune,
+                )
             }
             Provider::Gmail(config) => {
                 let target = existing
@@ -1008,7 +1027,8 @@ impl SyncConnection<'_> {
                     })
                     .transpose()?;
                 let draft = draft.map(|d| self.account.resolved_draft(d)).transpose()?;
-                client.write_reply_draft(original_id, target, draft.as_ref())
+                let prune = existing.is_some_and(|r| r.content.html.contains("<img"));
+                client.write_reply_draft(original_id, target, draft.as_ref(), prune)
             }
             Provider::Gmail(config) => {
                 let parent = original.message_id.as_deref().ok_or_else(mismatch)?;

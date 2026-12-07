@@ -359,6 +359,7 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .link-pop .ghost, .link-pop .primary { height: 28px; padding: 0 10px; }
 .editor { flex: 1; min-height: 180px; overflow: auto; background: var(--panel); padding: 14px 16px; line-height: 1.6; outline: none; font-size: 14.5px; }
 .editor p { margin: 0 0 10px; }
+.editor img { max-width: 100%; height: auto; vertical-align: bottom; }
 .editor:empty::before { content: attr(data-placeholder); color: var(--faint); }
 .plain { padding: 0 14px 6px; background: var(--panel); }
 .plain summary { cursor: pointer; color: var(--faint); font-size: 12px; padding: 4px 0; list-style-position: inside; }

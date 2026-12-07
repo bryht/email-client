@@ -47,6 +47,9 @@ pub struct Attachment {
     pub content_type: String,
     /// 解码后的字节数。
     pub size: usize,
+    /// 正文用 `cid:` 引用的内嵌图片：随正文显示，不在附件列表中列出。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
 }
 
 /// 回复时的默认收件人。
@@ -68,6 +71,8 @@ impl Email {
             .next()
             .ok_or(ParseError::MissingFrom)?;
 
+        let html = msg.body_html(0).map(|b| b.into_owned()).unwrap_or_default();
+        let referenced = crate::inline::referenced_content_ids(&html);
         Ok(Self {
             message_id: msg.message_id().map(String::from),
             subject: msg.subject().unwrap_or_default().to_string(),
@@ -83,16 +88,27 @@ impl Email {
                 .body_text(0)
                 .map(|b| b.replace("\r\n", "\n"))
                 .unwrap_or_default(),
-            html: msg.body_html(0).map(|b| b.into_owned()).unwrap_or_default(),
             attachments: msg
                 .attachments()
                 .enumerate()
-                .map(|(i, part)| Attachment {
-                    name: attachment_name(i, part),
-                    content_type: content_type(part),
-                    size: part.contents().len(),
+                .map(|(i, part)| {
+                    let content_type = content_type(part);
+                    let inline = crate::inline::is_inline_image_type(&content_type)
+                        && part
+                            .content_id()
+                            .map(crate::inline::clean_content_id)
+                            .is_some_and(|id| {
+                                referenced.iter().any(|r| r.eq_ignore_ascii_case(&id))
+                            });
+                    Attachment {
+                        name: attachment_name(i, part),
+                        content_type,
+                        size: part.contents().len(),
+                        inline,
+                    }
                 })
                 .collect(),
+            html,
         })
     }
 
@@ -159,7 +175,7 @@ fn attachment_name(index: usize, part: &MessagePart<'_>) -> String {
     }
 }
 
-fn content_type(part: &MessagePart<'_>) -> String {
+pub(crate) fn content_type(part: &MessagePart<'_>) -> String {
     part.content_type().map_or_else(
         || "application/octet-stream".to_owned(),
         |t| match t.subtype() {
@@ -271,11 +287,13 @@ On Mon, 2 Mar 2026 at 09:00, Maya <maya@example.com> wrote:\r\n\
                     name: "plan.pdf".into(),
                     content_type: "application/pdf".into(),
                     size: 8,
+                    inline: false,
                 },
                 Attachment {
                     name: "Attachment 2".into(),
                     content_type: "image/png".into(),
                     size: 4,
+                    inline: false,
                 },
             ]
         );
