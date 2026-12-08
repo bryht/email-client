@@ -123,6 +123,8 @@
 
 ### 阶段 4：写信框
 
+**当前进度。** Native 先用多行文本控件接通新邮件、回复、草稿保存和发送。Linux 下已从实际窗口编辑一封回复，并在本地 Gmail 模拟服务的“已发送”中核对纯文本及换行。现有富文本草稿在打开时保留原始 HTML，编辑后保留未改动的格式段落和内嵌图片。富文本编辑和工具栏仍待接入。
+
 - 把 `prototypes/crates/editor-model` 移入正式 crate，补齐单元测试；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
 - 原型尚未实现、正式版必须有的：滚动（含光标跟随）、光标闪烁、复制粘贴纯文本和带格式内容（经 `clean_composer_html` 清洗）、粘贴图片（沿用现在的缩放与 JPEG 压缩规则）、插入链接对话框、清除格式、与现在相同的快捷键、草稿自动保存、回复时引用原文、发送前转换为 HTML 和纯文本（`html_to_text`）。
@@ -165,7 +167,7 @@
 **阶段 0 摸底记录（2026-12-08）**
 
 - **版本。** crates.io 上的最新 0.8 是 `0.8.0-alpha.4`。两个前端锁定这一版本，默认启用 WebView。Linux 上默认 WebView 已通过编译检查。Native 的 Blitz 依赖声明要求 Rust 1.91，WebView 的新托盘依赖声明要求 Rust 1.90。本次用 Rust 1.100.1 验证。
-- **窗口。** Native 直接启动共用的主组件，已通过 Linux 编译检查和 Xvfb 首帧验证。预览的正文用纯文本，暂时无法编辑正文或发送。WebView 的 HTML 阅读、编辑器和 `--selftest` 仍由原入口提供。Native preview 工作流独立构建 Windows 和 Ubuntu 版，并在 Ubuntu 上检查实际绘制的窗口。现有发布流程继续以 WebView CI 为准。
+- **窗口。** Native 直接启动共用的主组件，已通过 Linux 编译检查和 Xvfb 窗口验证。当前预览支持 HTML 阅读和纯文本编辑，详细进度见阶段 3 和阶段 4。WebView 的 `--selftest` 仍由原入口提供。Native preview 工作流独立构建 Windows 和 Ubuntu 版，并在 Ubuntu 上检查实际绘制的窗口。现有发布流程继续以 WebView CI 为准。
 - **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
 - **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除已用 Rust 条件渲染遮罩来替换 `showModal()`。Clipboard、composition、toggle 等事件转换器仍会 panic，当前 Native 预览跳过依赖 `onpaste` 的写信框。上述控件仍需实机逐项检查。
 - **托盘和单实例。** 单实例进程逻辑共用，Native 窗口使用 winit 显示、取消最小化和请求前台焦点。Native alpha 的 `use_window_event` 在 Blitz 处理事件前接收原始 winit 事件，但回调无法消费事件，尚需替换关闭处理才能关闭到托盘。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。

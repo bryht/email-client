@@ -3,7 +3,9 @@
 
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
-use crate::mail_html::{clean_composer_html, html_to_text};
+use crate::mail_html::{
+    clean_composer_html, html_to_text, merge_formatting, signed_body, split_signature,
+};
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -228,14 +230,16 @@ const MAX_PASTED_IMAGE: usize = 2_500_000;
 pub struct ComposerProps {
     /// Rust 一侧保存的内容：始终是清洗后的 HTML。与回复建议面板共用。
     pub content: Signal<String>,
+    #[props(default)]
+    pub disabled: bool,
+    #[props(default)]
+    pub on_mount: Option<EventHandler<std::rc::Rc<MountedData>>>,
 }
 
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
     if !crate::platform::WEBVIEW {
-        return rsx! {
-            p { class: "ai-note", {tr("原生预览暂不支持编辑正文。", "Message editing is unavailable in the native preview.")} }
-        };
+        return rsx! { NativeComposer { ..props } };
     }
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
@@ -386,5 +390,84 @@ pub fn Composer(props: ComposerProps) -> Element {
                 pre { "{plain}" }
             }
         }
+    }
+}
+
+#[component]
+fn NativeComposer(props: ComposerProps) -> Element {
+    let mut content = props.content;
+    let mut emitted = use_signal(|| content.peek().clone());
+    let mut original = use_signal(|| content.peek().clone());
+    let mut revision = use_signal(|| 0u64);
+    // Rust 可以恢复草稿、填入建议或清空已发内容。只在外部替换时重建
+    // 原生控件，让正常输入保留 Blitz 的光标、选区和输入法组合状态。
+    use_effect(move || {
+        let html = content();
+        if html != *emitted.peek() {
+            emitted.set(html.clone());
+            original.set(html);
+            revision += 1;
+        }
+    });
+    let initial = original.read();
+    let (_, signature) = split_signature(&initial);
+    let mut text = html_to_text(&initial);
+    if !signature.is_empty() && html_to_text(split_signature(&initial).0).is_empty() {
+        text.insert_str(0, "\n\n");
+    }
+    rsx! {
+        div { class: "composer-pane",
+            textarea {
+                key: "{revision}", id: EDITOR_ID, class: "editor native-editor",
+                aria_label: tr("邮件正文", "Message body"),
+                placeholder: tr("在这里写信…", "Write your message…"),
+                disabled: props.disabled,
+                onmounted: move |e| {
+                    if let Some(mount) = props.on_mount { mount.call(e.data()); }
+                },
+                oninput: move |e| {
+                    let html = native_body(&original.peek(), &e.value());
+                    if html != *content.peek() {
+                        emitted.set(html.clone());
+                        content.set(html);
+                    }
+                },
+                "{text}"
+            }
+        }
+    }
+}
+
+fn native_body(original: &str, text: &str) -> String {
+    let (body, signature) = split_signature(original);
+    let footer = html_to_text(signature);
+    if !footer.is_empty()
+        && let Some(message) = text.strip_suffix(&footer)
+        && (message.is_empty() || message.ends_with('\n'))
+    {
+        return signed_body(&merge_formatting(body, message), signature);
+    }
+    merge_formatting(original, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_edit_preserves_unedited_formatting_images_and_signature() {
+        let image = r#"<img src="data:image/png;base64,abcd">"#;
+        let original = format!("<p><b>Original</b></p><p>Change me{image}</p>");
+        let signature = crate::mail_html::signature_html("Maya");
+        let edited = native_body(
+            &signed_body(&original, &signature),
+            "Original\n\nUpdated & completed\n\nMaya",
+        );
+        assert_eq!(
+            edited,
+            format!(
+                "<p><b>Original</b></p><p>Updated &amp; completed</p><p>{image}</p>{signature}"
+            )
+        );
     }
 }

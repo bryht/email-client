@@ -1868,9 +1868,17 @@ fn MailboxView(
             .is_some_and(|p| p.focus && p.open && p.key == current);
         u32::from(requested)
     });
+    let mut editor_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut editor_focused = use_signal(|| false);
     use_effect(move || {
         if focus_request() > 0 {
-            focus_editor();
+            if platform::WEBVIEW {
+                focus_editor();
+            } else if let Some(target) = editor_target.read().clone() {
+                spawn(async move {
+                    let _ = target.set_focus(true).await;
+                });
+            }
         }
     });
     use_effect(move || {
@@ -1922,10 +1930,20 @@ fn MailboxView(
         content.set(draft.html.clone());
         persist.call(draft)
     });
+    let current_draft = move || LocalDraft {
+        sender: sender.peek().clone(),
+        to: to.peek().clone(),
+        cc: cc.peek().clone(),
+        html: content.peek().clone(),
+    };
     // 先保存右栏（回信或新邮件）中尚未送达 Rust 的文字。`only_idle` 时光标在输入控件中则不保存。
     let save_editors = move |only_idle: bool| async move {
-        if !platform::WEBVIEW {
-            return true;
+        if !platform::WEBVIEW
+            && only_idle
+            && *editor_focused.peek()
+            && (*replying.peek() || compose.peek().is_some())
+        {
+            return false;
         }
         if compose.peek().is_some() {
             let sources = all_sources.peek().clone();
@@ -1936,6 +1954,8 @@ fn MailboxView(
                     false
                 }
             }
+        } else if !platform::WEBVIEW {
+            persist.call(current_draft())
         } else {
             let draft = if only_idle {
                 reply::idle_draft().await
@@ -2383,10 +2403,16 @@ fn MailboxView(
                 }
             }
             if let Some(panel) = new_panel {
-                section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(), {panel} }
+                section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(),
+                    onfocusin: move |_| editor_focused.set(true),
+                    onfocusout: move |_| editor_focused.set(false),
+                    {panel}
+                }
             } else {
             // 只浏览时、查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
             section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open() || !replying(),
+                onfocusin: move |_| editor_focused.set(true),
+                onfocusout: move |_| editor_focused.set(false),
                 div { class: "new-head",
                     h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
                     button { class: "ghost small", disabled: sending(),
@@ -2415,7 +2441,12 @@ fn MailboxView(
                                     let parent = parent.clone();
                                     let dir=dir.to_path_buf();
                                     spawn(async move {
-                                        let Some(live) = reply::read_draft().await else {return};
+                                        let live = if platform::WEBVIEW {
+                                            let Some(live) = reply::read_draft().await else { return };
+                                            live
+                                        } else {
+                                            current_draft()
+                                        };
                                         if !persist.call(live) {return}
                                         let restored = drafts::restore_copy(&dir,&parent,id,previous.peek().as_ref());
                                         match restored {
@@ -2473,7 +2504,9 @@ fn MailboxView(
                         reply_open.set(Some(ReplyPanel { key: current.clone(), open: false, focus: false }));
                         on_sync.call(LoginMode::Interactive);
                     },
-                    div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
+                    div { inert: sending().then_some(""), style: "display:contents",
+                        Composer { content, disabled: sending() || syncing, on_mount: move |target| editor_target.set(Some(target)) }
+                    }
                 }
             }
             }

@@ -153,7 +153,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let mailbox_dir = use_signal(|| props.mailbox_dir.clone());
     let managed = props.managed;
     let mut send = move || {
-        if !crate::platform::WEBVIEW || busy() {
+        if busy() {
             return;
         }
         let Some(account) = account.read().clone() else {
@@ -166,7 +166,12 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         busy.set(true);
         spawn(async move {
             // 发送时直接读取编辑区，保证发出的就是屏幕上看到的内容（最后几个字可能还没同步）。
-            let snapshot = read_draft().await.unwrap_or_else(|| LocalDraft {
+            let live = if crate::platform::WEBVIEW {
+                read_draft().await
+            } else {
+                None
+            };
+            let snapshot = live.unwrap_or_else(|| LocalDraft {
                 sender: sender(),
                 to: to(),
                 cc: cc(),
@@ -288,7 +293,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         }
         {props.children}
         SendRow {
-            disabled: !crate::platform::WEBVIEW || busy() || props.syncing || !sender_available,
+            disabled: busy() || props.syncing || !sender_available,
             busy: busy(),
             has_account,
             status: status.read().clone(),
@@ -305,11 +310,13 @@ fn RecipientFields(mut to: Signal<String>, mut cc: Signal<String>, disabled: boo
     rsx! {
         label { class: "field",
             span { {tr("收件人", "To")} }
-            input { id: "reply-to", disabled, initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
+            input { id: "reply-to", disabled, initial_value: "{initial_to}",
+                value: (!crate::platform::WEBVIEW).then(|| initial_to.clone()), oninput: move |e| to.set(e.value()) }
         }
         label { class: "field",
             span { {tr("抄送", "Cc")} }
-            input { id: "reply-cc", disabled, initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
+            input { id: "reply-cc", disabled, initial_value: "{initial_cc}",
+                value: (!crate::platform::WEBVIEW).then(|| initial_cc.clone()), oninput: move |e| cc.set(e.value()) }
         }
     }
 }
@@ -331,7 +338,9 @@ pub fn SendRow(
                 class: "primary",
                 "data-send": "",
                 disabled,
-                title: if has_account { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") } else { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() },
+                title: if !has_account { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() }
+                    else if crate::platform::WEBVIEW { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") }
+                    else { tr("发送", "Send").to_owned() },
                 onclick: move |_| on_send.call(()),
                 Glyph { icon: Icon::Send }
                 if busy { {tr("发送中…", "Sending…")} } else { {tr("发送", "Send")} }
@@ -345,7 +354,7 @@ pub fn SendRow(
                     button { class: "ghost", onclick: move |_| on_send.call(()), {tr("重试", "Retry")} }
                 }
             }
-            if has_account && !busy {
+            if crate::platform::WEBVIEW && has_account && !busy {
                 span { class: "send-hint", kbd { "{SEND_SHORTCUT}" } {tr(" 发送", " to send")} }
             }
         }

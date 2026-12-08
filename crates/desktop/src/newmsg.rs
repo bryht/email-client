@@ -565,7 +565,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let managed = props.managed;
     let on_sent = props.on_sent;
     let mut send = move |_: ()| {
-        if !crate::platform::WEBVIEW || busy() {
+        if busy() {
             return;
         }
         let Some(state) = compose.peek().clone() else {
@@ -582,7 +582,9 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         busy.set(true);
         spawn(async move {
             // 读取屏幕上的内容，最后几个字可能还没有同步到 Rust。
-            if let Some(live) = read_panel(false).await {
+            if !crate::platform::WEBVIEW {
+                update(&|c| c.draft.html.clone_from(&content.peek()));
+            } else if let Some(live) = read_panel(false).await {
                 update(&|c| c.apply(&live));
             }
             let Some(state) = compose.peek().clone() else {
@@ -899,6 +901,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             label { class: "field",
                 span { {tr("收件人", "To")} }
                 input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
+                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.to.clone()),
                     onmounted: move |e| async move {
                         if blank_to {
                             let _ = e.set_focus(true).await;
@@ -909,17 +912,19 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             label { class: "field",
                 span { {tr("抄送", "Cc")} }
                 input { id: "new-cc", disabled: busy(), initial_value: "{initial.draft.cc}",
+                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.cc.clone()),
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); } }
             }
             label { class: "field",
                 span { {tr("主题", "Subject")} }
                 input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
+                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.subject.clone()),
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
             }
         }
-        div { inert: busy().then_some(""), style: "display:contents", Composer { content } }
+        div { inert: busy().then_some(""), style: "display:contents", Composer { content, disabled: busy() || props.syncing } }
         crate::reply::SendRow {
-            disabled: !crate::platform::WEBVIEW || busy() || props.syncing || !can_send,
+            disabled: busy() || props.syncing || !can_send,
             busy: busy(),
             has_account: account.is_some(),
             status: status(),
