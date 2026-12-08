@@ -31,6 +31,8 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockKind {
     Paragraph,
+    /// 没有段距的一行（`<div>`）。Chromium 的 contenteditable 在回车退出列表时生成它。
+    Div,
     Bullet,
     Numbered(u32),
     Quote,
@@ -153,6 +155,7 @@ impl Doc {
             let inner: String = b.runs.iter().map(run_html).collect();
             match &b.kind {
                 BlockKind::Paragraph => out += &format!("<p>{inner}</p>"),
+                BlockKind::Div => out += &format!("<div>{inner}</div>"),
                 BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li>{inner}</li>"),
                 BlockKind::Quote => out += &format!("<blockquote>{inner}</blockquote>"),
                 BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\">{inner}</p>"),
@@ -231,12 +234,14 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
             NodeData::Element { name, .. } => {
                 let tag = &*name.local;
                 match tag {
-                    "p" | "div" => {
+                    tag @ ("p" | "div") => {
                         let mut runs = vec![];
                         let mut images = vec![];
                         walk_inline(child, Style::default(), &mut runs, &mut images);
                         let kind = if attr(child, "class").is_some_and(|c| c.contains("letterdesk-signature")) {
                             BlockKind::Signature
+                        } else if tag == "div" {
+                            BlockKind::Div
                         } else {
                             BlockKind::Paragraph
                         };
@@ -359,6 +364,7 @@ pub fn view_to_html(view: &View) -> String {
         let data = format!(" data-b=\"{bi}\"");
         match &b.kind {
             BlockKind::Paragraph => out += &format!("<p{data}>{inner}</p>"),
+            BlockKind::Div => out += &format!("<div{data}>{inner}</div>"),
             BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li{data}>{inner}</li>"),
             BlockKind::Quote => out += &format!("<blockquote{data}>{inner}</blockquote>"),
             BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>"),

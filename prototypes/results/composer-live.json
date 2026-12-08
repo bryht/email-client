@@ -45,15 +45,15 @@
   }
  ],
  "latency_ms": {
-  "avg_layout": 1.2188453608247423,
-  "avg_model": 0.0664639175257732,
-  "avg_paint": 2.2493298969072164,
+  "avg_layout": 0.8853505154639175,
+  "avg_model": 0.045855670103092785,
+  "avg_paint": 1.8007835051546393,
   "inputs": 97,
-  "max": 6.972,
-  "p50": 3.202,
-  "p90": 4.889
+  "max": 12.471,
+  "p50": 2.504,
+  "p90": 3.147
  },
- "startup_ms": 23.6,
+ "startup_ms": 30.7,
  "steps": [
   {
    "step": "01-typed",
@@ -99,117 +99,45 @@
   },
   {
    "step": "07-list-enter",
-   "ssim": 0.8189,
-   "pixel_match": 0.9217,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 5,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9908,
+   "pixel_match": 0.9851,
+   "structure_same": true,
+   "structure_diffs": []
   },
   {
    "step": "08-word-delete",
-   "ssim": 0.8196,
-   "pixel_match": 0.9221,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 5,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9908,
+   "pixel_match": 0.9854,
+   "structure_same": true,
+   "structure_diffs": []
   },
   {
    "step": "09-shift-down",
-   "ssim": 0.8042,
-   "pixel_match": 0.9132,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 5,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9753,
+   "pixel_match": 0.9764,
+   "structure_same": true,
+   "structure_diffs": []
   },
   {
    "step": "10-delete-across-blocks",
-   "ssim": 0.8076,
-   "pixel_match": 0.9184,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 4,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9892,
+   "pixel_match": 0.9862,
+   "structure_same": true,
+   "structure_diffs": []
   },
   {
    "step": "11-undo",
-   "ssim": 0.8042,
-   "pixel_match": 0.9132,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 5,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9753,
+   "pixel_match": 0.9764,
+   "structure_same": true,
+   "structure_diffs": []
   },
   {
    "step": "12-cjk-underline",
-   "ssim": 0.8174,
-   "pixel_match": 0.9203,
-   "structure_same": false,
-   "structure_diffs": [
-    {
-     "index": 5,
-     "blitz": [
-      "p",
-      "Out of the list."
-     ],
-     "chromium": [
-      "div",
-      "Out of the list."
-     ]
-    }
-   ]
+   "ssim": 0.9898,
+   "pixel_match": 0.9844,
+   "structure_same": true,
+   "structure_diffs": []
   }
  ]
 }

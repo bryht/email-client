@@ -252,7 +252,7 @@ if (SCRIPT.steps) {
   const m = SCRIPT.mouse;
   $('checks').innerHTML = [
     [`${SCRIPT.hit.ok}/${SCRIPT.hit.tried}`, '命中往返：每个字符边界上“点击”，都回到同一位置'],
-    [`${same}/${n}`, `步骤结构与 Chromium 一致；其余 ${n-same} 步只差一处：回车退出列表时 Chromium 生成 &lt;div&gt;，模型生成 &lt;p&gt;`],
+    [`${same}/${n}`, same===n ? '每一步的块结构（类型与文字）都与 Chromium 一致，包括回车退出列表时生成的 &lt;div&gt;' : `步骤的块结构与 Chromium 一致`],
     [`${L.p50.toFixed(1)} ms`, `每次输入到画完一帧的中位数（P90 ${L.p90.toFixed(1)} ms，${L.inputs} 次；排版 ${L.avg_layout.toFixed(1)} ms + CPU 绘制 ${L.avg_paint.toFixed(1)} ms，672×820）`],
     [m.filter(x=>x.selected==='rollout plan'||x.selected==='staging'||x.html_has||x.caret_after_lei).length+'/4', '鼠标：拖选、双击选词、工具栏按钮、点中文字的右半']
   ].map(([b,t])=>`<div><b>${b}</b>${t}</div>`).join('');

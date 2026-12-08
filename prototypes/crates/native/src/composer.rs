@@ -84,6 +84,7 @@ pub fn build(cx: &mut Ctx, view: &View) -> (DisplayList, u32) {
         let next_list = blocks.get(bi + 1).is_some_and(|n| std::mem::discriminant(&n.kind) == std::mem::discriminant(&b.kind));
         let (top, bottom, indent) = match b.kind {
             BlockKind::Quote => (SIZE as f64, SIZE as f64, 40.0),
+            BlockKind::Div => (0.0, 0.0, 0.0),
             _ if is_list => (if prev_list { 0.0 } else { SIZE as f64 }, if next_list { 0.0 } else { SIZE as f64 }, 40.0),
             _ => (0.0, 10.0, 0.0),
         };

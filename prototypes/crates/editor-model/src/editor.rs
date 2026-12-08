@@ -349,9 +349,10 @@ impl Editor {
         let p = self.focus;
         let kind = self.doc.blocks[p.block].kind.clone();
         let empty = self.block_len(p.block) == 0;
-        // 空的列表项或引用按回车：退出列表 / 引用，变成普通段落（与浏览器一致）。
+        // 空的列表项或引用按回车：退出列表 / 引用。与 Chromium 的 contenteditable 一致：
+        // 退出列表变成 <div>（没有段距），退出引用变成段落。
         if empty && matches!(kind, BlockKind::Bullet | BlockKind::Numbered(_) | BlockKind::Quote) {
-            self.doc.blocks[p.block].kind = BlockKind::Paragraph;
+            self.doc.blocks[p.block].kind = if kind == BlockKind::Quote { BlockKind::Paragraph } else { BlockKind::Div };
             self.renumber();
             return;
         }
@@ -718,7 +719,13 @@ mod tests {
         e.enter();
         e.enter();
         e.insert_text("after");
-        assert_eq!(e.doc.to_html(), "<ul><li>one</li><li>two</li></ul><p>after</p>");
+        assert_eq!(e.doc.to_html(), "<ul><li>one</li><li>two</li></ul><div>after</div>");
+        // 在 div 里回车继续生成 div；div 能原样解析回来
+        e.enter();
+        e.insert_text("more");
+        let html = e.doc.to_html();
+        assert_eq!(html, "<ul><li>one</li><li>two</li></ul><div>after</div><div>more</div>");
+        assert_eq!(Doc::parse_html(&html).to_html(), html);
     }
 
     #[test]

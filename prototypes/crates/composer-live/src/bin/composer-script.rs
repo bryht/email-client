@@ -40,6 +40,7 @@ fn blocks_json(c: &LiveComposer) -> Value {
             .map(|b| {
                 let tag = match b.kind {
                     BlockKind::Paragraph | BlockKind::Signature => "p",
+                    BlockKind::Div => "div",
                     BlockKind::Bullet => "ul>li",
                     BlockKind::Numbered(_) => "ol>li",
                     BlockKind::Quote => "blockquote",
