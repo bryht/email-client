@@ -1,0 +1,34 @@
+name: Native preview
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  native:
+    name: Build preview (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-preview
+      - name: Install desktop dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: >-
+          scripts/ci-apt-install.sh libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-0
+          libwayland-dev libfontconfig1-dev libssl-dev xvfb xauth xdotool imagemagick
+      - run: cargo build --locked -p letterdesk-desktop --no-default-features --features native
+      - name: Start preview under Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh
