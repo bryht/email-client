@@ -339,8 +339,9 @@ fn DateTimeField(
     }));
     rsx! {
         input { r#type: "text", class: "native-event-date-time", disabled,
-            aria_label: "{label} ({format})", placeholder: format, value: rendered(),
+            aria_label: "{label} ({format})", placeholder: format,
             oninput: move |event| on_value.call(event.value()),
+            ..crate::platform::initial_field(&rendered()),
         }
     }
 }
