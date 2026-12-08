@@ -12,17 +12,22 @@ import threading
 import time
 
 
-def image_pixels(window):
-    pixels = subprocess.check_output(
-        ["import", "-window", window, "-depth", "8", "rgb:-"],
-        stderr=subprocess.DEVNULL,
-    )
-    return pixels.count(bytes.fromhex("e50071"))
+def image_pixels(window, color):
+    try:
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-depth", "8", "rgb:-"],
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return 0
+    return pixels.count(bytes.fromhex(color))
 
 
-def check(binary, server, seen, work, load_images):
+def check(binary, server, seen, work, embedded, load_images):
     profile = work / str(load_images)
-    profile.mkdir()
+    mailbox = profile / "mail"
+    mailbox.mkdir(parents=True)
     (profile / "settings.json").write_text(
         '{"block_remote_images":false}' if load_images else '{"block_remote_images":true}'
     )
@@ -33,14 +38,17 @@ def check(binary, server, seen, work, load_images):
     msg["Subject"] = "Sample image"
     msg.set_content(
         f'<style>@import url("{base}/external.css");</style>'
-        f'<p>Sample image</p><img width="160" height="70" src="{base}/photo.png">',
+        f'<p>Sample image</p><img width="160" height="70" src="{base}/photo.png">'
+        '<img width="160" height="70" src="cid:embedded@example.test">',
         subtype="html",
     )
-    path = profile / "sample.eml"
+    msg.add_related(embedded, maintype="image", subtype="png", cid="<embedded@example.test>",
+                    filename="embedded.png", disposition="inline")
+    path = mailbox / "sample.eml"
     path.write_bytes(msg.as_bytes())
     with (profile / "app.log").open("w+") as log:
         app = subprocess.Popen(
-            [binary, "--email", path],
+            [binary, "--mailbox", mailbox],
             stdout=log,
             stderr=subprocess.STDOUT,
             env=dict(os.environ, LETTERDESK_CONFIG_DIR=str(profile)),
@@ -51,17 +59,19 @@ def check(binary, server, seen, work, load_images):
                 timeout=20,
                 text=True,
             ).splitlines()[0]
+            for _ in range(60):
+                if image_pixels(window, "138c7b") >= 500 and (
+                    not load_images or image_pixels(window, "e50071") >= 500
+                ):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("预期的内嵌或远程图片没有绘制出来")
             if load_images:
-                for _ in range(60):
-                    if image_pixels(window) >= 500:
-                        break
-                    time.sleep(0.1)
-                else:
-                    raise AssertionError("远程图片没有绘制出来")
                 assert seen and set(seen) == {"/photo.png"}, seen
             else:
                 time.sleep(1)
-                assert image_pixels(window) < 500 and not seen, seen
+                assert image_pixels(window, "e50071") < 500 and not seen, seen
             assert app.poll() is None
         except Exception:
             log.seek(0)
@@ -124,6 +134,7 @@ def check_mailto(binary, work):
 def main():
     binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
     png = subprocess.check_output(["convert", "-size", "160x70", "xc:#e50071", "PNG24:-"])
+    embedded = subprocess.check_output(["convert", "-size", "160x70", "xc:#138c7b", "PNG24:-"])
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -142,13 +153,13 @@ def main():
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as work:
-                check(binary, server, seen, Path(work), load_images=False)
-                check(binary, server, seen, Path(work), load_images=True)
+                check(binary, server, seen, Path(work), embedded, load_images=False)
+                check(binary, server, seen, Path(work), embedded, load_images=True)
                 check_mailto(binary, Path(work))
         finally:
             server.shutdown()
             thread.join()
-    print("原生邮件正文通过远程图片开关、样式表隔离和 mailto 测试")
+    print("原生邮件正文通过内嵌图片、远程图片开关、样式表隔离和 mailto 测试")
 
 
 if __name__ == "__main__":
