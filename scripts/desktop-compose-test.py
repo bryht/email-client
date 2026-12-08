@@ -208,14 +208,21 @@ def run(root):
         else:
             args.extend(["--mailbox", mailbox or mail, "--account", account])
         with process(args, root / "desktop.log") as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
+            wid = command("timeout", "60", "xdotool", "search", "--sync", "--onlyvisible",
+                          "--pid", str(app.pid), "--name", "^Parley$").splitlines()[0]
             def painted():
                 if app.poll() is not None:
                     raise RuntimeError((root / "desktop.log").read_text())
-                return int(command("import", "-window", wid, "-crop", "75x50+0+0",
-                                   "+repage", "-format", "%k", "info:")) > 12
-            wait_for("窗口首帧", painted, 60)
+                try:
+                    result = subprocess.check_output(
+                        ["import", "-window", wid, "-crop", "75x50+0+0", "+repage", "-format", "%k", "info:"],
+                        stderr=subprocess.DEVNULL, text=True, timeout=3,
+                    )
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    return False
+                return int(result) > 12
             try:
+                wait_for("窗口首帧", painted, 60)
                 yield
             except Exception:
                 artifact = os.getenv("ARTIFACT_DIR")

@@ -36,6 +36,11 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# Native 的全特性依赖图包含可选 GPU 后端，Naga 的十六进制解析器以 CC0 发布。
+[[licenses.exceptions]]
+crate = "hexf-parse@0.2.1"
+allow = ["CC0-1.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
