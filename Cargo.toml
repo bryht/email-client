@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mail-core", "crates/conversation", "crates/ai", "crates/cli", "crates/desktop", "crates/mock-servers", "crates/mail-sync", "crates/mail-store"]
+members = ["crates/mail-core", "crates/conversation", "crates/ai", "crates/cli", "crates/desktop", "crates/mock-servers", "crates/mail-sync", "crates/mail-store", "crates/editor-model"]
 
 [workspace.package]
 version = "0.1.0"

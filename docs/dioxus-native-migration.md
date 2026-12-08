@@ -52,7 +52,7 @@
 
 1. **在同一个 crate 里双前端并存，直到切换完成。** 用 Cargo feature 选择前端：`webview`（默认，现在的实现）和 `native`。共用全部组件与业务代码，只有第 3 节列出的点分成两套实现，放在一个薄的平台层里（建议 `src/platform/{webview,native}.rs`），组件只调用平台层。这样任何时候都能从 main 发布 WebView 版本，不会因迁移卡住发版。
 2. **去掉所有 `document::eval`。** Native 前端没有 JS。现有 18 处 `document::eval`（另有 `selftest.rs` 自己的 JS 检查） 要么改成 Rust 状态和 rsx 事件（大多数），要么改成对 Blitz 文档的直接调用。先在 WebView 前端里就改成 Rust 写法，两个前端都受益，也缩小平台层。
-3. **写信框做成 Blitz 自定义元素。** 文档模型复用 `prototypes/crates/editor-model`（移入正式 crate，如 `crates/editor`），渲染、命中测试、输入法沿用 `composer-live` 的做法。Dioxus Native 不转发输入法事件，所以写信框要直接接 winit 的 `Ime` 和键盘事件（第 5.2 节）。
+3. **写信框做成 Blitz 自定义元素。** 文档模型复用 `crates/editor-model`，渲染、命中测试、输入法沿用 `composer-live` 的做法。Dioxus Native 不转发输入法事件，所以写信框要直接接 winit 的 `Ime` 和键盘事件（第 5.2 节）。
 4. **来信正文作为子文档显示。** 不再用 iframe：每封来信是一个独立的 Blitz 文档，经应用的 `html.rs` 清洗，由应用自己的网络层加载资源：放行 `data:`，远程图片按现有设置放行，其他一律拒绝。Blitz 不执行脚本，所以没有 JS 沙箱问题；但清洗仍要保留，它还负责去掉表单、嵌入框架和危险链接。
 5. **验收以现有测试为准。** 桌面验收测试依赖 AT-SPI；Dioxus Native 通过 AccessKit 提供无障碍树（Linux 上同样走 AT-SPI），尽量让现有脚本不改或少改就能跑 Native 前端。
 
@@ -100,7 +100,7 @@
 
 ### 阶段 2：Native 外壳与基础界面
 
-**当前进度。** Native 的设置页可以勾选是否加载远程图片，发件地址、发件邮箱、界面语言和写入日历使用按钮选择。日程表单用 `YYYY-MM-DD` 和 `HH:MM` 文本输入日期和时间，并沿用已有的时区、全天和日期范围校验。Blitz alpha 在切换语言时重排整棵界面树会崩溃，Native 先保存语言偏好，在下次启动时应用。
+**当前进度。** Native 的设置页可以勾选是否加载远程图片，发件地址、发件邮箱、界面语言和写入日历使用按钮选择。日程表单用 `YYYY-MM-DD` 和 `HH:MM` 文本输入日期和时间，并沿用已有的时区、全天和日期范围校验。已在 Linux 的 Native 窗口通过模拟 Outlook 新建日程，并在日历里看到保存的时间。Blitz alpha 在切换语言时重排整棵界面树会崩溃，Native 先保存语言偏好，在下次启动时应用。
 
 - 窗口：标题、图标、尺寸、最小尺寸、系统缩放（winit `scale_factor`，原型已验证 150%）。
 - 托盘与关闭行为（`tray.rs`）、单实例（`instance.rs`）、通知点击后激活窗口。
@@ -125,9 +125,9 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 先用多行文本控件接通新邮件、回复、草稿保存和发送。Linux 下已从实际窗口编辑一封回复，并在本地 Gmail 模拟服务的“已发送”中核对纯文本及换行。现有富文本草稿在打开时保留原始 HTML，编辑后保留未改动的格式段落和内嵌图片。富文本编辑和工具栏仍待接入。
+**当前进度。** Native 先用多行文本控件接通新邮件、回复、草稿保存和发送。Linux 下已从实际窗口编辑一封回复，并在本地 Gmail 模拟服务的“已发送”中核对纯文本及换行。现有富文本草稿在打开时保留原始 HTML，编辑后保留未改动的格式段落和内嵌图片。写信文档模型已移入 `crates/editor-model`，覆盖旧草稿的行内文本和换行，富文本控件仍待接入。
 
-- 把 `prototypes/crates/editor-model` 移入正式 crate，补齐单元测试；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
+- 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
 - 原型尚未实现、正式版必须有的：滚动（含光标跟随）、光标闪烁、复制粘贴纯文本和带格式内容（经 `clean_composer_html` 清洗）、粘贴图片（沿用现在的缩放与 JPEG 压缩规则）、插入链接对话框、清除格式、与现在相同的快捷键、草稿自动保存、回复时引用原文、发送前转换为 HTML 和纯文本（`html_to_text`）。
 - 与现有写信框保持一致的行为：回车退出列表生成 `<div>`（原型已对齐）；其余以原型脚本对比的方式逐项核对（`prototypes/corpus/composer/script.json` 可扩充）。
@@ -189,7 +189,7 @@ Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任�
 
 | 原型 | 用途 |
 | --- | --- |
-| `prototypes/crates/editor-model` | 写信框文档模型与全部编辑操作，14 个单元测试 |
+| `crates/editor-model` | 写信框文档模型与编辑操作，15 个单元测试 |
 | `prototypes/crates/composer-live` | Blitz 渲染编辑区、命中测试、光标矩形、winit 键盘与输入法处理、性能计时 |
 | `prototypes/crates/email-blitz` | 只放行 `data:` 的网络层、离屏渲染来信 |
 | `prototypes/tools/x11-test.sh`、`x11-ime-test.sh` | 在 Xvfb 中用 xdotool 和 ibus 拼音驱动真实窗口 |

@@ -9,6 +9,6 @@ publish.workspace = true
 [dependencies]
 egui = "0.34"
 egui_software_backend = "0.0.3"
-editor-model = { path = "../editor-model" }
+editor-model = { path = "../../../crates/editor-model" }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }

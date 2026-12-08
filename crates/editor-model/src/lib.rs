@@ -38,7 +38,9 @@ pub enum BlockKind {
     Quote,
     Signature,
     /// PNG 字节（写信框只允许内嵌 data: 图片）。
-    Image { png: Vec<u8> },
+    Image {
+        png: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,9 +100,10 @@ impl Doc {
 
     /// 找到 `needle` 第一次出现的位置（起点）。
     pub fn find(&self, needle: &str) -> Option<Pos> {
-        self.blocks.iter().enumerate().find_map(|(i, b)| {
-            b.text().find(needle).map(|offset| Pos { block: i, offset })
-        })
+        self.blocks
+            .iter()
+            .enumerate()
+            .find_map(|(i, b)| b.text().find(needle).map(|offset| Pos { block: i, offset }))
     }
 
     pub fn overlay_from_state(&self, state: &serde_json::Value) -> Overlay {
@@ -108,13 +111,22 @@ impl Doc {
             "selection" => {
                 let t = state["text"].as_str().unwrap();
                 let start = self.find(t).expect("selection text");
-                Overlay::Selection { start, end: Pos { block: start.block, offset: start.offset + t.len() } }
+                Overlay::Selection {
+                    start,
+                    end: Pos {
+                        block: start.block,
+                        offset: start.offset + t.len(),
+                    },
+                }
             }
             _ => {
                 let after = state["after"].as_str().unwrap();
                 let p = self.find(after).expect("ime anchor");
                 Overlay::Ime {
-                    at: Pos { block: p.block, offset: p.offset + after.len() },
+                    at: Pos {
+                        block: p.block,
+                        offset: p.offset + after.len(),
+                    },
                     preedit: state["preedit"].as_str().unwrap().to_owned(),
                 }
             }
@@ -132,7 +144,13 @@ impl Doc {
             Overlay::Ime { at, preedit } => {
                 let b = &mut doc.blocks[at.block];
                 b.runs = insert_preedit(&b.runs, at.offset, preedit);
-                View { doc, caret: Some(Pos { block: at.block, offset: at.offset + preedit.len() }) }
+                View {
+                    doc,
+                    caret: Some(Pos {
+                        block: at.block,
+                        offset: at.offset + preedit.len(),
+                    }),
+                }
             }
         }
     }
@@ -148,17 +166,27 @@ impl Doc {
                 _ => None,
             };
             if open_list != want {
-                if let Some(l) = open_list { out += &format!("</{l}>"); }
-                if let Some(l) = want { out += &format!("<{l}>"); }
+                if let Some(l) = open_list {
+                    out += &format!("</{l}>");
+                }
+                if let Some(l) = want {
+                    out += &format!("<{l}>");
+                }
                 open_list = want;
             }
-            let inner: String = b.runs.iter().map(run_html).collect();
+            let inner: String = b
+                .runs
+                .iter()
+                .map(|run| run_html(run).replace('\n', "<br>"))
+                .collect();
             match &b.kind {
                 BlockKind::Paragraph => out += &format!("<p>{inner}</p>"),
                 BlockKind::Div => out += &format!("<div>{inner}</div>"),
                 BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li>{inner}</li>"),
                 BlockKind::Quote => out += &format!("<blockquote>{inner}</blockquote>"),
-                BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\">{inner}</p>"),
+                BlockKind::Signature => {
+                    out += &format!("<p class=\"letterdesk-signature\">{inner}</p>")
+                }
                 BlockKind::Image { png } => {
                     use base64::Engine;
                     out += &format!(
@@ -168,22 +196,37 @@ impl Doc {
                 }
             }
         }
-        if let Some(l) = open_list { out += &format!("</{l}>"); }
+        if let Some(l) = open_list {
+            out += &format!("</{l}>");
+        }
         out
     }
 }
 
 pub fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn run_html(r: &Run) -> String {
     let mut s = escape(&r.text);
     let st = &r.style;
-    if st.bold { s = format!("<b>{s}</b>"); }
-    if st.italic { s = format!("<i>{s}</i>"); }
-    if st.underline { s = format!("<u>{s}</u>"); }
-    if let Some(href) = &st.link { s = format!("<a href=\"{}\">{s}</a>", escape(href)); }
+    if st.bold {
+        s = format!("<b>{s}</b>");
+    }
+    if st.italic {
+        s = format!("<i>{s}</i>");
+    }
+    if st.underline {
+        s = format!("<u>{s}</u>");
+    }
+    if let Some(href) = &st.link {
+        s = format!(
+            "<a href=\"{}\">{s}</a>",
+            escape(href).replace('"', "&quot;")
+        );
+    }
     s
 }
 
@@ -198,8 +241,14 @@ pub(crate) fn split_runs(runs: &[Run], at: usize) -> (Vec<Run>, Vec<Run>) {
             right.push(r.clone());
         } else {
             let cut = at - pos;
-            left.push(Run { text: r.text[..cut].into(), style: r.style.clone() });
-            right.push(Run { text: r.text[cut..].into(), style: r.style.clone() });
+            left.push(Run {
+                text: r.text[..cut].into(),
+                style: r.style.clone(),
+            });
+            right.push(Run {
+                text: r.text[cut..].into(),
+                style: r.style.clone(),
+            });
         }
         pos = end;
     }
@@ -209,19 +258,43 @@ pub(crate) fn split_runs(runs: &[Run], at: usize) -> (Vec<Run>, Vec<Run>) {
 pub(crate) fn mark_range(runs: &[Run], start: usize, end: usize) -> Vec<Run> {
     let (left, rest) = split_runs(runs, start);
     let (mut mid, right) = split_runs(&rest, end - start);
-    for r in &mut mid { r.style.selected = true; }
+    for r in &mut mid {
+        r.style.selected = true;
+    }
     [left, mid, right].concat()
 }
 
 pub(crate) fn insert_preedit(runs: &[Run], at: usize, text: &str) -> Vec<Run> {
     let (left, right) = split_runs(runs, at);
-    let style = left.last().map(|r| Style { preedit: true, link: None, ..r.style.clone() }).unwrap_or(Style { preedit: true, ..Default::default() });
-    [left, vec![Run { text: text.into(), style }], right].concat()
+    let style = left
+        .last()
+        .map(|r| Style {
+            preedit: true,
+            link: None,
+            ..r.style.clone()
+        })
+        .unwrap_or(Style {
+            preedit: true,
+            ..Default::default()
+        });
+    [
+        left,
+        vec![Run {
+            text: text.into(),
+            style,
+        }],
+        right,
+    ]
+    .concat()
 }
 
 fn attr(node: &Handle, name: &str) -> Option<String> {
     if let NodeData::Element { attrs, .. } = &node.data {
-        attrs.borrow().iter().find(|a| &*a.name.local == name).map(|a| a.value.to_string())
+        attrs
+            .borrow()
+            .iter()
+            .find(|a| &*a.name.local == name)
+            .map(|a| a.value.to_string())
     } else {
         None
     }
@@ -229,7 +302,22 @@ fn attr(node: &Handle, name: &str) -> Option<String> {
 
 fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
     let mut list = list;
+    let mut loose_runs = Vec::new();
+    let mut loose_images = Vec::new();
     for child in node.children.borrow().iter() {
+        let is_block = match &child.data {
+            NodeData::Document => true,
+            NodeData::Element { name, .. } => matches!(
+                &*name.local,
+                "html" | "head" | "body" | "p" | "div" | "ol" | "ul" | "li" | "blockquote"
+            ),
+            _ => false,
+        };
+        if !is_block {
+            inline_node(child, Style::default(), &mut loose_runs, &mut loose_images);
+            continue;
+        }
+        flush_loose(doc, &mut loose_runs, &mut loose_images);
         match &child.data {
             NodeData::Element { name, .. } => {
                 let tag = &*name.local;
@@ -238,7 +326,9 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                         let mut runs = vec![];
                         let mut images = vec![];
                         walk_inline(child, Style::default(), &mut runs, &mut images);
-                        let kind = if attr(child, "class").is_some_and(|c| c.contains("letterdesk-signature")) {
+                        let kind = if attr(child, "class")
+                            .is_some_and(|c| c.contains("letterdesk-signature"))
+                        {
                             BlockKind::Signature
                         } else if tag == "div" {
                             BlockKind::Div
@@ -249,7 +339,10 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                             doc.blocks.push(Block { kind, runs });
                         }
                         for png in images {
-                            doc.blocks.push(Block { kind: BlockKind::Image { png }, runs: vec![] });
+                            doc.blocks.push(Block {
+                                kind: BlockKind::Image { png },
+                                runs: vec![],
+                            });
                         }
                     }
                     "ul" => walk_blocks(child, doc, Some(("ul", &mut 0))),
@@ -258,7 +351,10 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                         let mut runs = vec![];
                         walk_inline(child, Style::default(), &mut runs, &mut vec![]);
                         let kind = match &mut list {
-                            Some(("ol", n)) => { **n += 1; BlockKind::Numbered(**n) }
+                            Some(("ol", n)) => {
+                                **n += 1;
+                                BlockKind::Numbered(**n)
+                            }
                             _ => BlockKind::Bullet,
                         };
                         doc.blocks.push(Block { kind, runs });
@@ -266,59 +362,99 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                     "blockquote" => {
                         let mut runs = vec![];
                         walk_inline(child, Style::default(), &mut runs, &mut vec![]);
-                        doc.blocks.push(Block { kind: BlockKind::Quote, runs });
+                        doc.blocks.push(Block {
+                            kind: BlockKind::Quote,
+                            runs,
+                        });
                     }
-                    _ => walk_blocks(child, doc, None),
+                    "html" | "body" => walk_blocks(child, doc, None),
+                    _ => {}
                 }
             }
             NodeData::Document => walk_blocks(child, doc, None),
             _ => {}
         }
     }
+    flush_loose(doc, &mut loose_runs, &mut loose_images);
+}
+
+fn flush_loose(doc: &mut Doc, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
+    if runs.iter().any(|run| !run.text.trim().is_empty()) {
+        doc.blocks.push(Block {
+            kind: BlockKind::Paragraph,
+            runs: std::mem::take(runs),
+        });
+    } else {
+        runs.clear();
+    }
+    doc.blocks.extend(images.drain(..).map(|png| Block {
+        kind: BlockKind::Image { png },
+        runs: Vec::new(),
+    }));
 }
 
 fn walk_inline(node: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
     for child in node.children.borrow().iter() {
-        match &child.data {
-            NodeData::Text { contents } => {
-                let text = contents.borrow().to_string();
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let text = if contents.borrow().starts_with(char::is_whitespace) && !runs.is_empty() { format!(" {text}") } else { text };
-                let text = if contents.borrow().ends_with(char::is_whitespace) && !text.is_empty() { format!("{text} ") } else { text };
-                if text.is_empty() { continue; }
-                match runs.last_mut() {
-                    Some(last) if last.style == style => last.text += &text,
-                    _ => runs.push(Run { text, style: style.clone() }),
-                }
+        inline_node(child, style.clone(), runs, images);
+    }
+}
+
+fn inline_node(child: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
+    match &child.data {
+        NodeData::Text { contents } => {
+            let text = contents.borrow().to_string();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = if contents.borrow().starts_with(char::is_whitespace) && !runs.is_empty() {
+                format!(" {text}")
+            } else {
+                text
+            };
+            let text = if contents.borrow().ends_with(char::is_whitespace) && !text.is_empty() {
+                format!("{text} ")
+            } else {
+                text
+            };
+            if text.is_empty() {
+                return;
             }
-            NodeData::Element { name, .. } => {
-                let mut s = style.clone();
-                match &*name.local {
-                    "b" | "strong" => s.bold = true,
-                    "i" | "em" => s.italic = true,
-                    "u" => s.underline = true,
-                    "a" => s.link = attr(child, "href"),
-                    "img" => {
-                        if let Some(src) = attr(child, "src")
-                            && let Some(b64) = src.split_once("base64,").map(|x| x.1)
-                        {
-                            use base64::Engine;
-                            if let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                                images.push(png);
-                            }
-                        }
-                        continue;
-                    }
-                    "br" => {
-                        runs.push(Run { text: "\n".into(), style: style.clone() });
-                        continue;
-                    }
-                    _ => {}
-                }
-                walk_inline(child, s, runs, images);
+            match runs.last_mut() {
+                Some(last) if last.style == style => last.text += &text,
+                _ => runs.push(Run {
+                    text,
+                    style: style.clone(),
+                }),
             }
-            _ => {}
         }
+        NodeData::Element { name, .. } => {
+            let mut s = style.clone();
+            match &*name.local {
+                "b" | "strong" => s.bold = true,
+                "i" | "em" => s.italic = true,
+                "u" => s.underline = true,
+                "a" => s.link = attr(child, "href"),
+                "img" => {
+                    if let Some(src) = attr(child, "src")
+                        && let Some(b64) = src.split_once("base64,").map(|x| x.1)
+                    {
+                        use base64::Engine;
+                        if let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                            images.push(png);
+                        }
+                    }
+                    return;
+                }
+                "br" => {
+                    runs.push(Run {
+                        text: "\n".into(),
+                        style: style.clone(),
+                    });
+                    return;
+                }
+                _ => {}
+            }
+            walk_inline(child, s, runs, images);
+        }
+        _ => {}
     }
 }
 
@@ -334,14 +470,21 @@ pub fn view_to_html(view: &View) -> String {
             _ => None,
         };
         if open_list != want {
-            if let Some(l) = open_list { out += &format!("</{l}>"); }
-            if let Some(l) = want { out += &format!("<{l}>"); }
+            if let Some(l) = open_list {
+                out += &format!("</{l}>");
+            }
+            if let Some(l) = want {
+                out += &format!("<{l}>");
+            }
             open_list = want;
         }
         // 光标落在文字段中间时先拆开，光标 span 才能插在正确位置。
         let caret = view.caret.filter(|c| c.block == bi).map(|c| c.offset);
         let runs = match caret {
-            Some(c) => { let (l, r) = split_runs(&b.runs, c); [l, r].concat() }
+            Some(c) => {
+                let (l, r) = split_runs(&b.runs, c);
+                [l, r].concat()
+            }
             None => b.runs.clone(),
         };
         const CARET: &str = "<span id=\"ld-caret\" class=\"ld-caret\"></span>";
@@ -349,10 +492,17 @@ pub fn view_to_html(view: &View) -> String {
         let mut pos = 0;
         let mut caret_done = false;
         for r in runs.iter().filter(|r| !r.text.is_empty()) {
-            if caret == Some(pos) && !caret_done { inner += CARET; caret_done = true; }
+            if caret == Some(pos) && !caret_done {
+                inner += CARET;
+                caret_done = true;
+            }
             let mut h = run_html(r);
-            if r.style.selected { h = format!("<span class=\"ld-sel\">{h}</span>"); }
-            if r.style.preedit { h = format!("<span class=\"ld-preedit\">{h}</span>"); }
+            if r.style.selected {
+                h = format!("<span class=\"ld-sel\">{h}</span>");
+            }
+            if r.style.preedit {
+                h = format!("<span class=\"ld-preedit\">{h}</span>");
+            }
             inner += &h;
             pos += r.text.len();
         }
@@ -360,14 +510,18 @@ pub fn view_to_html(view: &View) -> String {
             // 空块没有行框，放一个零宽空格撑出一行高，光标才有位置。
             inner += "\u{200B}";
         }
-        if caret.is_some() && !caret_done { inner += CARET; }
+        if caret.is_some() && !caret_done {
+            inner += CARET;
+        }
         let data = format!(" data-b=\"{bi}\"");
         match &b.kind {
             BlockKind::Paragraph => out += &format!("<p{data}>{inner}</p>"),
             BlockKind::Div => out += &format!("<div{data}>{inner}</div>"),
             BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li{data}>{inner}</li>"),
             BlockKind::Quote => out += &format!("<blockquote{data}>{inner}</blockquote>"),
-            BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>"),
+            BlockKind::Signature => {
+                out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>")
+            }
             BlockKind::Image { png } => {
                 use base64::Engine;
                 let c = if caret.is_some() { CARET } else { "" };
@@ -378,7 +532,9 @@ pub fn view_to_html(view: &View) -> String {
             }
         }
     }
-    if let Some(l) = open_list { out += &format!("</{l}>"); }
+    if let Some(l) = open_list {
+        out += &format!("</{l}>");
+    }
     out
 }
 
@@ -396,14 +552,41 @@ mod tests {
     }
 
     #[test]
+    fn preserves_legacy_drafts_with_unwrapped_text_and_line_breaks() {
+        let doc =
+            Doc::parse_html("Hi <strong>Maya</strong>,<br>Thursday works.<p>See you then.</p>");
+        assert_eq!(
+            doc.to_html(),
+            "<p>Hi <b>Maya</b>,<br>Thursday works.</p><p>See you then.</p>"
+        );
+    }
+
+    #[test]
     fn overlays_split_runs() {
         let doc = Doc::parse_html("<p>Thanks for the <b>rollout plan</b> today</p>");
-        let sel = doc.overlay_from_state(&serde_json::json!({"kind":"selection","text":"rollout plan"}));
+        let sel =
+            doc.overlay_from_state(&serde_json::json!({"kind":"selection","text":"rollout plan"}));
         let v = doc.view(&sel);
-        assert!(v.doc.blocks[0].runs.iter().any(|r| r.style.selected && r.style.bold && r.text == "rollout plan"));
-        let ime = doc.overlay_from_state(&serde_json::json!({"kind":"ime","after":"today","preedit":"你好"}));
+        assert!(
+            v.doc.blocks[0]
+                .runs
+                .iter()
+                .any(|r| r.style.selected && r.style.bold && r.text == "rollout plan")
+        );
+        let ime = doc.overlay_from_state(
+            &serde_json::json!({"kind":"ime","after":"today","preedit":"你好"}),
+        );
         let v = doc.view(&ime);
-        assert_eq!(v.doc.blocks[0].text(), "Thanks for the rollout plan today你好");
-        assert_eq!(v.caret, Some(Pos { block: 0, offset: v.doc.blocks[0].text().len() }));
+        assert_eq!(
+            v.doc.blocks[0].text(),
+            "Thanks for the rollout plan today你好"
+        );
+        assert_eq!(
+            v.caret,
+            Some(Pos {
+                block: 0,
+                offset: v.doc.blocks[0].text().len()
+            })
+        );
     }
 }
