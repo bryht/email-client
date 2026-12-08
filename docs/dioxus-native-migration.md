@@ -96,7 +96,7 @@ parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 r
 
 **当前进度。** 草稿删除确认、收件人聚焦和字段更新、搜索结果滚动、AI 面板等待已切到 Rust。WebView 的全局快捷键、已读判断和滚动位置恢复仍使用现有脚本。
 
-**Linux 回归。** WebView 已通过写信、搜索、时间线、附件、账号、发送、链接和联系人列表端到端验收，`--selftest` 也已通过。Clippy 的全仓检查通过。
+**Linux 回归。** WebView 已通过写信、搜索、时间线、附件、账号、链接和联系人列表端到端验收，以及 `--selftest`。首次发送验收发现受控抄送框快速输入时会丢字符。回信现在由 Rust 记录输入，只在恢复或清空草稿时重建收件人控件，修复待复测。全仓 Clippy 通过，`cargo test --workspace` 的 259 项测试通过。
 
 ### 阶段 2：Native 外壳与基础界面
 
@@ -122,7 +122,7 @@ parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 r
 ### 阶段 4：写信框
 
 - 把 `prototypes/crates/editor-model` 移入正式 crate，补齐单元测试；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
-- 事件：写信框获得焦点时，直接处理 winit 的键盘与 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型；每帧后用光标矩形调用 `set_ime_cursor_area`。需要在 Dioxus Native 的事件循环里拿到原始 winit 事件，或给上游补 composition 事件转发（二选一，阶段 0 时定）。
+- 事件：写信框获得焦点时，直接处理 winit 的键盘与 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型；每帧后通过 `Window::request_ime_update` 提交光标矩形。使用 Dioxus Native 的 `use_window_event` 接收原始 winit 事件。
 - 原型尚未实现、正式版必须有的：滚动（含光标跟随）、光标闪烁、复制粘贴纯文本和带格式内容（经 `clean_composer_html` 清洗）、粘贴图片（沿用现在的缩放与 JPEG 压缩规则）、插入链接对话框、清除格式、与现在相同的快捷键、草稿自动保存、回复时引用原文、发送前转换为 HTML 和纯文本（`html_to_text`）。
 - 与现有写信框保持一致的行为：回车退出列表生成 `<div>`（原型已对齐）；其余以原型脚本对比的方式逐项核对（`prototypes/corpus/composer/script.json` 可扩充）。
 - 拼写检查：WebView2 自带，Native 没有。1.0 可先不提供，或接 Windows 的 `ISpellChecker`（需单独评估）。由产品决定，写进 `docs/PLAN.md`。
@@ -167,7 +167,7 @@ parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 r
 - **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
 - **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。Native 没有 `showModal()`；草稿删除已改为 Rust 条件渲染的遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，当前 Native 预览跳过依赖 `onpaste` 的写信框。上述控件仍需实机逐项检查。
 - **托盘和单实例。** 单实例进程逻辑共用，Native 窗口使用 winit 显示、取消最小化和请求前台焦点。Native alpha 的 `use_window_event` 在 Blitz 处理事件前接收原始 winit 事件，但回调无法消费事件，尚需替换关闭处理才能关闭到托盘。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。
-- **输入法。** `use_window_event` 能订阅原始 `WindowEvent::Ime` 和键盘事件。写信框可由它读取 `Preedit` 和 `Commit`，候选窗位置由 winit 的 `set_ime_cursor_area` 设置。预览尚未接入编辑器输入法。
+- **输入法。** `use_window_event` 能订阅原始 `WindowEvent::Ime` 和键盘事件。写信框可由它读取 `Preedit` 和 `Commit`。当前 winit 版本用 `Window::request_ime_update` 设置候选窗位置。预览尚未接入编辑器输入法。
 - **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功，无需 GPU 或系统 WebView。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
 - **性能与发布。** Linux 下各用同一封样例邮件测量一次，两份调试构建均去掉调试信息。Native 可执行文件 183 MiB、约 1.0 秒捕获首帧、主进程 RSS 约 80 MiB；WebView 分别为 91 MiB、2.1 秒和 214 MiB。首帧时间含截图开销，RSS 只统计主进程。Windows 安装包体积、冷启动、内存对比，以及 Windows 10/11 的原生窗口与交互验收均待做。
 

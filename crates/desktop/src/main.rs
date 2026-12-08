@@ -1780,6 +1780,7 @@ fn MailboxView(
             .as_ref()
             .map_or_else(|| default_cc.clone(), |d| d.cc.clone())
     });
+    let mut recipients_revision = use_signal(|| 0u64);
     let signature = use_signal(|| mail_html::signature_html(&session.peek().signature));
     let mut content = use_signal(|| {
         saved
@@ -2422,7 +2423,11 @@ fn MailboxView(
                                                 let clean = mail_html::clean_composer_html(&chosen.html);
                                                 write_editor_html(&clean);
                                                 previous.set(Some(chosen.clone()));
-                                                sender.set(chosen.sender);to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
+                                                sender.set(chosen.sender);
+                                                to.set(chosen.to);
+                                                cc.set(chosen.cc);
+                                                recipients_revision += 1;
+                                                content.set(clean);
                                                 copies.set(drafts::copies(&dir,&parent).map(Some));
                                             }
                                             Err(e)=>save_error.set(Some(e.to_string())),
@@ -2439,7 +2444,7 @@ fn MailboxView(
                     me: me.peek().clone(),
                     my_name: args.ai.my_name.clone(),
                     account: session.peek().account.clone(), mailbox_dir:session.peek().directory.clone(), managed,
-                    content, sender, to, cc, busy: sending, syncing,
+                    content, sender, to, cc, recipients_revision: recipients_revision(), busy: sending, syncing,
                     on_sent: move |(sent, remote): (LocalDraft, Option<drafts::RemoteDraft>)| {
                         if sender() != sent.sender || content() != sent.html || to() != sent.to || cc() != sent.cc {
                             on_sync.call(LoginMode::Interactive);
@@ -2460,6 +2465,7 @@ fn MailboxView(
                         let defaults = active_email.reply_all_recipients(&me.peek());
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
+                        recipients_revision += 1;
                         sender.set(None);
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         // 回信已发出，回到浏览。

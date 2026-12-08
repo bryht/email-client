@@ -124,6 +124,8 @@ pub struct ReplyBarProps {
     pub sender: Signal<Option<String>>,
     pub to: Signal<String>,
     pub cc: Signal<String>,
+    /// 恢复另一份草稿或发出后，按新的收件人重新创建输入框。
+    pub recipients_revision: u64,
     pub busy: Signal<bool>,
     pub syncing: bool,
     pub managed: bool,
@@ -278,17 +280,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         .account
         .as_ref()
         .is_some_and(|a| a.sender(sender().as_deref()).is_ok());
+    let recipients_revision = props.recipients_revision;
     rsx! {
         div { class: "reply-bar",
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
-            label { class: "field",
-                span { {tr("收件人", "To")} }
-                input { id: "reply-to", disabled: busy(), value: "{to}", oninput: move |e| to.set(e.value()) }
-            }
-            label { class: "field",
-                span { {tr("抄送", "Cc")} }
-                input { id: "reply-cc", disabled: busy(), value: "{cc}", oninput: move |e| cc.set(e.value()) }
-            }
+            RecipientFields { key: "{recipients_revision}", to, cc, disabled: busy() }
         }
         {props.children}
         SendRow {
@@ -297,6 +293,23 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             has_account,
             status: status.read().clone(),
             on_send: move |_| send(),
+        }
+    }
+}
+
+#[component]
+fn RecipientFields(mut to: Signal<String>, mut cc: Signal<String>, disabled: bool) -> Element {
+    // Rust 记录每次输入；渲染器保留正在输入的值和选区，避免异步重绘覆盖新字符。
+    let initial_to = use_hook(|| to.peek().clone());
+    let initial_cc = use_hook(|| cc.peek().clone());
+    rsx! {
+        label { class: "field",
+            span { {tr("收件人", "To")} }
+            input { id: "reply-to", disabled, initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
+        }
+        label { class: "field",
+            span { {tr("抄送", "Cc")} }
+            input { id: "reply-cc", disabled, initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
         }
     }
 }
