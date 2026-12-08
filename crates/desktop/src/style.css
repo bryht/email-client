@@ -372,6 +372,7 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .editor img { max-width: 100%; height: auto; vertical-align: bottom; }
 .editor:empty::before { content: attr(data-placeholder); color: var(--faint); }
 .native-editor { width: 100%; border: 0; resize: none; }
+.native-rich-editor { display: block; flex: 1; width: 100%; min-height: 180px; outline: none; }
 .plain { padding: 0 14px 6px; background: var(--panel); }
 .plain summary { cursor: pointer; color: var(--faint); font-size: 12px; padding: 4px 0; list-style-position: inside; }
 .plain summary:hover { color: var(--muted); }

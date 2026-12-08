@@ -125,7 +125,7 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 先用多行文本控件接通新邮件、回复、草稿保存和发送。Linux 下已从实际窗口编辑一封回复，并在本地 Gmail 模拟服务的“已发送”中核对纯文本及换行。现有富文本草稿在打开时保留原始 HTML，编辑后保留未改动的格式段落和内嵌图片。写信文档模型已移入 `crates/editor-model`，覆盖旧草稿的行内文本和换行，富文本控件仍待接入。
+**当前进度。** Native 的富文本编辑区接入了 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区和撤销重做。Linux 下已在实际窗口为回复加粗，并在模拟 Gmail 的“已发送”中核对纯文本和 HTML。带内嵌图片的旧草稿暂用多行文本控件编辑，保留图片和未改动段落的格式。待接入插入链接、富文本和图片粘贴，以及 Windows 输入法验收。
 
 - 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。

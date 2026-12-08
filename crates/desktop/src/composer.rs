@@ -239,6 +239,10 @@ pub struct ComposerProps {
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
     if !crate::platform::WEBVIEW {
+        #[cfg(all(feature = "native", not(feature = "webview")))]
+        if use_hook(|| !props.content.peek().contains("<img")) {
+            return rsx! { crate::platform::native_editor::RichComposer { ..props } };
+        }
         return rsx! { NativeComposer { ..props } };
     }
     let mut content = props.content;
