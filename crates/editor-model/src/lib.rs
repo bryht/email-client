@@ -562,6 +562,23 @@ mod tests {
     }
 
     #[test]
+    fn pastes_and_clears_rich_content_without_losing_surrounding_text() {
+        let mut editor = Editor::new(Doc::parse_html("<p>Before after</p>"));
+        let position = Pos {
+            block: 0,
+            offset: "Before ".len(),
+        };
+        editor.set_caret(position, false);
+        editor.insert_fragment(Doc::parse_html("<em>inserted </em>"));
+        assert_eq!(editor.doc.to_html(), "<p>Before <i>inserted </i>after</p>");
+        editor.set_caret(position, true);
+        editor.clear_formatting();
+        assert_eq!(editor.doc.to_html(), "<p>Before inserted after</p>");
+        editor.undo();
+        assert_eq!(editor.doc.to_html(), "<p>Before <i>inserted </i>after</p>");
+    }
+
+    #[test]
     fn overlays_split_runs() {
         let doc = Doc::parse_html("<p>Thanks for the <b>rollout plan</b> today</p>");
         let sel =

@@ -364,6 +364,7 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .tool-i { font-style: italic; font-family: Georgia, serif; }
 .tool-u { text-decoration: underline; }
 .link-pop { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.link-pop[hidden] { display: none; }
 .link-input { flex: 1; min-width: 0; height: 28px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 8px; background: var(--panel); }
 .link-input:focus { outline: none; border-color: var(--accent); }
 .link-pop .ghost, .link-pop .primary { height: 28px; padding: 0 10px; }

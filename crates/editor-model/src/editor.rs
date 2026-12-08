@@ -431,6 +431,65 @@ impl Editor {
         }
     }
 
+    /// 插入已经清洗并解析的富文本片段。单段文字接入当前段，其他块保留自己的类型。
+    pub fn insert_fragment(&mut self, mut fragment: Doc) {
+        if fragment.blocks.is_empty() {
+            return;
+        }
+        self.snapshot(EditKind::Other);
+        self.delete_selection_inner();
+        let at = self.focus;
+        let block = &mut self.doc.blocks[at.block];
+        let (left, right) = split_runs(&block.runs, at.offset);
+        if fragment.blocks.len() == 1
+            && matches!(
+                fragment.blocks[0].kind,
+                BlockKind::Paragraph | BlockKind::Div
+            )
+            && !matches!(block.kind, BlockKind::Image { .. })
+        {
+            let pasted = fragment.blocks.pop().unwrap().runs;
+            self.focus.offset += pasted.iter().map(|run| run.text.len()).sum::<usize>();
+            block.runs = normalize([left, pasted, right].concat());
+        } else {
+            let kind = block.kind.clone();
+            let keep_prefix = !left.is_empty() || matches!(kind, BlockKind::Image { .. });
+            let mut inserted = Vec::new();
+            if keep_prefix {
+                inserted.push(Block {
+                    kind: kind.clone(),
+                    runs: left,
+                });
+            }
+            inserted.append(&mut fragment.blocks);
+            let last = inserted.last().unwrap();
+            let offset = last.runs.iter().map(|run| run.text.len()).sum();
+            let block = at.block + inserted.len() - 1;
+            let after_image = matches!(last.kind, BlockKind::Image { .. });
+            if !right.is_empty() || after_image {
+                let kind = if matches!(kind, BlockKind::Image { .. }) {
+                    BlockKind::Paragraph
+                } else {
+                    kind
+                };
+                inserted.push(Block { kind, runs: right });
+            }
+            self.doc.blocks.splice(at.block..=at.block, inserted);
+            self.focus = if after_image {
+                Pos {
+                    block: block + 1,
+                    offset: 0,
+                }
+            } else {
+                Pos { block, offset }
+            };
+        }
+        self.anchor = self.focus;
+        self.pending = None;
+        self.renumber();
+        self.break_coalescing();
+    }
+
     fn split_block_inner(&mut self) {
         let p = self.focus;
         let kind = self.doc.blocks[p.block].kind.clone();
@@ -738,6 +797,18 @@ impl Editor {
     }
 
     pub fn set_link(&mut self, href: Option<&str>) {
+        self.style_selection(|style| style.link = href.map(str::to_owned));
+    }
+
+    pub fn clear_formatting(&mut self) {
+        if self.has_selection() {
+            self.style_selection(|style| *style = Style::default());
+        } else {
+            self.pending = Some(Style::default());
+        }
+    }
+
+    fn style_selection(&mut self, apply: impl Fn(&mut Style)) {
         if !self.has_selection() {
             return;
         }
@@ -751,7 +822,7 @@ impl Editor {
             let (left, rest) = split_runs(&b.runs, from);
             let (mut mid, right) = split_runs(&rest, to - from);
             for r in &mut mid {
-                r.style.link = href.map(str::to_owned);
+                apply(&mut r.style);
             }
             b.runs = normalize([left, mid, right].concat());
         }

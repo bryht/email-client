@@ -30,10 +30,12 @@ p, ul, ol, blockquote { margin-top:0; margin-bottom:10px }
 enum Format {
     Mark(Mark),
     List(ListKind),
+    Clear,
 }
 
 enum Command {
     Format(Format),
+    Link(String),
     Replace(String),
     Focus(bool),
     Disabled(bool),
@@ -253,8 +255,12 @@ impl Document for EditorDocument {
                 Command::Format(format) if !self.disabled => match format {
                     Format::Mark(mark) => self.change(|edit| edit.toggle_mark(mark)),
                     Format::List(list) => self.change(|edit| edit.toggle_block(list)),
+                    Format::Clear => self.change(Editor::clear_formatting),
                 },
-                Command::Format(_) => {}
+                Command::Link(url) if !self.disabled => {
+                    self.change(|edit| edit.set_link(Some(&url)))
+                }
+                Command::Format(_) | Command::Link(_) => {}
             }
             changed = true;
         }
@@ -315,6 +321,7 @@ pub fn RichComposer(props: ComposerProps) -> Element {
     use_effect(move || {
         let html = content();
         if html != *seen.peek() {
+            seen.set(html.clone());
             let _ = external.unbounded_send(Command::Replace(html));
         }
     });
@@ -325,6 +332,31 @@ pub fn RichComposer(props: ComposerProps) -> Element {
     }));
     let focus = send.clone();
     let blur = send.clone();
+    let mut link_open = use_signal(|| false);
+    let mut link_url = use_signal(String::new);
+    let mut link_input = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut editor_host = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let link_sender = send.clone();
+    let close_link = move || {
+        let mut link_open = link_open;
+        link_open.set(false);
+        if let Some(editor) = editor_host.peek().clone() {
+            spawn(async move {
+                let _ = editor.set_focus(true).await;
+            });
+        }
+    };
+    let parsed_url = blitz_traits::net::Url::parse(link_url.read().trim())
+        .ok()
+        .filter(|url| matches!(url.scheme(), "https" | "http" | "mailto"));
+    let can_link = !disabled && parsed_url.is_some();
+    let apply_link = move || {
+        if let Some(url) = parsed_url.as_ref() {
+            let _ = link_sender.unbounded_send(Command::Link(url.to_string()));
+            close_link();
+        }
+    };
+    let apply_key = apply_link.clone();
     let tool = |label: &'static str, icon: Element, format| {
         let send = send.clone();
         rsx! { button { class: "tool", r#type: "button", disabled, aria_label: label, title: label,
@@ -342,13 +374,50 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                 span { class: "tool-sep" }
                 {tool(tr("项目符号列表", "Bulleted list"), rsx! { Glyph { icon: Icon::BulletList } }, Format::List(ListKind::Bullet))}
                 {tool(tr("编号列表", "Numbered list"), rsx! { Glyph { icon: Icon::NumberedList } }, Format::List(ListKind::Numbered))}
+                span { class: "tool-sep" }
+                button { class: if link_open() { "tool pressed" } else { "tool" }, r#type: "button", disabled,
+                    aria_label: tr("链接", "Link"), title: tr("把选中文字设为链接", "Link the selected text"),
+                    aria_expanded: "{link_open()}",
+                    onmousedown: move |event| event.prevent_default(),
+                    onclick: move |_| {
+                        if link_open() {
+                            close_link();
+                        } else {
+                            link_open.set(true);
+                            if let Some(input) = link_input.peek().clone() {
+                                spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                                    let _ = input.set_focus(true).await;
+                                });
+                            }
+                        }
+                    },
+                    Glyph { icon: Icon::Link }
+                }
+                {tool(tr("清除格式", "Clear formatting"), rsx! { Glyph { icon: Icon::ClearFormat } }, Format::Clear)}
+            }
+            div { class: "link-pop", hidden: !link_open(),
+                input { class: "link-input", aria_label: tr("链接地址", "Link address"), placeholder: "https://",
+                    onmounted: move |event| link_input.set(Some(event.data())),
+                    oninput: move |event| link_url.set(event.value()),
+                    onkeydown: move |event| match event.key() {
+                        Key::Named(NamedKey::Enter) => { event.prevent_default(); apply_key(); }
+                        Key::Named(NamedKey::Escape) => { event.prevent_default(); close_link(); }
+                        _ => {}
+                    },
+                }
+                button { class: "primary", r#type: "button", disabled: !can_link, onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }
+                button { class: "ghost", r#type: "button", onclick: move |_| close_link(), {tr("取消", "Cancel")} }
             }
             web-view { id: EDITOR_ID, class: "native-rich-editor", role: "textbox", tabindex: if disabled { "-1" } else { "0" },
                 aria_label: tr("邮件正文", "Message body"), aria_multiline: "true", aria_disabled: "{disabled}",
                 "__webview_document": doc,
                 onfocus: move |_| { let _ = focus.unbounded_send(Command::Focus(true)); },
                 onblur: move |_| { let _ = blur.unbounded_send(Command::Focus(false)); },
-                onmounted: move |event| if let Some(mount) = props.on_mount { mount.call(event.data()); },
+                onmounted: move |event| {
+                    editor_host.set(Some(event.data()));
+                    if let Some(mount) = props.on_mount { mount.call(event.data()); }
+                },
             }
         }
     }
