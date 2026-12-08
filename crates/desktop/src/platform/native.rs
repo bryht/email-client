@@ -14,7 +14,7 @@ pub fn launch(app: fn() -> Element, _selftest: bool, _hidden: bool) {
     let config = Config::new().with_window_attributes(window);
     // 不启用 Dioxus Native 的通用网络加载。应用仍需要 Tokio 来跑定时器。
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .expect("initialize desktop runtime");
     let _guard = runtime.enter();

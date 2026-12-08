@@ -354,12 +354,12 @@ fn RecipientFields(mut to: Signal<String>, mut cc: Signal<String>, disabled: boo
     rsx! {
         label { class: "field",
             span { {tr("收件人", "To")} }
-            input { id: "reply-to", disabled, oninput: move |e| to.set(e.value()),
+            input { id: "reply-to", disabled, aria_label: tr("收件人", "To"), oninput: move |e| to.set(e.value()),
                 ..crate::platform::initial_field(&initial_to), }
         }
         label { class: "field",
             span { {tr("抄送", "Cc")} }
-            input { id: "reply-cc", disabled, oninput: move |e| cc.set(e.value()),
+            input { id: "reply-cc", disabled, aria_label: tr("抄送", "Cc"), oninput: move |e| cc.set(e.value()),
                 ..crate::platform::initial_field(&initial_cc), }
         }
     }
@@ -382,6 +382,7 @@ pub fn SendRow(
                 class: "primary",
                 "data-send": "",
                 disabled,
+                aria_label: if busy { tr("发送中…", "Sending…") } else { tr("发送", "Send") },
                 title: if !has_account { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() }
                     else { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") },
                 onclick: move |_| on_send.call(()),

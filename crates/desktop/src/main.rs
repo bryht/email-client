@@ -1659,13 +1659,14 @@ fn MailRail(
     rsx! {
         nav { class: "rail", aria_label: tr("主导航", "Main navigation"),
             button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
-                aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
+                aria_label: tr("邮件", "Mail"), aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
                 Glyph { icon: Icon::Mail } span { {tr("邮件", "Mail")} } }
             button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
-                aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
+                aria_label: tr("日历", "Calendar"), aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
                 Glyph { icon: Icon::Calendar } span { {tr("日历", "Calendar")} } }
             if !selftest {
                 button { class:"rail-item settings-trigger", title: tr("邮箱账号、AI 与语言设置", "Mail accounts, AI and language settings"), onclick:move |_| on_settings.call(()),
+                    aria_label: tr("设置", "Settings"),
                     Glyph { icon: Icon::Settings } span { {tr("设置", "Settings")} } }
             }
         }

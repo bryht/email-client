@@ -137,6 +137,8 @@
 
 ### 阶段 5：测试、切换与发布
 
+**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 尚未转发辅助技术发出的操作，富文本正文能否由读屏连续朗读仍需验证。
+
 - 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
 - CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。
 - 发布：先作为预览版（GitHub Releases 单独附件）给少量用户试用一个版本周期，再改为默认；默认切换后保留 WebView 前端一个版本，作为回退。之后删除 `webview` feature、`webview2-com` 依赖和平台层中的 WebView 实现。
@@ -163,7 +165,7 @@
 | 表单控件缺失（日期、时间、下拉） | 需自绘 | 阶段 0 确认；自绘控件集中在一个模块 |
 | GPU 不可用时的渲染 | 虚拟机、远程桌面上白屏 | 阶段 0 验证 CPU 回落；必要时默认 CPU 渲染（原型数据显示足够快） |
 | 拼写检查消失 | 功能回退 | 产品决定是否接 `ISpellChecker` |
-| 自动化测试依赖 WebKitGTK 的无障碍树 | 测试大面积失效 | 阶段 5 先单独验证 AccessKit 的 AT-SPI 输出；尽量补属性而不改测试 |
+| 自动化测试依赖 WebKitGTK 的无障碍树 | Native 的名称、角色和动作需要重新验收 | Linux 已启用 AccessKit 的 AT-SPI 适配器，先用实际窗口检查主要控件的名称 |
 | 安装包体积与内存 | 用户可感知 | 阶段 0 测量；Stylo 体积较大，WebView2 是系统组件不计入安装包 |
 
 **阶段 0 摸底记录（2026-12-08）**

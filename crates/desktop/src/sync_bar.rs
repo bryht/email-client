@@ -94,6 +94,7 @@ pub fn SyncStatus(status: Option<String>, syncing: bool, on_dismiss: EventHandle
 fn ComposeButton(disabled: bool, on_compose: EventHandler<()>) -> Element {
     rsx! {
         button { class: "primary small compose-button", disabled, title: tr("写新邮件（C）", "New message (C)"),
+            aria_label: tr("写信", "Compose"),
             onclick: move |_| on_compose.call(()),
             Glyph { icon: Icon::Compose } span { {tr("写信", "Compose")} } }
     }

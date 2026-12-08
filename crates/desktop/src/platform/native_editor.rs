@@ -787,7 +787,7 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                 button { class: "ghost", r#type: "button", onclick: move |_| close_link(), {tr("取消", "Cancel")} }
             }
             web-view { id: EDITOR_ID, class: "native-rich-editor", role: "textbox", tabindex: if disabled { "-1" } else { "0" },
-                aria_label: tr("邮件正文", "Message body"), aria_multiline: "true", aria_disabled: "{disabled}",
+                "aria-label": tr("邮件正文", "Message body"), "aria-multiline": "true", "aria-disabled": "{disabled}",
                 "__webview_document": doc,
                 onfocus: move |_| { let _ = focus.unbounded_send(Command::Focus(true)); },
                 onblur: move |_| { let _ = blur.unbounded_send(Command::Focus(false)); },

@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 default = ["webview"]
 webview = ["dioxus/desktop", "dep:webview2-com", "dep:windows-core"]
-native = ["dep:blitz-dom", "dep:blitz-html", "dep:blitz-traits", "dep:data-url", "dep:dioxus-native", "dep:editor-model", "dep:image", "dep:keyboard-types", "tokio/rt-multi-thread"]
+native = ["dep:accesskit_xplat", "dep:blitz-dom", "dep:blitz-html", "dep:blitz-traits", "dep:data-url", "dep:dioxus-native", "dep:editor-model", "dep:image", "dep:keyboard-types", "tokio/rt-multi-thread"]
 
 [dependencies]
 email_address = { version = "0.2", default-features = false }
@@ -55,6 +55,10 @@ webbrowser = "1"
 
 [dev-dependencies]
 mock-servers = { path = "../mock-servers" }
+
+[target."cfg(target_os = \"linux\")".dependencies]
+# Blitz 关闭了 accesskit_xplat 的默认特性。在 Linux 上启用 AT-SPI 适配器。
+accesskit_xplat = { version = "0.2.2", optional = true, default-features = false, features = ["tokio"] }
 
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.7"

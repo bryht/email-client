@@ -195,7 +195,7 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 
 ### 最近进展（2026-12-08）：Dioxus Native 预览
 
-桌面端锁定 Dioxus `0.8.0-alpha.4`，默认继续用 WebView。Native 预览目前可以浏览纯文本来信，已在 Xvfb 中验证启动和首帧。搜索定位、草稿删除确认、收件人字段更新和 AI 等待已改用 Rust。
+桌面端锁定 Dioxus `0.8.0-alpha.4`，默认使用 WebView。Native 预览可浏览 HTML 来信、编辑和发送富文本邮件、恢复内嵌图片草稿，也可新建 Outlook 日程。Linux 已运行实际窗口验收，Windows 试用程序可从 Native preview 工作流下载。完整的 Windows 验收和发行切换仍在进行。
 
 ### 最近进展（2026-12-01）：空邮箱写信与恢复草稿
 

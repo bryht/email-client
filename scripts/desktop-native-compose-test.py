@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -39,7 +40,7 @@ def desktop(binary, profile, *extra):
     mailbox = profile / "mail"
     with (profile / "app.log").open("w+") as log:
         app = subprocess.Popen(
-            [binary, "--mailbox", mailbox, "--me", "lin@example.test", *extra],
+            [binary, "--mailbox", mailbox, "--me", "lin@example.test", "--ui-lang", "en", *extra],
             env=dict(os.environ, LETTERDESK_CONFIG_DIR=str(profile / "config")),
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -91,8 +92,35 @@ def clipboard_text():
     return result.stdout.strip() if result.returncode == 0 else b""
 
 
+def accessibility_names():
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    Atspi.init()
+    while GLib.MainContext.default().iteration(False):
+        pass
+    names = set()
+    pending = [Atspi.get_desktop(0)]
+    while pending:
+        node = pending.pop()
+        if node is not None:
+            names.add(node.get_name())
+            pending.extend(node.get_child_at_index(i) for i in range(node.get_child_count()))
+    return names
+
+
 def main():
     binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
+    check_atspi = "--atspi" in sys.argv
+    if check_atspi:
+        subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
+             "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+             "org.a11y.Status", "IsEnabled", "<true>"],
+            check=True, stdout=subprocess.DEVNULL, timeout=10,
+        )
     with tempfile.TemporaryDirectory() as work:
         profile = Path(work)
         mailbox = profile / "mail"
@@ -106,6 +134,9 @@ def main():
         draft.write_text("Replace this text")
         image = subprocess.check_output(["convert", "-size", "160x70", "xc:#138c7b", "PNG24:-"])
         with desktop(binary, profile, "--draft", draft) as window:
+            if check_atspi:
+                wait_for("读取写信区和主要按钮的无障碍名称",
+                         lambda: {"Message body", "Bold", "Compose", "Send"} <= accessibility_names())
             xdotool("mousemove", "--window", window, "1040", "460", "click", "1",
                     "key", "ctrl+a")
             paste(
