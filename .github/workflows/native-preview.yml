@@ -27,7 +27,7 @@ jobs:
         if: runner.os == 'Linux'
         run: >-
           scripts/ci-apt-install.sh libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-0
-          libwayland-dev libfontconfig1-dev libssl-dev xvfb xauth xdotool imagemagick
+          libwayland-dev libfontconfig1-dev libssl-dev xvfb xauth xdotool xclip imagemagick
       - run: cargo build --locked -p letterdesk-desktop --no-default-features --features native
       - name: Start preview under Xvfb (Linux)
         if: runner.os == 'Linux'
@@ -35,4 +35,5 @@ jobs:
           target/debug/letterdesk-desktop --selftest
           xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh
           xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/desktop-native-reader-test.py
+          xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/desktop-native-compose-test.py
           xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/desktop-link-test.sh

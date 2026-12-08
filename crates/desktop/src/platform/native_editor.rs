@@ -2,7 +2,7 @@
 use crate::composer::{ComposerProps, EDITOR_ID, MAX_PASTED_IMAGE};
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
-use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, NodeId};
+use blitz_dom::{BoundingRect, DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, MouseEventButton, UiEvent};
 use blitz_traits::net::{Method, NetHandler, NetProvider, Request};
@@ -76,6 +76,8 @@ struct EditorDocument {
     drag: bool,
     focused: bool,
     disabled: bool,
+    follow_caret: bool,
+    ime_area: Option<[f32; 4]>,
     input: UnboundedReceiver<Command>,
     snapshots: UnboundedSender<String>,
 }
@@ -107,6 +109,8 @@ impl EditorDocument {
             drag: false,
             focused: false,
             disabled: false,
+            follow_caret: false,
+            ime_area: None,
             input,
             snapshots,
         };
@@ -122,7 +126,60 @@ impl EditorDocument {
         self.html
             .mutate()
             .set_inner_html(self.root, &view_to_html(&view));
+        self.follow_caret = view.caret.is_some();
         self.html.shell_provider.request_redraw();
+    }
+
+    fn scroll_by(&mut self, delta: f64, height: f64) -> f64 {
+        let Some(body) = self.html.get_client_bounding_rect(self.root) else {
+            return 0.0;
+        };
+        let mut scroll = self.html.viewport_scroll();
+        let max = (body.y + scroll.y + body.height - height).max(0.0);
+        let next = (scroll.y + delta).clamp(0.0, max);
+        let applied = next - scroll.y;
+        if applied.abs() > 0.5 {
+            scroll.y = next;
+            self.html.set_viewport_scroll(scroll);
+            self.html.shell_provider.request_redraw();
+        }
+        applied
+    }
+
+    fn after_layout(&mut self, editor: BoundingRect) {
+        let Some(caret) = self.html.query_selector(".ld-caret").ok().flatten() else {
+            return;
+        };
+        let Some(mut caret) = self.html.get_client_bounding_rect(caret) else {
+            return;
+        };
+        if caret.height <= 0.0 {
+            // DOM 变更后，用下一帧计算出的行框定位。
+            self.html.shell_provider.request_redraw();
+            return;
+        }
+        if std::mem::take(&mut self.follow_caret) {
+            let delta = if caret.y < 8.0 {
+                caret.y - 8.0
+            } else {
+                (caret.y + caret.height + 8.0 - editor.height).max(0.0)
+            };
+            if delta != 0.0 {
+                caret.y -= self.scroll_by(delta, editor.height);
+            }
+        }
+        let area = [
+            (editor.x + caret.x) as f32,
+            (editor.y + caret.y.clamp(0.0, editor.height)) as f32,
+            caret.width.max(1.0) as f32,
+            caret.height as f32,
+        ];
+        if self.ime_area != Some(area) {
+            self.ime_area = Some(area);
+            self.html
+                .shell_provider
+                .set_ime_cursor_area(area[0], area[1], area[2], area[3]);
+        }
     }
 
     fn change(&mut self, apply: impl FnOnce(&mut Editor)) {
@@ -142,6 +199,7 @@ impl EditorDocument {
             .set_ime_enabled(focused && !self.disabled);
         if !focused {
             self.editor.set_preedit("", None);
+            self.ime_area = None;
         }
         self.render();
     }
@@ -344,6 +402,12 @@ impl Document for EditorDocument {
                 }
             }
             UiEvent::PointerUp(_) | UiEvent::PointerCancel(_) => self.drag = false,
+            UiEvent::Wheel(wheel) => {
+                let (_, height) = self.html.viewport().logical_size();
+                let (_, delta) = wheel.delta.to_pixels(20.0);
+                self.follow_caret = false;
+                self.scroll_by(-delta, f64::from(height));
+            }
             UiEvent::KeyDown(event) => self.key(event),
             UiEvent::Ime(BlitzImeEvent::Preedit(text, cursor)) => {
                 self.editor.set_preedit(&text, cursor.map(|(_, end)| end));
@@ -461,26 +525,39 @@ fn prepare_clipboard_image(bytes: Vec<u8>) -> Option<InlineImage> {
     None
 }
 
-fn use_rich_clipboard(
+fn use_rich_window_events(
     host: Signal<Option<std::rc::Rc<MountedData>>>,
     send: UnboundedSender<Command>,
 ) {
     let mut modifiers = ModifiersState::empty();
     let mut pending = None;
     dioxus_native::use_window_event(move |event, event_loop| {
+        let mount = host.peek();
+        let handle = mount
+            .as_ref()
+            .and_then(|host| host.downcast::<NodeHandle>());
         let editor_focused = || {
-            let mount = host.peek();
-            mount
-                .as_ref()
-                .and_then(|host| host.downcast::<NodeHandle>())
-                .is_some_and(|handle| {
-                    handle
-                        .try_doc()
-                        .is_some_and(|doc| doc.get_focussed_node_id() == Some(handle.node_id()))
-                })
+            handle.is_some_and(|handle| {
+                handle
+                    .try_doc()
+                    .is_some_and(|doc| doc.get_focussed_node_id() == Some(handle.node_id()))
+            })
         };
         match event {
             WindowEvent::ModifiersChanged(current) => modifiers = current.state(),
+            WindowEvent::RedrawRequested if editor_focused() => {
+                let Some(handle) = handle else { return };
+                let mut parent = handle.doc_mut();
+                let id = handle.node_id();
+                if let Some(rect) = parent.get_client_bounding_rect(id)
+                    && rect.height > 0.0
+                    && let Some(child) = parent.subdoc_mut(id)
+                    && let Some(editor) =
+                        (child as &mut dyn std::any::Any).downcast_mut::<EditorDocument>()
+                {
+                    editor.after_layout(rect);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && (modifiers.control_key() || modifiers.meta_key())
@@ -578,7 +655,7 @@ pub fn RichComposer(props: ComposerProps) -> Element {
     let mut link_url = use_signal(String::new);
     let mut link_input = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut editor_host = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    use_rich_clipboard(editor_host, send.clone());
+    use_rich_window_events(editor_host, send.clone());
     let link_sender = send.clone();
     let close_link = move || {
         let mut link_open = link_open;

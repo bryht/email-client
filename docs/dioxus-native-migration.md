@@ -125,7 +125,7 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区、插入链接、清除格式、撤销重做，以及 HTML、纯文本和图片的剪贴板粘贴。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。Windows 输入法、Word 和截图工具的剪贴板格式仍需实机验收。
+**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区、插入链接、清除格式、撤销重做，以及 HTML、纯文本和图片的剪贴板粘贴。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。Native CI 覆盖粘贴、草稿重启恢复和长草稿滚动。Windows 输入法、Word 和截图工具的剪贴板格式仍需实机验收。
 
 - 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
@@ -173,7 +173,7 @@
 - **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
 - **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除使用 Rust 条件渲染遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，Native 编辑器通过窗口事件和 Blitz 子文档直接处理剪贴板和组字事件。上述控件仍需实机逐项检查。
 - **托盘和单实例。** 单实例进程逻辑共用，Native 窗口使用 winit 显示、取消最小化和请求前台焦点。Native alpha 的 `use_window_event` 在 Blitz 处理事件前接收原始 winit 事件，但回调无法消费事件，尚需替换关闭处理才能关闭到托盘。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。
-- **输入法。** `use_window_event` 能订阅原始 `WindowEvent::Ime` 和键盘事件。写信框可由它读取 `Preedit` 和 `Commit`。当前 winit 版本用 `Window::request_ime_update` 设置候选窗位置。预览尚未接入编辑器输入法。
+- **输入法。** Blitz 把 `Preedit` 和 `Commit` 转发给编辑器子文档。Native 编辑器绘制组字下划线，按布局后的光标位置提交候选窗矩形。Windows 仍需确认微软拼音在 100% 和 150% 系统缩放下的实际行为。
 - **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功。Linux 和 Windows 目标的 Native 构建依赖图均只选用 CPU 后端，未引入 wry、WebKitGTK 或 WebView2。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
 - **性能与发布。** Linux 下各用同一封样例邮件测量一次，两份调试构建均去掉调试信息。Native 可执行文件为 183 MiB，约 1.0 秒捕获首帧，主进程 RSS 约 80 MiB。WebView 分别为 91 MiB、2.1 秒和 214 MiB。首帧时间含截图开销，RSS 只统计主进程。Windows 安装包体积、冷启动、内存对比，以及 Windows 10/11 的原生窗口与交互验收均待做。
 
