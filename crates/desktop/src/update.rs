@@ -245,7 +245,7 @@ pub fn restart_now(ready: &Ready, how: How) -> Result<(), String> {
 }
 
 /// 从托盘退出时调用：有下载好的更新就静默安装。
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(all(windows, feature = "webview")), allow(dead_code))]
 pub fn install_on_quit() {
     let pending = latest().lock().ok().and_then(|l| l.clone());
     if let Some(ready) = pending.filter(|_| enabled())
@@ -264,7 +264,7 @@ pub fn install_on_quit() {
 // ---------- 后台检查和下载 ----------
 
 /// “检查更新”：唤醒后台线程立即检查（不论是否关闭了自动更新）。
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(all(windows, feature = "webview")), allow(dead_code))]
 pub fn check_now() {
     if let Some(wake) = wake().lock().ok().and_then(|w| w.clone()) {
         let _ = wake.send(());

@@ -1,6 +1,6 @@
 use crate::icon;
 use dioxus::prelude::*;
-use dioxus_native::winit::icon::Icon;
+use dioxus_native::winit::icon::RgbaIcon;
 use dioxus_native::winit::window::Window;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use mail_core::APP_NAME;
@@ -10,7 +10,7 @@ pub fn launch(app: fn() -> Element, _selftest: bool, _hidden: bool) {
     let window = WindowAttributes::default()
         .with_title(APP_NAME)
         .with_surface_size(LogicalSize::new(1280.0, 820.0))
-        .with_window_icon(Icon::from_rgba(icon::rgba(64), 64, 64).ok());
+        .with_window_icon(RgbaIcon::new(icon::rgba(64), 64, 64).ok().map(Into::into));
     let config = Config::new().with_window_attributes(window);
     // 不启用 Dioxus Native 的通用网络加载。应用仍需要 Tokio 来跑定时器。
     let runtime = tokio::runtime::Builder::new_multi_thread()

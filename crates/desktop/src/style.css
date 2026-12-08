@@ -387,10 +387,9 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 
 /* 删除草稿确认 */
 .delete-draft-dialog { width: min(380px, calc(100% - 32px)); padding: 22px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); }
-.delete-draft-dialog::backdrop { background: var(--scrim); }
 .delete-draft-dialog h2 { margin: 0; font-size: 17px; }
 .delete-draft-dialog p { margin: 10px 0 0; color: var(--muted); overflow-wrap: anywhere; max-height: 35vh; overflow-y: auto; }
-.delete-draft-dialog form { margin-top: 20px; }
+.delete-draft-dialog .dialog-actions { margin-top: 20px; }
 .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ───────────── 空邮箱 ───────────── */

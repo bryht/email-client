@@ -442,18 +442,21 @@ pub fn Timeline(props: TimelineProps) -> Element {
         .cloned();
     let focus = props.focus;
     use_effect(use_reactive!(|focus| {
-        if place.write().scroll_to_found(focus) {
-            document::eval(
-                "requestAnimationFrame(() => document.getElementById('ld-found')?.scrollIntoView({block: 'start'}));",
-            );
+        if focus.is_none() {
+            place.write().scroll_to_found(None);
         }
     }));
     use_effect(|| {
-        document::eval(FRAME_FOCUS_JS);
+        if crate::platform::WEBVIEW {
+            document::eval(FRAME_FOCUS_JS);
+        }
     });
     // 检查哪些未读邮件的底部在视野内。滚动时一次只查一次，查的期间又滚动了就再查一次。
     let mut checking = use_signal(|| (false, false));
     let check_bottoms = use_callback(move |conversation: Option<MessageKey>| {
+        if !crate::platform::WEBVIEW {
+            return;
+        }
         if checking.peek().0 {
             checking.write().1 = true;
             return;
@@ -617,7 +620,16 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 "data-current": if is_active { "true" } else { "false" },
                                 role: if is_found || is_active { "article" } else { "" },
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },
-                                if is_found { div { class: "found-label", {tr("搜索结果", "Search result")} } }
+                                if is_found {
+                                    div { class: "found-label",
+                                        onmounted: move |e| async move {
+                                            if place.write().scroll_to_found(Some(i)) {
+                                                let _ = e.scroll_to(ScrollBehavior::Instant).await;
+                                            }
+                                        },
+                                        {tr("搜索结果", "Search result")}
+                                    }
+                                }
                                 div { class: "msg-head",
                                     span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
                                     div { class: "msg-people",

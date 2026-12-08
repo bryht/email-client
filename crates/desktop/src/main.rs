@@ -1925,6 +1925,9 @@ fn MailboxView(
     });
     // 先保存右栏（回信或新邮件）中尚未送达 Rust 的文字。`only_idle` 时光标在输入控件中则不保存。
     let save_editors = move |only_idle: bool| async move {
+        if !platform::WEBVIEW {
+            return true;
+        }
         if compose.peek().is_some() {
             let sources = all_sources.peek().clone();
             match newmsg::save_open(compose, &sources, only_idle).await {
@@ -2420,7 +2423,6 @@ fn MailboxView(
                                             Ok(chosen) => {
                                                 let clean = mail_html::clean_composer_html(&chosen.html);
                                                 write_editor_html(&clean);
-                                                reply::reset_recipients(&chosen.to,&chosen.cc);
                                                 previous.set(Some(chosen.clone()));
                                                 sender.set(chosen.sender);to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
                                                 copies.set(drafts::copies(&dir,&parent).map(Some));
@@ -2460,7 +2462,6 @@ fn MailboxView(
                         let defaults = active_email.reply_all_recipients(&me.peek());
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
-                        reply::reset_recipients(&to.peek(), &cc.peek());
                         sender.set(None);
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         // 回信已发出，回到浏览。

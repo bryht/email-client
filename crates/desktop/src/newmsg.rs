@@ -507,6 +507,21 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut others = use_signal(|| saved_drafts(&sources.peek()));
+    let mut delete_open = use_signal(|| false);
+    let mut close_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut delete_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut return_focus = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut cancel_delete = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut confirm_delete = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let restore_focus = use_callback(move |()| {
+        delete_open.set(false);
+        let target = return_focus.write().take();
+        spawn(async move {
+            if let Some(target) = target {
+                let _ = target.set_focus(true).await;
+            }
+        });
+    });
     let mut update = move |change: &dyn Fn(&mut Compose)| {
         let mut state = compose.write();
         let Some(state) = state.as_mut() else { return };
@@ -521,11 +536,6 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     };
     // 空白新邮件先填收件人；预填了正文时编辑器会自行取得焦点。
     let blank_to = initial.draft.to.trim().is_empty();
-    use_effect(move || {
-        if blank_to {
-            document::eval("setTimeout(() => document.getElementById('new-to')?.focus(), 50);");
-        }
-    });
     use_effect(move || {
         let html = content();
         update(&|c| c.draft.html = html.clone());
@@ -544,9 +554,6 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let source = &props.sources[current.source];
     let has_directory = source.directory.is_some();
     let has_content = !Compose::is_blank(&current.draft, &source.signature);
-    let ask_to_delete = || {
-        document::eval("document.getElementById('delete-new-draft')?.showModal()");
-    };
     let account = props.sources[current.source].account.as_ref();
     let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
     let managed = props.managed;
@@ -740,7 +747,9 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     rsx! {
         div { class: "new-head",
             h2 { if current.draft.forward.is_some() { {tr("转发", "Forward")} } else { {tr("新邮件", "New message")} } }
-            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+            button { class: "ghost small", disabled: busy(),
+                onmounted: move |e| close_button.set(Some(e.data())),
+                onclick: move |_| {
                 spawn(async move {
                     let sources = sources.peek().clone();
                     match save_open(compose, &sources, false).await {
@@ -748,7 +757,12 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                             let unsaved = compose.peek().as_ref().is_some_and(|c| {
                                 !has_directory && !Compose::is_blank(&c.draft, &sources[c.source].signature)
                             });
-                            if unsaved { ask_to_delete(); } else { compose.set(None); }
+                            if unsaved {
+                                return_focus.set(close_button.peek().clone());
+                                delete_open.set(true);
+                            } else {
+                                compose.set(None);
+                            }
                         }
                         Err(e) => error.set(Some(e)),
                         _ => {}
@@ -756,33 +770,85 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 });
             }, if has_directory && has_content { {tr("保存并关闭", "Save and close")} } else { {tr("关闭", "Close")} } }
             if has_content && has_directory {
-                button { class:"ghost small delete-trigger", disabled:busy(), onclick:move |_|ask_to_delete(), {tr("删除草稿", "Delete draft")} }
-            }
-        }
-        dialog { id:"delete-new-draft", class:"delete-draft-dialog", aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
-            h2 { id:"delete-draft-title", {tr("删除这份草稿？", "Delete this draft?")} }
-            div { id:"delete-draft-summary",
-                p { "{summary(&current.draft)}" }
-                if has_directory && account.is_some() {
-                    p { {tr("如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。", "If this draft was synced, it is also removed from the mailbox Drafts folder on the next sync.")} }
-                } else if !has_directory {
-                    p { {tr("这份草稿只保存在当前窗口，关闭后无法恢复。", "This draft exists only in this window and can't be recovered once closed.")} }
+                button { class:"ghost small delete-trigger", disabled:busy(),
+                    onmounted: move |e| delete_button.set(Some(e.data())),
+                    onclick: move |_| {
+                        return_focus.set(delete_button.peek().clone());
+                        delete_open.set(true);
+                    },
+                    {tr("删除草稿", "Delete draft")}
                 }
             }
-            form { method:"dialog", class:"dialog-actions",
-                button { class:"ghost", autofocus:true, {tr("继续编辑", "Continue editing")} }
-                button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing, onclick:move |_| {
-                    let mut state = compose.write();
-                    if let Some(c) = state.as_mut() {
-                        match c.discard(&sources.peek()) {
-                            Ok(()) => *state = None,
-                            Err(e) => {
-                                document::eval("document.getElementById('delete-new-draft')?.close()");
-                                error.set(Some(t!("删除草稿失败：{e}", "Could not delete the draft: {e}")));
-                            }
+        }
+        if delete_open() {
+            div { class: "account-backdrop",
+                section { id:"delete-new-draft", class:"delete-draft-dialog", role:"dialog", aria_modal:"true",
+                    aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
+                    onkeydown: move |e| {
+                        if e.key() == Key::Named(NamedKey::Escape) {
+                            e.prevent_default();
+                            e.stop_propagation();
+                            restore_focus.call(());
+                        }
+                    },
+                    h2 { id:"delete-draft-title", {tr("删除这份草稿？", "Delete this draft?")} }
+                    div { id:"delete-draft-summary",
+                        p { "{summary(&current.draft)}" }
+                        if has_directory && account.is_some() {
+                            p { {tr("如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。", "If this draft was synced, it is also removed from the mailbox Drafts folder on the next sync.")} }
+                        } else if !has_directory {
+                            p { {tr("这份草稿只保存在当前窗口，关闭后无法恢复。", "This draft exists only in this window and can't be recovered once closed.")} }
                         }
                     }
-                }, {tr("确认删除", "Delete")} }
+                    div { class:"dialog-actions",
+                        button { class:"ghost", r#type:"button",
+                            onmounted: move |e: MountedEvent| async move {
+                                cancel_delete.set(Some(e.data()));
+                                let _ = e.set_focus(true).await;
+                            },
+                            onkeydown: move |e: KeyboardEvent| {
+                                if e.key() == Key::Named(NamedKey::Tab) {
+                                    e.prevent_default();
+                                    let target = confirm_delete.peek().clone();
+                                    spawn(async move {
+                                        if !busy() && !props.syncing && let Some(target) = target {
+                                            let _ = target.set_focus(true).await;
+                                        }
+                                    });
+                                }
+                            },
+                            onclick: move |_| restore_focus.call(()),
+                            {tr("继续编辑", "Continue editing")}
+                        }
+                        button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing,
+                            onmounted: move |e| confirm_delete.set(Some(e.data())),
+                            onkeydown: move |e: KeyboardEvent| {
+                                if e.key() == Key::Named(NamedKey::Tab) {
+                                    e.prevent_default();
+                                    let target = cancel_delete.peek().clone();
+                                    spawn(async move {
+                                        if let Some(target) = target {
+                                            let _ = target.set_focus(true).await;
+                                        }
+                                    });
+                                }
+                            },
+                            onclick:move |_| {
+                                let mut state = compose.write();
+                                if let Some(c) = state.as_mut() {
+                                    match c.discard(&sources.peek()) {
+                                        Ok(()) => *state = None,
+                                        Err(e) => {
+                                            restore_focus.call(());
+                                            error.set(Some(t!("删除草稿失败：{e}", "Could not delete the draft: {e}")));
+                                        }
+                                    }
+                                }
+                            },
+                            {tr("确认删除", "Delete")}
+                        }
+                    }
+                }
             }
         }
         if let Err(e) = &*others.read() { div { class: "send-status error", {t!("读取未发送的新邮件失败：{e}", "Could not read unsent messages: {e}")} } }
@@ -827,6 +893,11 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             label { class: "field",
                 span { {tr("收件人", "To")} }
                 input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
+                    onmounted: move |e| async move {
+                        if blank_to {
+                            let _ = e.set_focus(true).await;
+                        }
+                    },
                     oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); } }
             }
             label { class: "field",

@@ -925,10 +925,7 @@ pub fn EventCards(props: EventCardsProps) -> Element {
 }
 
 async fn pause(ms: u32) {
-    let _ = document::eval(&format!(
-        "await new Promise(r => setTimeout(r, {ms})); return 0;"
-    ))
-    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(u64::from(ms))).await;
 }
 
 #[cfg(test)]

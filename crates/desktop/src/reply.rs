@@ -35,14 +35,6 @@ async fn snapshot(only_idle: bool) -> Option<LocalDraft> {
     })
 }
 
-pub fn reset_recipients(to: &str, cc: &str) {
-    document::eval(&format!(
-        "document.getElementById('reply-to').value = {}; document.getElementById('reply-cc').value = {};",
-        js_string(to),
-        js_string(cc)
-    ));
-}
-
 /// `Maya Patel <maya@example.com>, alex@example.com` → 地址列表。
 pub fn parse_list(s: &str) -> Result<Vec<Mailbox>, String> {
     s.split([',', ';', '，', '；'])
@@ -146,8 +138,6 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let mut sender = props.sender;
     let mut to = props.to;
     let mut cc = props.cc;
-    let initial_to = use_hook(|| to.peek().clone());
-    let initial_cc = use_hook(|| cc.peek().clone());
     // (样式, 文字, 是否可重试)
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut busy = props.busy;
@@ -293,11 +283,11 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
             label { class: "field",
                 span { {tr("收件人", "To")} }
-                input { id: "reply-to", disabled: busy(), initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
+                input { id: "reply-to", disabled: busy(), value: "{to}", oninput: move |e| to.set(e.value()) }
             }
             label { class: "field",
                 span { {tr("抄送", "Cc")} }
-                input { id: "reply-cc", disabled: busy(), initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
+                input { id: "reply-cc", disabled: busy(), value: "{cc}", oninput: move |e| cc.set(e.value()) }
             }
         }
         {props.children}
