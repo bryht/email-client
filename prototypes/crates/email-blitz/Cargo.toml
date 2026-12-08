@@ -1,0 +1,20 @@
+[package]
+name = "email-blitz"
+description = "方案 A：Blitz（Dioxus Native 的 HTML/CSS 引擎，纯 Rust）渲染来信与写信框"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blitz-dom = { version = "=0.3.0-beta.6", features = ["floats", "complex-scripts"] }
+blitz-html = "=0.3.0-beta.6"
+blitz-paint = { version = "=0.3.0-beta.6", features = ["font-embolden"] }
+blitz-traits = "=0.3.0-beta.6"
+anyrender = "0.15"
+anyrender_vello_cpu = "0.19"
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+percent-encoding = "2"
+editor-model = { path = "../editor-model" }
+serde_json = "1"

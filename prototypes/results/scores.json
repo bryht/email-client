@@ -1,0 +1,142 @@
+{
+ "composer": {
+  "ime": {
+   "blitz": {
+    "ssim": 0.9724,
+    "pixels": 0.9744,
+    "height": 609,
+    "baseline_height": 609
+   },
+   "egui": {
+    "ssim": 0.7843,
+    "pixels": 0.9116,
+    "height": 594,
+    "baseline_height": 609
+   },
+   "native": {
+    "ssim": 0.9684,
+    "pixels": 0.9716,
+    "height": 609,
+    "baseline_height": 609
+   },
+   "slint": {
+    "ssim": 0.7114,
+    "pixels": 0.8757,
+    "height": 560,
+    "baseline_height": 609
+   }
+  },
+  "selection": {
+   "blitz": {
+    "ssim": 0.9725,
+    "pixels": 0.9752,
+    "height": 609,
+    "baseline_height": 609
+   },
+   "egui": {
+    "ssim": 0.7916,
+    "pixels": 0.9157,
+    "height": 594,
+    "baseline_height": 609
+   },
+   "native": {
+    "ssim": 0.9711,
+    "pixels": 0.9759,
+    "height": 609,
+    "baseline_height": 609
+   },
+   "slint": {
+    "ssim": 0.7191,
+    "pixels": 0.8799,
+    "height": 560,
+    "baseline_height": 609
+   }
+  }
+ },
+ "email": {
+  "01-newsletter": {
+   "blitz": {
+    "ssim": 0.8402,
+    "pixels": 0.9342,
+    "height": 1051,
+    "baseline_height": 1047
+   },
+   "native": {
+    "ssim": 0.7348,
+    "pixels": 0.7524,
+    "height": 1335,
+    "baseline_height": 1047
+   }
+  },
+  "02-receipt": {
+   "blitz": {
+    "ssim": 0.8584,
+    "pixels": 0.9479,
+    "height": 602,
+    "baseline_height": 600
+   },
+   "native": {
+    "ssim": 0.7057,
+    "pixels": 0.8565,
+    "height": 477,
+    "baseline_height": 600
+   }
+  },
+  "03-outlook": {
+   "blitz": {
+    "ssim": 0.803,
+    "pixels": 0.9227,
+    "height": 400,
+    "baseline_height": 400
+   },
+   "native": {
+    "ssim": 0.743,
+    "pixels": 0.9069,
+    "height": 495,
+    "baseline_height": 400
+   }
+  },
+  "04-gmail-thread": {
+   "blitz": {
+    "ssim": 0.9758,
+    "pixels": 0.9544,
+    "height": 568,
+    "baseline_height": 568
+   },
+   "native": {
+    "ssim": 0.6493,
+    "pixels": 0.8934,
+    "height": 488,
+    "baseline_height": 568
+   }
+  },
+  "05-chinese-notice": {
+   "blitz": {
+    "ssim": 0.8646,
+    "pixels": 0.9341,
+    "height": 561,
+    "baseline_height": 566
+   },
+   "native": {
+    "ssim": 0.705,
+    "pixels": 0.888,
+    "height": 520,
+    "baseline_height": 566
+   }
+  },
+  "06-sample-rollout": {
+   "blitz": {
+    "ssim": 0.9116,
+    "pixels": 0.9638,
+    "height": 528,
+    "baseline_height": 532
+   },
+   "native": {
+    "ssim": 0.9069,
+    "pixels": 0.9489,
+    "height": 522,
+    "baseline_height": 532
+   }
+  }
+ }
+}

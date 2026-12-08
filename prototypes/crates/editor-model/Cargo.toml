@@ -1,0 +1,13 @@
+[package]
+name = "editor-model"
+description = "纯 Rust 写信框的文档模型：块、带格式的文字段、选区和输入法预编辑。各方案共用"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+base64 = "0.22"
+serde_json = "1"
