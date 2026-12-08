@@ -63,7 +63,8 @@ SSIM（8×8 窗口灰度）/ 像素一致率（RGB 差 ≤ 24），基准为 Chr
   `VelloCpuImageRenderer::render` 不清上一帧命令，不 `reset()` 会越画越慢。
 - 尚未实测：Windows 微软拼音（候选框位置、150% 缩放）、拼写检查、读屏；未做：滚动、光标闪烁、富文本粘贴、链接编辑对话框。
 
-在 Windows 上试用：
+在 Windows 上试用（Blitz 依赖的 Stylo 在构建时要运行 Python 3：没有 Python 时先 `winget install Python.Python.3.12`，
+或把 `PYTHON3` 环境变量设为 python.exe 的完整路径）：
 
 ```sh
 cargo run -p prep
