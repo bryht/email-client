@@ -788,6 +788,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         srcdoc,
                                         title: t!("邮件正文：{}", "Message body: {}", e.subject),
                                         active: is_active,
+                                        on_activate: move |_| if !is_active { props.on_message.call(i) },
                                     }
                                 } else {
                                     pre { class: "msg-text", "{text}" }

@@ -4,7 +4,13 @@ use dioxus::prelude::*;
 use mail_core::APP_NAME;
 
 #[component]
-pub fn MessageBody(srcdoc: String, title: String, #[props(default)] active: bool) -> Element {
+pub fn MessageBody(
+    srcdoc: String,
+    title: String,
+    #[props(default)] active: bool,
+    #[props(default)] on_activate: Option<EventHandler<()>>,
+) -> Element {
+    let _ = on_activate; // WebView 的 iframe 焦点由时间线捕获。
     rsx! {
         div { class: "frame-wrap",
             iframe {
