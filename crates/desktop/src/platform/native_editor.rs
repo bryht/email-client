@@ -1,20 +1,25 @@
 //! Blitz 子文档内的原生写信框。Rust 的编辑器模型保有文字、格式、光标与选区。
-use crate::composer::{ComposerProps, EDITOR_ID};
+use crate::composer::{ComposerProps, EDITOR_ID, MAX_PASTED_IMAGE};
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
 use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, MouseEventButton, UiEvent};
+use blitz_traits::net::{Method, NetHandler, NetProvider, Request};
 use dioxus::prelude::*;
 use dioxus_native::winit::data_transfer::{DataTransferId, TypeHint};
 use dioxus_native::winit::event::{ElementState, WindowEvent};
 use dioxus_native::winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
 use dioxus_native::winit::keyboard::{Key as WinitKey, ModifiersState};
 use dioxus_native::{NodeHandle, SubDocumentAttr};
-use editor_model::{BlockKind, Doc, Editor, ListKind, Mark, Pos, view_to_html};
+use editor_model::{
+    Block, BlockKind, Doc, Editor, ImageFormat, InlineImage, ListKind, Mark, Pos, view_to_html,
+};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use keyboard_types::{Key as NativeKey, Modifiers, NamedKey as NativeNamedKey};
+use std::io::Cursor;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 const PAGE: &str = "<!doctype html><meta charset='utf-8'><style>
@@ -23,6 +28,7 @@ body { margin:0; color:#1d2125; background:#fff; cursor:text }
 @media (prefers-color-scheme:dark) { body { color:#e5e8e6; background:#1c201f } }
 main { padding:14px 16px; white-space:pre-wrap; overflow-wrap:anywhere; min-height:180px }
 p, ul, ol, blockquote { margin-top:0; margin-bottom:10px }
+img { max-width:100%; height:auto; vertical-align:bottom }
 .ld-sel { background:#80bd9d; color:#17251c }
 .ld-preedit { text-decoration:underline }
 .ld-caret { display:inline-block; width:0; height:1.1em; border-left:1px solid currentColor;
@@ -42,9 +48,25 @@ enum Command {
     Link(String),
     PasteText(String),
     PasteHtml(String),
+    PasteImage(InlineImage),
     Replace(String),
     Focus(bool),
     Disabled(bool),
+}
+
+struct EditorResources;
+
+impl NetProvider for EditorResources {
+    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = String::from(request.url);
+        if request.method == Method::GET
+            && let Some(bytes) = super::native_mail::inline_resource(&url)
+        {
+            handler.bytes(url, bytes);
+        } else {
+            handler.error(url, "Blocked editor resource".into());
+        }
+    }
 }
 
 struct EditorDocument {
@@ -67,7 +89,9 @@ impl EditorDocument {
         let document = HtmlDocument::from_html(
             PAGE,
             DocumentConfig {
-                html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+                base_url: Some("about:blank".into()),
+                html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+                net_provider: Some(Arc::new(EditorResources)),
                 ..Default::default()
             },
         );
@@ -274,15 +298,24 @@ impl Document for EditorDocument {
                         .split_once("<!--StartFragment-->")
                         .and_then(|(_, tail)| tail.split_once("<!--EndFragment-->"))
                         .map_or(html.as_str(), |(inside, _)| inside);
-                    let mut doc = Doc::parse_html(&crate::mail_html::clean_composer_html(fragment));
-                    doc.blocks
-                        .retain(|block| !matches!(block.kind, BlockKind::Image { .. }));
+                    let doc = Doc::parse_html(&crate::mail_html::clean_composer_html(fragment));
                     self.change(|edit| edit.insert_fragment(doc));
+                }
+                Command::PasteImage(image) if self.focused && !self.disabled => {
+                    self.change(|edit| {
+                        edit.insert_fragment(Doc {
+                            blocks: vec![Block {
+                                kind: BlockKind::Image { image },
+                                runs: Vec::new(),
+                            }],
+                        })
+                    });
                 }
                 Command::Format(_)
                 | Command::Link(_)
                 | Command::PasteText(_)
-                | Command::PasteHtml(_) => {}
+                | Command::PasteHtml(_)
+                | Command::PasteImage(_) => {}
             }
             changed = true;
         }
@@ -327,12 +360,105 @@ impl Document for EditorDocument {
 fn request_paste(
     event_loop: &dyn ActiveEventLoop,
     id: DataTransferId,
-    kind: TypeHint,
-) -> Option<(AsyncRequestSerial, TypeHint)> {
-    event_loop
-        .fetch_data_transfer(id, &kind)
-        .ok()
-        .map(|serial| (serial, kind))
+    plain_only: bool,
+    start: usize,
+) -> Option<(AsyncRequestSerial, usize, bool)> {
+    const FORMATS: [TypeHint; 7] = [
+        TypeHint::Html,
+        TypeHint::Plaintext,
+        TypeHint::Image {
+            extension_hint: Some("png"),
+        },
+        TypeHint::Image {
+            extension_hint: Some("jpg"),
+        },
+        TypeHint::Image {
+            extension_hint: Some("gif"),
+        },
+        TypeHint::Image {
+            extension_hint: Some("webp"),
+        },
+        TypeHint::Image {
+            extension_hint: Some("bmp"),
+        },
+    ];
+    FORMATS
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find_map(|(index, kind)| {
+            if plain_only && *kind != TypeHint::Plaintext {
+                return None;
+            }
+            event_loop
+                .fetch_data_transfer(id, kind)
+                .ok()
+                .map(|serial| (serial, index, plain_only))
+        })
+}
+
+fn prepare_clipboard_image(bytes: Vec<u8>) -> Option<InlineImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = match reader.format()? {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::Gif => ImageFormat::Gif,
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        image::ImageFormat::Bmp => ImageFormat::Bmp,
+        _ => return None,
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    reader.limits(limits);
+    if bytes.len() <= MAX_PASTED_IMAGE && format != ImageFormat::Bmp {
+        let (width, height) = reader.into_dimensions().ok()?;
+        if width == 0 || height == 0 || width > 12_000 || height > 12_000 {
+            return None;
+        }
+        return Some(InlineImage {
+            format,
+            bytes: bytes.into(),
+        });
+    }
+    let original = reader.decode().ok()?;
+    let mut target = original.width().max(original.height()).min(2560);
+    for _ in 0..6 {
+        let resized = original.thumbnail(target, target);
+        let mut png = Cursor::new(Vec::new());
+        resized.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        if png.get_ref().len() <= MAX_PASTED_IMAGE {
+            return Some(InlineImage {
+                format: ImageFormat::Png,
+                bytes: png.into_inner().into(),
+            });
+        }
+        let opaque = image::RgbImage::from_fn(resized.width(), resized.height(), |x, y| {
+            use image::GenericImageView;
+            let [r, g, b, alpha] = resized.get_pixel(x, y).0;
+            let blend = |channel: u8| {
+                let alpha = u16::from(alpha);
+                ((u16::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8
+            };
+            image::Rgb([blend(r), blend(g), blend(b)])
+        });
+        for quality in [90, 80, 70] {
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+                .encode_image(&opaque)
+                .ok()?;
+            if jpeg.len() <= MAX_PASTED_IMAGE {
+                return Some(InlineImage {
+                    format: ImageFormat::Jpeg,
+                    bytes: jpeg.into(),
+                });
+            }
+        }
+        target = (target * 3 / 4).max(1);
+    }
+    None
 }
 
 fn use_rich_clipboard(
@@ -362,17 +488,14 @@ fn use_rich_clipboard(
                     && matches!(&event.logical_key, WinitKey::Character(key) if key.eq_ignore_ascii_case("v"))
                     && editor_focused() =>
             {
-                pending = event_loop.clipboard().ok().flatten().and_then(|id| {
-                    if modifiers.shift_key() {
-                        request_paste(event_loop, id, TypeHint::Plaintext)
-                    } else {
-                        request_paste(event_loop, id, TypeHint::Html)
-                            .or_else(|| request_paste(event_loop, id, TypeHint::Plaintext))
-                    }
-                });
+                pending = event_loop
+                    .clipboard()
+                    .ok()
+                    .flatten()
+                    .and_then(|id| request_paste(event_loop, id, modifiers.shift_key(), 0));
             }
             WindowEvent::DataTransferReceived { id, serial, value } => {
-                let Some((request, kind)) = pending else {
+                let Some((request, index, plain_only)) = pending else {
                     return;
                 };
                 if *serial != request {
@@ -382,14 +505,30 @@ fn use_rich_clipboard(
                     pending = None;
                     return;
                 }
-                let result = if kind == TypeHint::Html {
-                    value.try_as_bytes().and_then(|bytes| {
+                let result = match value.type_().hint() {
+                    Some(TypeHint::Html) => value.try_as_bytes().and_then(|bytes| {
                         String::from_utf8(bytes)
                             .map(Command::PasteHtml)
                             .map_err(std::io::Error::other)
-                    })
-                } else {
-                    value.try_as_string().map(Command::PasteText)
+                    }),
+                    Some(TypeHint::Image { .. }) => match value.try_as_bytes() {
+                        Ok(bytes) => {
+                            let sender = send.clone();
+                            pending = None;
+                            spawn(async move {
+                                if let Ok(Some(image)) = tokio::task::spawn_blocking(move || {
+                                    prepare_clipboard_image(bytes)
+                                })
+                                .await
+                                {
+                                    let _ = sender.unbounded_send(Command::PasteImage(image));
+                                }
+                            });
+                            return;
+                        }
+                        Err(error) => Err(error),
+                    },
+                    _ => value.try_as_string().map(Command::PasteText),
                 };
                 match result {
                     Ok(command) => {
@@ -397,10 +536,7 @@ fn use_rich_clipboard(
                         let _ = send.unbounded_send(command);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(_) if kind == TypeHint::Html => {
-                        pending = request_paste(event_loop, *id, TypeHint::Plaintext);
-                    }
-                    Err(_) => pending = None,
+                    Err(_) => pending = request_paste(event_loop, *id, plain_only, index + 1),
                 }
             }
             _ => {}

@@ -3747,6 +3747,7 @@ dependencies = [
  "email_address",
  "futures-channel",
  "futures-util",
+ "image",
  "jiff",
  "keyboard-types",
  "mail-core",

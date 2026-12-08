@@ -93,8 +93,8 @@ pub fn build(cx: &mut Ctx, view: &View) -> (DisplayList, u32) {
         first = false;
         let x = ed_x + indent;
         let w = ed_w - indent as f32 - if matches!(b.kind, BlockKind::Quote) { 40.0 } else { 0.0 };
-        if let BlockKind::Image { png } = &b.kind {
-            if let Some(img) = crate::decode_png(png) {
+        if let BlockKind::Image { image } = &b.kind {
+            if let Some(img) = crate::decode_png(&image.bytes) {
                 let (iw, ih) = (img.image.width as f64, img.image.height as f64);
                 let scale = (w as f64 / iw).min(1.0);
                 ops_ed.push(Op::Image { rgba: img, rect: Rect::new(x, y, x + iw * scale, y + ih * scale) });

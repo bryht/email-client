@@ -1,11 +1,13 @@
 //! 写信框：浏览器的 contenteditable 负责输入、光标和输入法；
 //! 格式命令、内容清洗、纯文本转换和草稿填入由 Rust 负责，不使用 JS 编辑器库。
 
+#[cfg(feature = "webview")]
 use crate::icons::{Glyph, Icon};
+#[cfg(feature = "webview")]
 use crate::lang::tr;
-use crate::mail_html::{
-    clean_composer_html, html_to_text, merge_formatting, signed_body, split_signature,
-};
+#[cfg(feature = "webview")]
+use crate::mail_html::clean_composer_html;
+use crate::mail_html::html_to_text;
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -111,6 +113,7 @@ pub async fn set_editor_html(html: &str) -> Option<String> {
 }
 
 /// 格式命令。由浏览器在当前选区上执行。
+#[cfg(feature = "webview")]
 #[derive(Clone, Copy, PartialEq)]
 pub enum Format {
     Bold,
@@ -122,6 +125,7 @@ pub enum Format {
     Clear,
 }
 
+#[cfg(feature = "webview")]
 impl Format {
     fn command(self) -> &'static str {
         match self {
@@ -136,6 +140,7 @@ impl Format {
     }
 }
 
+#[cfg(feature = "webview")]
 fn apply_format(format: Format, value: Option<&str>) {
     let js = format!(
         "const el = document.getElementById({id});
@@ -162,6 +167,7 @@ fn apply_format(format: Format, value: Option<&str>) {
 /// 太大的图片先缩小、改用 JPEG 压缩，单张不超过 [`MAX_PASTED_IMAGE`]：Outlook 账号逐张上传图片，
 /// 每张须小于 3 MB。剪贴板同时有文字时（如从 Word 复制）照常粘贴文字。
 /// 在 `paste` 事件中执行，`el` 是编辑区，`snapshot` 把编辑区内容传回 Rust，`e` 是事件。
+#[cfg(feature = "webview")]
 const PASTE_IMAGES_JS: &str = r#"
 const data = e.clipboardData;
 if (!data) return;
@@ -224,7 +230,7 @@ const prepare = async (file) => {
 "#;
 
 /// 粘贴图片的大小上限（字节）。
-const MAX_PASTED_IMAGE: usize = 2_500_000;
+pub(crate) const MAX_PASTED_IMAGE: usize = 2_500_000;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ComposerProps {
@@ -238,13 +244,18 @@ pub struct ComposerProps {
 
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
-    if !crate::platform::WEBVIEW {
-        #[cfg(all(feature = "native", not(feature = "webview")))]
-        if use_hook(|| !props.content.peek().contains("<img")) {
-            return rsx! { crate::platform::native_editor::RichComposer { ..props } };
-        }
-        return rsx! { NativeComposer { ..props } };
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    {
+        rsx! { crate::platform::native_editor::RichComposer { ..props } }
     }
+    #[cfg(feature = "webview")]
+    {
+        web_composer(props)
+    }
+}
+
+#[cfg(feature = "webview")]
+fn web_composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
     // 链接地址栏只在需要时出现。打开时记下编辑区的选区，应用时恢复，链接加在选中的文字上。
@@ -394,84 +405,5 @@ pub fn Composer(props: ComposerProps) -> Element {
                 pre { "{plain}" }
             }
         }
-    }
-}
-
-#[component]
-fn NativeComposer(props: ComposerProps) -> Element {
-    let mut content = props.content;
-    let mut emitted = use_signal(|| content.peek().clone());
-    let mut original = use_signal(|| content.peek().clone());
-    let mut revision = use_signal(|| 0u64);
-    // Rust 可以恢复草稿、填入建议或清空已发内容。只在外部替换时重建
-    // 原生控件，让正常输入保留 Blitz 的光标、选区和输入法组合状态。
-    use_effect(move || {
-        let html = content();
-        if html != *emitted.peek() {
-            emitted.set(html.clone());
-            original.set(html);
-            revision += 1;
-        }
-    });
-    let initial = original.read();
-    let (_, signature) = split_signature(&initial);
-    let mut text = html_to_text(&initial);
-    if !signature.is_empty() && html_to_text(split_signature(&initial).0).is_empty() {
-        text.insert_str(0, "\n\n");
-    }
-    rsx! {
-        div { class: "composer-pane",
-            textarea {
-                key: "{revision}", id: EDITOR_ID, class: "editor native-editor",
-                aria_label: tr("邮件正文", "Message body"),
-                placeholder: tr("在这里写信…", "Write your message…"),
-                disabled: props.disabled,
-                onmounted: move |e| {
-                    if let Some(mount) = props.on_mount { mount.call(e.data()); }
-                },
-                oninput: move |e| {
-                    let html = native_body(&original.peek(), &e.value());
-                    if html != *content.peek() {
-                        emitted.set(html.clone());
-                        content.set(html);
-                    }
-                },
-                "{text}"
-            }
-        }
-    }
-}
-
-fn native_body(original: &str, text: &str) -> String {
-    let (body, signature) = split_signature(original);
-    let footer = html_to_text(signature);
-    if !footer.is_empty()
-        && let Some(message) = text.strip_suffix(&footer)
-        && (message.is_empty() || message.ends_with('\n'))
-    {
-        return signed_body(&merge_formatting(body, message), signature);
-    }
-    merge_formatting(original, text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_edit_preserves_unedited_formatting_images_and_signature() {
-        let image = r#"<img src="data:image/png;base64,abcd">"#;
-        let original = format!("<p><b>Original</b></p><p>Change me{image}</p>");
-        let signature = crate::mail_html::signature_html("Maya");
-        let edited = native_body(
-            &signed_body(&original, &signature),
-            "Original\n\nUpdated & completed\n\nMaya",
-        );
-        assert_eq!(
-            edited,
-            format!(
-                "<p><b>Original</b></p><p>Updated &amp; completed</p><p>{image}</p>{signature}"
-            )
-        );
     }
 }

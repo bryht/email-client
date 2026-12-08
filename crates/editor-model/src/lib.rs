@@ -9,6 +9,66 @@ pub use editor::{Editor, ListKind, Mark};
 
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineImage {
+    pub format: ImageFormat,
+    pub bytes: Arc<[u8]>,
+}
+
+impl InlineImage {
+    fn from_data_url(src: &str) -> Option<Self> {
+        use base64::Engine;
+        let (meta, encoded) = src.trim().strip_prefix("data:")?.split_once(',')?;
+        let mut meta = meta.split(';');
+        let mime = meta.next()?.trim().to_ascii_lowercase();
+        if !meta.any(|parameter| parameter.trim() == "base64") {
+            return None;
+        }
+        let format = match mime.strip_prefix("image/")? {
+            "png" => ImageFormat::Png,
+            "jpeg" | "jpg" => ImageFormat::Jpeg,
+            "gif" => ImageFormat::Gif,
+            "webp" => ImageFormat::Webp,
+            "bmp" => ImageFormat::Bmp,
+            _ => return None,
+        };
+        let encoded: String = encoded
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        Some(Self {
+            format,
+            bytes: bytes.into(),
+        })
+    }
+
+    fn data_url(&self) -> String {
+        use base64::Engine;
+        let mime = match self.format {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpeg",
+            ImageFormat::Gif => "gif",
+            ImageFormat::Webp => "webp",
+            ImageFormat::Bmp => "bmp",
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.bytes);
+        format!("data:image/{mime};base64,{encoded}")
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
@@ -37,9 +97,9 @@ pub enum BlockKind {
     Numbered(u32),
     Quote,
     Signature,
-    /// PNG 字节（写信框只允许内嵌 data: 图片）。
+    /// 写信框只保留内嵌 data: 图片。
     Image {
-        png: Vec<u8>,
+        image: InlineImage,
     },
 }
 
@@ -187,12 +247,8 @@ impl Doc {
                 BlockKind::Signature => {
                     out += &format!("<p class=\"letterdesk-signature\">{inner}</p>")
                 }
-                BlockKind::Image { png } => {
-                    use base64::Engine;
-                    out += &format!(
-                        "<p><img src=\"data:image/png;base64,{}\" alt=\"\"></p>",
-                        base64::engine::general_purpose::STANDARD.encode(png)
-                    )
+                BlockKind::Image { image } => {
+                    out += &format!("<p><img src=\"{}\" alt=\"\"></p>", image.data_url())
                 }
             }
         }
@@ -317,7 +373,13 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
             inline_node(child, Style::default(), &mut loose_runs, &mut loose_images);
             continue;
         }
-        flush_loose(doc, &mut loose_runs, &mut loose_images);
+        push_blocks(
+            doc,
+            BlockKind::Paragraph,
+            &mut loose_runs,
+            &mut loose_images,
+            false,
+        );
         match &child.data {
             NodeData::Element { name, .. } => {
                 let tag = &*name.local;
@@ -335,21 +397,14 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                         } else {
                             BlockKind::Paragraph
                         };
-                        if !runs.iter().all(|r| r.text.trim().is_empty()) || images.is_empty() {
-                            doc.blocks.push(Block { kind, runs });
-                        }
-                        for png in images {
-                            doc.blocks.push(Block {
-                                kind: BlockKind::Image { png },
-                                runs: vec![],
-                            });
-                        }
+                        push_blocks(doc, kind, &mut runs, &mut images, true);
                     }
                     "ul" => walk_blocks(child, doc, Some(("ul", &mut 0))),
                     "ol" => walk_blocks(child, doc, Some(("ol", &mut 0))),
                     "li" => {
                         let mut runs = vec![];
-                        walk_inline(child, Style::default(), &mut runs, &mut vec![]);
+                        let mut images = vec![];
+                        walk_inline(child, Style::default(), &mut runs, &mut images);
                         let kind = match &mut list {
                             Some(("ol", n)) => {
                                 **n += 1;
@@ -357,15 +412,13 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                             }
                             _ => BlockKind::Bullet,
                         };
-                        doc.blocks.push(Block { kind, runs });
+                        push_blocks(doc, kind, &mut runs, &mut images, true);
                     }
                     "blockquote" => {
                         let mut runs = vec![];
-                        walk_inline(child, Style::default(), &mut runs, &mut vec![]);
-                        doc.blocks.push(Block {
-                            kind: BlockKind::Quote,
-                            runs,
-                        });
+                        let mut images = vec![];
+                        walk_inline(child, Style::default(), &mut runs, &mut images);
+                        push_blocks(doc, BlockKind::Quote, &mut runs, &mut images, true);
                     }
                     "html" | "body" => walk_blocks(child, doc, None),
                     _ => {}
@@ -375,31 +428,64 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
             _ => {}
         }
     }
-    flush_loose(doc, &mut loose_runs, &mut loose_images);
+    push_blocks(
+        doc,
+        BlockKind::Paragraph,
+        &mut loose_runs,
+        &mut loose_images,
+        false,
+    );
 }
 
-fn flush_loose(doc: &mut Doc, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
-    if runs.iter().any(|run| !run.text.trim().is_empty()) {
+type PositionedImage = (usize, InlineImage);
+
+fn push_blocks(
+    doc: &mut Doc,
+    kind: BlockKind,
+    runs: &mut Vec<Run>,
+    images: &mut Vec<PositionedImage>,
+    keep_empty: bool,
+) {
+    let keep_empty = keep_empty && images.is_empty();
+    let mut remaining = std::mem::take(runs).into_iter();
+    let mut previous = 0;
+    for (index, image) in images.drain(..) {
+        let runs: Vec<_> = remaining.by_ref().take(index - previous).collect();
+        if runs.iter().any(|run| !run.text.trim().is_empty()) {
+            doc.blocks.push(Block {
+                kind: kind.clone(),
+                runs,
+            });
+        }
         doc.blocks.push(Block {
-            kind: BlockKind::Paragraph,
-            runs: std::mem::take(runs),
+            kind: BlockKind::Image { image },
+            runs: Vec::new(),
         });
-    } else {
-        runs.clear();
+        previous = index;
     }
-    doc.blocks.extend(images.drain(..).map(|png| Block {
-        kind: BlockKind::Image { png },
-        runs: Vec::new(),
-    }));
+    let runs: Vec<_> = remaining.collect();
+    if keep_empty || runs.iter().any(|run| !run.text.trim().is_empty()) {
+        doc.blocks.push(Block { kind, runs });
+    }
 }
 
-fn walk_inline(node: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
+fn walk_inline(
+    node: &Handle,
+    style: Style,
+    runs: &mut Vec<Run>,
+    images: &mut Vec<PositionedImage>,
+) {
     for child in node.children.borrow().iter() {
         inline_node(child, style.clone(), runs, images);
     }
 }
 
-fn inline_node(child: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut Vec<Vec<u8>>) {
+fn inline_node(
+    child: &Handle,
+    style: Style,
+    runs: &mut Vec<Run>,
+    images: &mut Vec<PositionedImage>,
+) {
     match &child.data {
         NodeData::Text { contents } => {
             let text = contents.borrow().to_string();
@@ -417,8 +503,9 @@ fn inline_node(child: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut V
             if text.is_empty() {
                 return;
             }
+            let after_image = images.last().is_some_and(|(index, _)| *index == runs.len());
             match runs.last_mut() {
-                Some(last) if last.style == style => last.text += &text,
+                Some(last) if !after_image && last.style == style => last.text += &text,
                 _ => runs.push(Run {
                     text,
                     style: style.clone(),
@@ -434,12 +521,9 @@ fn inline_node(child: &Handle, style: Style, runs: &mut Vec<Run>, images: &mut V
                 "a" => s.link = attr(child, "href"),
                 "img" => {
                     if let Some(src) = attr(child, "src")
-                        && let Some(b64) = src.split_once("base64,").map(|x| x.1)
+                        && let Some(image) = InlineImage::from_data_url(&src)
                     {
-                        use base64::Engine;
-                        if let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                            images.push(png);
-                        }
+                        images.push((runs.len(), image));
                     }
                     return;
                 }
@@ -522,12 +606,11 @@ pub fn view_to_html(view: &View) -> String {
             BlockKind::Signature => {
                 out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>")
             }
-            BlockKind::Image { png } => {
-                use base64::Engine;
+            BlockKind::Image { image } => {
                 let c = if caret.is_some() { CARET } else { "" };
                 out += &format!(
-                    "<p{data}>{c}<img src=\"data:image/png;base64,{}\" alt=\"\"></p>",
-                    base64::engine::general_purpose::STANDARD.encode(png)
+                    "<p{data}>{c}<img src=\"{}\" alt=\"\"></p>",
+                    image.data_url()
                 )
             }
         }
@@ -590,6 +673,27 @@ mod tests {
             editor.doc.to_html(),
             r#"<p><a href="https://example.com">Schedule</a></p><p>Thanks</p>"#,
         );
+    }
+
+    #[test]
+    fn restores_existing_images_in_order_with_their_original_format() {
+        let doc = Doc::parse_html(
+            r#"<p>Before <img src="data:image/jpeg;base64,YQ=="> after</p><p><img src="data:image/png;base64,Yg=="></p>"#,
+        );
+        let expected = concat!(
+            "<p>Before </p><p><img src=\"data:image/jpeg;base64,YQ==\" alt=\"\"></p>",
+            "<p> after</p><p><img src=\"data:image/png;base64,Yg==\" alt=\"\"></p>",
+        );
+        assert_eq!(doc.to_html(), expected);
+        let restored = Doc::parse_html(expected);
+        assert!(matches!(
+            &restored.blocks[1].kind,
+            BlockKind::Image { image } if image.format == ImageFormat::Jpeg && &*image.bytes == b"a"
+        ));
+        assert!(matches!(
+            &restored.blocks[3].kind,
+            BlockKind::Image { image } if image.format == ImageFormat::Png && &*image.bytes == b"b"
+        ));
     }
 
     #[test]

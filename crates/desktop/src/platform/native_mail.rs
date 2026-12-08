@@ -97,7 +97,7 @@ mod tests {
     }
 }
 
-fn inline_resource(url: &str) -> Option<Bytes> {
+pub(super) fn inline_resource(url: &str) -> Option<Bytes> {
     let data = data_url::DataUrl::process(url).ok()?;
     if !matches!(data.mime_type().type_.as_str(), "image" | "font") {
         return None;
