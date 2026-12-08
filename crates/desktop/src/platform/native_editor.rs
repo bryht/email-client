@@ -6,8 +6,12 @@ use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, Node
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, MouseEventButton, UiEvent};
 use dioxus::prelude::*;
-use dioxus_native::SubDocumentAttr;
-use editor_model::{Doc, Editor, ListKind, Mark, Pos, view_to_html};
+use dioxus_native::winit::data_transfer::{DataTransferId, TypeHint};
+use dioxus_native::winit::event::{ElementState, WindowEvent};
+use dioxus_native::winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
+use dioxus_native::winit::keyboard::{Key as WinitKey, ModifiersState};
+use dioxus_native::{NodeHandle, SubDocumentAttr};
+use editor_model::{BlockKind, Doc, Editor, ListKind, Mark, Pos, view_to_html};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use keyboard_types::{Key as NativeKey, Modifiers, NamedKey as NativeNamedKey};
@@ -36,6 +40,8 @@ enum Format {
 enum Command {
     Format(Format),
     Link(String),
+    PasteText(String),
+    PasteHtml(String),
     Replace(String),
     Focus(bool),
     Disabled(bool),
@@ -260,7 +266,23 @@ impl Document for EditorDocument {
                 Command::Link(url) if !self.disabled => {
                     self.change(|edit| edit.set_link(Some(&url)))
                 }
-                Command::Format(_) | Command::Link(_) => {}
+                Command::PasteText(text) if self.focused && !self.disabled => {
+                    self.change(|edit| edit.commit(&text));
+                }
+                Command::PasteHtml(html) if self.focused && !self.disabled => {
+                    let fragment = html
+                        .split_once("<!--StartFragment-->")
+                        .and_then(|(_, tail)| tail.split_once("<!--EndFragment-->"))
+                        .map_or(html.as_str(), |(inside, _)| inside);
+                    let mut doc = Doc::parse_html(&crate::mail_html::clean_composer_html(fragment));
+                    doc.blocks
+                        .retain(|block| !matches!(block.kind, BlockKind::Image { .. }));
+                    self.change(|edit| edit.insert_fragment(doc));
+                }
+                Command::Format(_)
+                | Command::Link(_)
+                | Command::PasteText(_)
+                | Command::PasteHtml(_) => {}
             }
             changed = true;
         }
@@ -302,6 +324,90 @@ impl Document for EditorDocument {
     }
 }
 
+fn request_paste(
+    event_loop: &dyn ActiveEventLoop,
+    id: DataTransferId,
+    kind: TypeHint,
+) -> Option<(AsyncRequestSerial, TypeHint)> {
+    event_loop
+        .fetch_data_transfer(id, &kind)
+        .ok()
+        .map(|serial| (serial, kind))
+}
+
+fn use_rich_clipboard(
+    host: Signal<Option<std::rc::Rc<MountedData>>>,
+    send: UnboundedSender<Command>,
+) {
+    let mut modifiers = ModifiersState::empty();
+    let mut pending = None;
+    dioxus_native::use_window_event(move |event, event_loop| {
+        let editor_focused = || {
+            let mount = host.peek();
+            mount
+                .as_ref()
+                .and_then(|host| host.downcast::<NodeHandle>())
+                .is_some_and(|handle| {
+                    handle
+                        .try_doc()
+                        .is_some_and(|doc| doc.get_focussed_node_id() == Some(handle.node_id()))
+                })
+        };
+        match event {
+            WindowEvent::ModifiersChanged(current) => modifiers = current.state(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && (modifiers.control_key() || modifiers.meta_key())
+                    && !modifiers.alt_key()
+                    && matches!(&event.logical_key, WinitKey::Character(key) if key.eq_ignore_ascii_case("v"))
+                    && editor_focused() =>
+            {
+                pending = event_loop.clipboard().ok().flatten().and_then(|id| {
+                    if modifiers.shift_key() {
+                        request_paste(event_loop, id, TypeHint::Plaintext)
+                    } else {
+                        request_paste(event_loop, id, TypeHint::Html)
+                            .or_else(|| request_paste(event_loop, id, TypeHint::Plaintext))
+                    }
+                });
+            }
+            WindowEvent::DataTransferReceived { id, serial, value } => {
+                let Some((request, kind)) = pending else {
+                    return;
+                };
+                if *serial != request {
+                    return;
+                }
+                if !editor_focused() {
+                    pending = None;
+                    return;
+                }
+                let result = if kind == TypeHint::Html {
+                    value.try_as_bytes().and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map(Command::PasteHtml)
+                            .map_err(std::io::Error::other)
+                    })
+                } else {
+                    value.try_as_string().map(Command::PasteText)
+                };
+                match result {
+                    Ok(command) => {
+                        pending = None;
+                        let _ = send.unbounded_send(command);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(_) if kind == TypeHint::Html => {
+                        pending = request_paste(event_loop, *id, TypeHint::Plaintext);
+                    }
+                    Err(_) => pending = None,
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 #[component]
 pub fn RichComposer(props: ComposerProps) -> Element {
     let mut content = props.content;
@@ -336,6 +442,7 @@ pub fn RichComposer(props: ComposerProps) -> Element {
     let mut link_url = use_signal(String::new);
     let mut link_input = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut editor_host = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    use_rich_clipboard(editor_host, send.clone());
     let link_sender = send.clone();
     let close_link = move || {
         let mut link_open = link_open;

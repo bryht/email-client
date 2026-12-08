@@ -579,6 +579,20 @@ mod tests {
     }
 
     #[test]
+    fn a_new_paragraph_does_not_extend_the_previous_link() {
+        let mut editor = Editor::new(Doc::parse_html(
+            r#"<p><a href="https://example.com">Schedule</a></p>"#,
+        ));
+        editor.move_block_edge(true, false);
+        editor.enter();
+        editor.commit("Thanks");
+        assert_eq!(
+            editor.doc.to_html(),
+            r#"<p><a href="https://example.com">Schedule</a></p><p>Thanks</p>"#,
+        );
+    }
+
+    #[test]
     fn overlays_split_runs() {
         let doc = Doc::parse_html("<p>Thanks for the <b>rollout plan</b> today</p>");
         let sel =

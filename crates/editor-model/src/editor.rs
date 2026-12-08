@@ -527,7 +527,8 @@ impl Editor {
         }
         let (left, right) = split_runs(&self.doc.blocks[p.block].runs, p.offset);
         // 新块保留光标处的格式（空块里下一次输入沿用）。
-        let carry = style_at(&self.doc.blocks[p.block].runs, p.offset);
+        let mut carry = style_at(&self.doc.blocks[p.block].runs, p.offset);
+        carry.link = None;
         self.doc.blocks[p.block].runs = normalize(left);
         let new_kind = match kind {
             BlockKind::Signature => BlockKind::Paragraph,
@@ -557,8 +558,9 @@ impl Editor {
         let pending = self.pending.clone();
         self.split_block_inner();
         // 用户刚切换过格式（如关掉粗体）时以用户的选择为准，否则沿用光标处的格式。
-        if pending.is_some() {
-            self.pending = pending;
+        if let Some(mut pending) = pending {
+            pending.link = None;
+            self.pending = Some(pending);
         }
         self.break_coalescing();
     }

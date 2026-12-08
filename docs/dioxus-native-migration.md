@@ -125,7 +125,7 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 的富文本编辑区接入了 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区和撤销重做。Linux 下已在实际窗口为回复加粗，并在模拟 Gmail 的“已发送”中核对纯文本和 HTML。带内嵌图片的旧草稿暂用多行文本控件编辑，保留图片和未改动段落的格式。待接入插入链接、富文本和图片粘贴，以及 Windows 输入法验收。
+**当前进度。** Native 的富文本编辑区接入了 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区、插入链接、清除格式、撤销重做和剪贴板的 HTML 与纯文本粘贴。已在 Linux 的实际窗口编辑回复、粘贴富文本和纯文本，并在模拟 Gmail 的“已发送”中核对两种 MIME 正文。带内嵌图片的旧草稿暂用多行文本控件编辑，保留图片和未改动段落的格式。图片粘贴和 Windows 输入法验收待做。
 
 - 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
@@ -169,9 +169,9 @@
 **阶段 0 摸底记录（2026-12-08）**
 
 - **版本。** crates.io 上的最新 0.8 是 `0.8.0-alpha.4`。两个前端锁定这一版本，默认启用 WebView。Linux 上默认 WebView 已通过编译检查。Native 的 Blitz 依赖声明要求 Rust 1.91，WebView 的新托盘依赖声明要求 Rust 1.90。本次用 Rust 1.100.1 验证。
-- **窗口。** Native 直接启动共用的主组件，已通过 Linux 编译检查和 Xvfb 窗口验证。当前预览支持 HTML 阅读和纯文本编辑，详细进度见阶段 3 和阶段 4。Native preview 工作流独立构建 Windows 和 Ubuntu 版，并在 Ubuntu 上检查安全自检和实际绘制的窗口。现有发布流程继续以 WebView CI 为准。
+- **窗口。** Native 直接启动共用的主组件，已通过 Linux 编译检查和 Xvfb 窗口验证。当前预览支持 HTML 阅读和富文本编辑，详细进度见阶段 3 和阶段 4。Native preview 工作流独立构建 Windows 和 Ubuntu 版，并在 Ubuntu 上检查安全自检和实际绘制的窗口。现有发布流程继续以 WebView CI 为准。
 - **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
-- **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除已用 Rust 条件渲染遮罩来替换 `showModal()`。Clipboard、composition、toggle 等事件转换器仍会 panic，当前 Native 预览跳过依赖 `onpaste` 的写信框。上述控件仍需实机逐项检查。
+- **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除使用 Rust 条件渲染遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，Native 编辑器通过窗口事件和 Blitz 子文档直接处理剪贴板和组字事件。上述控件仍需实机逐项检查。
 - **托盘和单实例。** 单实例进程逻辑共用，Native 窗口使用 winit 显示、取消最小化和请求前台焦点。Native alpha 的 `use_window_event` 在 Blitz 处理事件前接收原始 winit 事件，但回调无法消费事件，尚需替换关闭处理才能关闭到托盘。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。
 - **输入法。** `use_window_event` 能订阅原始 `WindowEvent::Ime` 和键盘事件。写信框可由它读取 `Preedit` 和 `Commit`。当前 winit 版本用 `Window::request_ime_update` 设置候选窗位置。预览尚未接入编辑器输入法。
 - **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功。Linux 和 Windows 目标的 Native 构建依赖图均只选用 CPU 后端，未引入 wry、WebKitGTK 或 WebView2。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
@@ -189,7 +189,7 @@ Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任�
 
 | 原型 | 用途 |
 | --- | --- |
-| `crates/editor-model` | 写信框文档模型与编辑操作，15 个单元测试 |
+| `crates/editor-model` | 写信框文档模型与编辑操作及单元测试 |
 | `prototypes/crates/composer-live` | Blitz 渲染编辑区、命中测试、光标矩形、winit 键盘与输入法处理、性能计时 |
 | `prototypes/crates/email-blitz` | 只放行 `data:` 的网络层、离屏渲染来信 |
 | `prototypes/tools/x11-test.sh`、`x11-ime-test.sh` | 在 Xvfb 中用 xdotool 和 ibus 拼音驱动真实窗口 |
