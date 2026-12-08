@@ -14,7 +14,7 @@ mod webview;
 #[cfg(all(feature = "native", not(feature = "webview")))]
 pub use native::*;
 #[cfg(all(feature = "native", not(feature = "webview")))]
-pub use native_mail::MessageBody;
+pub use native_mail::{MessageBody, native_selftest};
 pub use native_select::NativeSelect;
 #[cfg(feature = "webview")]
 pub use webview::*;

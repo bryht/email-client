@@ -8,7 +8,8 @@ use crate::mail_html;
 use conversation::{Conversation, base_subject};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub fn is_me(m: &Mailbox, me: &[String]) -> bool {
@@ -421,6 +422,32 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
+async fn visible_bottoms(
+    view: Option<Rc<MountedData>>,
+    cards: Vec<(MessageKey, Rc<MountedData>)>,
+) -> Vec<MessageKey> {
+    let Some(view) = view else { return Vec::new() };
+    let Ok(view) = view.get_client_rect().await else {
+        return Vec::new();
+    };
+    if view.size.height <= 0.0 {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    for (key, card) in cards {
+        if let Ok(card) = card.get_client_rect().await {
+            let bottom = card.origin.y + card.size.height;
+            if card.size.height > 0.0
+                && bottom >= view.origin.y
+                && bottom <= view.origin.y + view.size.height + 1.0
+            {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
 #[component]
 pub fn Timeline(props: TimelineProps) -> Element {
     let mut place = props.place;
@@ -451,26 +478,51 @@ pub fn Timeline(props: TimelineProps) -> Element {
             document::eval(FRAME_FOCUS_JS);
         }
     });
+    let unread_here: Vec<MessageKey> = conv
+        .messages
+        .iter()
+        .filter(|&&i| props.unread.get(i).copied().unwrap_or(false))
+        .filter_map(|&i| props.keys.get(i).cloned())
+        .collect();
+    let to_check = unread_here.clone();
+    let mut viewport = use_signal(|| None::<Rc<MountedData>>);
+    let mut cards = use_signal(HashMap::<MessageKey, Rc<MountedData>>::new);
     // 检查哪些未读邮件的底部在视野内。滚动时一次只查一次，查的期间又滚动了就再查一次。
     let mut checking = use_signal(|| (false, false));
     let check_bottoms = use_callback(move |conversation: Option<MessageKey>| {
-        if !crate::platform::WEBVIEW {
-            return;
-        }
         if checking.peek().0 {
             checking.write().1 = true;
             return;
         }
         checking.set((true, false));
+        let to_check = to_check.clone();
         spawn(async move {
             loop {
-                if let Ok(found) = document::eval(BOTTOMS_IN_VIEW_JS)
-                    .join::<Vec<String>>()
-                    .await
-                {
-                    for key in found.iter().filter_map(|k| parse_bottom_key(k)) {
-                        place.write().saw_bottom(conversation.clone(), key);
-                    }
+                let found = if crate::platform::WEBVIEW {
+                    document::eval(BOTTOMS_IN_VIEW_JS)
+                        .join::<Vec<String>>()
+                        .await
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|k| parse_bottom_key(k))
+                        .collect()
+                } else {
+                    // onmounted 之后等排版完成，避免把初始高度为零的卡片算成可见。
+                    tokio::time::sleep(std::time::Duration::from_millis(32)).await;
+                    let view = viewport.peek().clone();
+                    let entries = to_check
+                        .iter()
+                        .filter_map(|key| {
+                            cards
+                                .peek()
+                                .get(key)
+                                .map(|node| (key.clone(), node.clone()))
+                        })
+                        .collect();
+                    visible_bottoms(view, entries).await
+                };
+                for key in found {
+                    place.write().saw_bottom(conversation.clone(), key);
                 }
                 if !checking.peek().1 {
                     break;
@@ -481,12 +533,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
         });
     });
     // 未读邮件变化后（例如新邮件、标回未读的邮件），视野内的底部要重新检查。
-    let unread_here: Vec<MessageKey> = conv
-        .messages
-        .iter()
-        .filter(|&&i| props.unread.get(i).copied().unwrap_or(false))
-        .filter_map(|&i| props.keys.get(i).cloned())
-        .collect();
     let check_conversation = conversation_key.clone();
     use_effect(use_reactive!(|unread_here| {
         let _ = unread_here;
@@ -528,6 +574,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
             onmounted: {
                 let conversation = conversation_key.clone();
                 move |event: MountedEvent| {
+                    if !crate::platform::WEBVIEW { viewport.set(Some(event.data())); }
                     let top = place.write().enter(conversation.clone());
                     let conversation = conversation.clone();
                     async move {
@@ -595,6 +642,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 未读且能标为已读的卡片带上标识，卡片底部滚入可见区域时自动标为已读。
                     // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
                     let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
+                    let card_key = key.clone();
                     let unread_key = key.clone();
                     let attachment_key = key.clone();
                     let attachment_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
@@ -616,6 +664,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                 onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
                                 "data-unread": "{bottom}",
+                                onmounted: move |event| {
+                                    if !crate::platform::WEBVIEW && let Some(key) = card_key.clone() {
+                                        cards.write().insert(key, event.data());
+                                    }
+                                },
                                 "data-current": if is_active { "true" } else { "false" },
                                 role: if is_found || is_active { "article" } else { "" },
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },

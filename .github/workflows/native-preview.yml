@@ -32,6 +32,7 @@ jobs:
       - name: Start preview under Xvfb (Linux)
         if: runner.os == 'Linux'
         run: |
+          target/debug/letterdesk-desktop --selftest
           xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh
           xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/desktop-native-reader-test.py
           xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/desktop-link-test.sh

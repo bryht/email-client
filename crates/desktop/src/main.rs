@@ -409,15 +409,9 @@ fn main() {
     };
     let selftest = args.selftest;
     let hidden = args.hidden;
-    if selftest && !platform::WEBVIEW {
-        eprintln!(
-            "{}",
-            t!(
-                "当前原生预览不支持 --selftest。",
-                "The native preview does not support --selftest yet."
-            )
-        );
-        std::process::exit(2);
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    if selftest {
+        std::process::exit(platform::native_selftest());
     }
     // 正常启动（不带开发用参数）时只运行一份：已在托盘中运行时唤出已有窗口后退出。
     let _instance = match settings::config_dir()

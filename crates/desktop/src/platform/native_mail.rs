@@ -235,6 +235,36 @@ impl Document for MailDocument {
     }
 }
 
+/// 用与实际阅读窗口相同的 Blitz 子文档检查恶意来信。
+pub fn native_selftest() -> i32 {
+    let email = mail_core::Email::parse(crate::selftest::MALICIOUS_EMAIL.as_bytes())
+        .expect("parse the self-test email");
+    let source = crate::mail_html::email_srcdoc(&email.html, false, None);
+    let (events, _) = futures_channel::mpsc::unbounded();
+    let document = MailDocument::new(&source, false, events);
+    let mut checks = vec![];
+    for selector in [
+        "script, iframe, form, input, svg",
+        "[onerror], [onload], [onclick], [ontoggle], a[href^='javascript:' i]",
+    ] {
+        checks.push(serde_json::json!({
+            "name": "Disallowed HTML is absent from the message document",
+            "ok": matches!(document.html.query_selector(selector), Ok(None)),
+            "detail": selector,
+        }));
+    }
+    checks.push(serde_json::json!({
+        "name": "The original table cell remains in the message document",
+        "ok": matches!(document.html.query_selector("table td"), Ok(Some(_))),
+    }));
+    let passed = checks.iter().all(|check| check["ok"] == true);
+    println!(
+        "{}",
+        serde_json::json!({ "passed": passed, "checks": checks })
+    );
+    i32::from(!passed)
+}
+
 #[component]
 pub fn MessageBody(
     srcdoc: String,

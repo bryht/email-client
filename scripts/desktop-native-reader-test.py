@@ -5,6 +5,7 @@ import email.message
 import http.server
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -71,6 +72,55 @@ def check(binary, server, seen, work, load_images):
             app.wait(timeout=5)
 
 
+def check_mailto(binary, work):
+    mailbox = work / "mail"
+    mailbox.mkdir()
+    msg = email.message.EmailMessage()
+    msg["From"] = "Dana <dana@example.test>"
+    msg["To"] = "Lin <lin@example.test>"
+    msg["Subject"] = "Native reader link"
+    msg.set_content(
+        '<a style="display:block;height:450px;padding:24px;font-size:28px" '
+        'href="mailto:casey@example.test?subject=Review%20timing&amp;body=Hi%20Casey">Write to Casey</a>',
+        subtype="html",
+    )
+    (mailbox / "sample.eml").write_bytes(msg.as_bytes())
+    with (work / "mailto.log").open("w+") as log:
+        app = subprocess.Popen(
+            [binary, "--mailbox", mailbox, "--me", "lin@example.test"],
+            stdout=log, stderr=subprocess.STDOUT,
+            env=dict(os.environ, LETTERDESK_CONFIG_DIR=str(work / "mailto-config")),
+        )
+        try:
+            window = subprocess.check_output(
+                ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.pid), "--name", "^Parley$"],
+                timeout=20, text=True,
+            ).splitlines()[0]
+            subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
+            db = mailbox / "new-drafts.sqlite3"
+            for _ in range(8):
+                time.sleep(0.5)
+                subprocess.run(["xdotool", "mousemove", "--window", window, "480", "297",
+                                "sleep", "0.1", "mousedown", "1", "sleep", "0.1", "mouseup", "1"], check=True)
+                for _ in range(6):
+                    time.sleep(0.1)
+                    if db.is_file():
+                        with sqlite3.connect(db) as drafts:
+                            row = drafts.execute("SELECT recipient, subject, html FROM new_drafts").fetchone()
+                        if row is not None:
+                            assert row == ("casey@example.test", "Review timing", "<p>Hi Casey</p>"), row
+                            assert app.poll() is None
+                            return
+            raise AssertionError("点击 mailto 后没有保存新邮件草稿")
+        except Exception:
+            log.seek(0)
+            print(log.read())
+            raise
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+
+
 def main():
     binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
     png = subprocess.check_output(["convert", "-size", "160x70", "xc:#e50071", "PNG24:-"])
@@ -94,10 +144,11 @@ def main():
             with tempfile.TemporaryDirectory() as work:
                 check(binary, server, seen, Path(work), load_images=False)
                 check(binary, server, seen, Path(work), load_images=True)
+                check_mailto(binary, Path(work))
         finally:
             server.shutdown()
             thread.join()
-    print("原生邮件正文通过远程图片开关和样式表隔离测试")
+    print("原生邮件正文通过远程图片开关、样式表隔离和 mailto 测试")
 
 
 if __name__ == "__main__":
