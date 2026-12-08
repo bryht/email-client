@@ -2251,6 +2251,9 @@ fn MailboxView(
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { search_query.set(String::new()); search_input += 1; },
                     }
+                    if !platform::WEBVIEW && search_query().is_empty() {
+                        span { class: "native-search-placeholder", aria_hidden: "true", {tr("搜索邮件", "Search mail")} }
+                    }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }
                     }

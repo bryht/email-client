@@ -139,6 +139,8 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .search-bar input { flex: 1; min-width: 0; height: 32px; border: 1px solid transparent; border-radius: var(--radius); padding: 0 10px 0 32px; background: var(--hover); }
 .search-bar input:hover { border-color: var(--line); }
 .search-bar input:focus { outline: none; background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.native-search-placeholder { position: absolute; left: 45px; top: 16px; color: var(--faint); pointer-events: none; }
+.search-bar input:focus + .native-search-placeholder { display: none; }
 .search-bar .ghost.small { align-self: center; }
 
 .conv-row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
@@ -225,12 +227,13 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .msg-head .avatar { width: 34px; height: 34px; border: 0; flex: none; }
 .msg-people { min-width: 0; flex: 1; display: grid; gap: 2px; }
-.msg-from { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.msg-from b { font-weight: 600; }
-.msg-address { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
-.msg-recipients { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
-.msg-recipients .k { color: var(--faint); margin-right: 4px; }
-.msg-recipients .k + span + .k { margin-left: 10px; }
+.msg-from { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; min-width: 0; }
+.msg-from b { font-weight: 600; flex: none; max-width: 100%; }
+.msg-from b, .msg-address { overflow: hidden; text-overflow: ellipsis; }
+.msg-address { color: var(--muted); font-size: 12.5px; min-width: 0; }
+.msg-recipients { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--muted); font-size: 12.5px; }
+.msg-recipient { display: flex; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.msg-recipients .k { color: var(--faint); white-space: nowrap; }
 .msg-time { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* 操作一行：AI 操作在左，回复、转发等在右；窄时整行换行。 */
 .msg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -342,6 +345,12 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .reply-bar .field input:focus, .reply-bar .field select:focus { outline: none; }
 .reply-bar .field:focus-within { background: var(--panel-2); }
 .reply-bar .field:focus-within > span { color: var(--accent-text); }
+.native-select { min-width: 0; }
+.native-select button { text-align: left; min-height: 32px; border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius-sm); padding: 4px 8px; cursor: pointer; }
+.native-select-current { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.native-select-options { display: grid; gap: 3px; margin: 4px 0; max-height: 180px; overflow-y: auto; }
+.native-select-options button:hover, .native-select-options button[aria-pressed="true"] { background: var(--accent-soft); }
+.native-select button:disabled { opacity: .6; cursor: default; }
 .new-from { font-size: 13.5px; color: var(--text); padding: 0 8px; }
 .composer-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .composer-pane:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }

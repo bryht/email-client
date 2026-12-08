@@ -93,6 +93,36 @@ pub fn SenderField(
     let unavailable = selected
         .as_ref()
         .filter(|s| !aliases.iter().any(|a| a.eq_ignore_ascii_case(s)));
+    if !crate::platform::WEBVIEW {
+        let mut options = vec![(String::new(), primary.to_owned())];
+        options.extend(aliases.iter().map(|alias| (alias.clone(), alias.clone())));
+        if let Some(address) = unavailable {
+            options.push((
+                address.clone(),
+                t!(
+                    "{address}（此账号尚未配置）",
+                    "{address} (account not set up)"
+                ),
+            ));
+        }
+        let selected = selected
+            .as_ref()
+            .and_then(|current| {
+                options
+                    .iter()
+                    .find(|(value, _)| value.eq_ignore_ascii_case(current))
+            })
+            .map_or_else(String::new, |(value, _)| value.clone());
+        return rsx! {
+            div { class: "field",
+                span { {tr("发件地址", "From")} }
+                crate::platform::NativeSelect { id, label: tr("发件地址", "From"), options, selected,
+                    disabled: busy || account.is_none(),
+                    on_select: move |value: String| onchange.call((!value.is_empty()).then_some(value)),
+                }
+            }
+        };
+    }
     rsx! {
         label { class: "field",
             span { {tr("发件地址", "From")} }

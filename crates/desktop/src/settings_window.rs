@@ -141,18 +141,37 @@ fn GeneralPanel() -> Element {
     let mut image_error = use_signal(|| None::<String>);
     let current = crate::lang::current();
     crate::lang::subscribe();
+    let mut change = move |value: String| {
+        let lang = Lang::from_code(&value);
+        error.set(crate::lang::change(lang).err().map(|e| e.to_string()));
+    };
+    let mut set_images = move |checked| {
+        image_error.set(
+            crate::settings::set_remote_images(checked)
+                .err()
+                .map(|e| e.to_string()),
+        );
+    };
     rsx! {
         fieldset {
             legend { {tr("语言", "Language")} }
-            label {
-                {tr("界面语言", "Display language")}
-                select {
-                    onchange: move |e| {
-                        let lang = Lang::from_code(&e.value());
-                        error.set(crate::lang::change(lang).err().map(|e| e.to_string()));
-                    },
-                    for lang in Lang::ALL {
-                        option { key: "{lang.code()}", value: lang.code(), selected: lang == current, "{lang.native_name()}" }
+            if crate::platform::WEBVIEW {
+                label {
+                    {tr("界面语言", "Display language")}
+                    select {
+                        onchange: move |e| change(e.value()),
+                        for lang in Lang::ALL {
+                            option { key: "{lang.code()}", value: lang.code(), selected: lang == current, "{lang.native_name()}" }
+                        }
+                    }
+                }
+            } else {
+                div { class: "settings-option",
+                    span { {tr("界面语言", "Display language")} }
+                    crate::platform::NativeSelect {
+                        label: tr("界面语言", "Display language"), selected: current.code().to_owned(),
+                        options: Lang::ALL.iter().map(|lang| (lang.code().to_owned(), lang.native_name().to_owned())).collect(),
+                        on_select: move |value| change(value),
                     }
                 }
             }
@@ -173,9 +192,8 @@ fn GeneralPanel() -> Element {
                     input {
                         r#type: "checkbox",
                         checked: crate::settings::remote_images(),
-                        onchange: move |e| {
-                            image_error.set(crate::settings::set_remote_images(e.checked()).err().map(|e| e.to_string()));
-                        },
+                        oninput: move |e| if !crate::platform::WEBVIEW { set_images(e.checked()); },
+                        onchange: move |e| if crate::platform::WEBVIEW { set_images(e.checked()); },
                     }
                     {tr("自动加载外部图片", "Load remote images automatically")}
                 }

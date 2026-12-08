@@ -647,8 +647,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         // 只发给自己的邮件不再重复收件人；有别人一起收到时才列出。
                                         if show_recipients {
                                             div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
-                                                if !e.to.is_empty() { span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
-                                                if !e.cc.is_empty() { span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
+                                                if !e.to.is_empty() {
+                                                    span { class: "msg-recipient", span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
+                                                }
+                                                if !e.cc.is_empty() {
+                                                    span { class: "msg-recipient", span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
+                                                }
                                             }
                                         }
                                     }
