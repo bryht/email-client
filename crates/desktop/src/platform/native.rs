@@ -40,6 +40,15 @@ pub fn window_focused() -> bool {
     consume_context::<Arc<dyn Window>>().has_focus()
 }
 
+pub fn redraw() {
+    let window = consume_context::<Arc<dyn Window>>();
+    // Native alpha 有时在事件处理后、提交 DOM 变更前合并了重绘请求。
+    spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        window.request_redraw();
+    });
+}
+
 pub fn quit() {
     std::process::exit(0);
 }

@@ -590,6 +590,10 @@ fn App() -> Element {
         update_ready.into(),
     );
     let panel = dialog().is_some();
+    use_effect(use_reactive!(|panel| {
+        let _ = panel;
+        platform::redraw();
+    }));
     let current = selected();
     let suggested = current
         .is_empty()
@@ -606,7 +610,8 @@ fn App() -> Element {
     // 所有账号都在同一个界面中同步；邮件栏顶部的切换器只决定显示哪些账号。
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),initial_shown:all.peek().shown(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
-        div { inert:panel.then_some(""), style:"display:contents",
+      div { class: "desktop-root",
+        div { inert:panel.then_some(""), hidden: !platform::WEBVIEW && panel, style:"display:contents",
             {view}
             if let Some(ready) = update_ready().filter(|_| !update_later()) {
                 div { class:"update-bar", role:"status",
@@ -638,6 +643,7 @@ fn App() -> Element {
                 },
             }
         }
+      }
     }
 }
 

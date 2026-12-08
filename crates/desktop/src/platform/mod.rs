@@ -20,3 +20,14 @@ pub use native_select::NativeSelect;
 pub use webview::*;
 
 pub const WEBVIEW: bool = cfg!(feature = "webview");
+
+/// 新挂载的单行输入框从 Rust 初始化，编辑期间保留渲染器自己的值和选区。
+pub fn initial_field(value: &str) -> Vec<dioxus::prelude::Attribute> {
+    let name = if WEBVIEW { "initial_value" } else { "value" };
+    vec![dioxus::prelude::Attribute::new(
+        name,
+        value.to_owned(),
+        None,
+        false,
+    )]
+}

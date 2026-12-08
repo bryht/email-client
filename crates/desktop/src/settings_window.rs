@@ -79,7 +79,12 @@ pub fn SettingsWindow(
     on_selected: EventHandler<Accounts>,
 ) -> Element {
     let busy = use_signal(|| false);
-    let Some(current) = state() else {
+    let current = state();
+    use_effect(use_reactive!(|current| {
+        let _ = current;
+        crate::platform::redraw();
+    }));
+    let Some(current) = current else {
         return rsx! {};
     };
     let mut close = move || {
@@ -106,7 +111,7 @@ pub fn SettingsWindow(
         SettingsTab::General => rsx! { GeneralPanel {} },
     };
     rsx! {
-        div { class: "account-backdrop",
+        div { class: if crate::platform::WEBVIEW { "account-backdrop" } else { "account-backdrop native-settings" },
             section { class: "settings-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "settings-title",
                 onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { close() },
                 nav { class: "settings-nav", aria_label: tr("设置项", "Settings sections"),
@@ -171,7 +176,7 @@ fn GeneralPanel() -> Element {
                     crate::platform::NativeSelect {
                         label: tr("界面语言", "Display language"), selected: current.code().to_owned(),
                         options: Lang::ALL.iter().map(|lang| (lang.code().to_owned(), lang.native_name().to_owned())).collect(),
-                        on_select: move |value| change(value),
+                        on_select: change,
                     }
                 }
             }

@@ -103,6 +103,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ───────────── 总体布局 ───────────── */
 .app { display: grid; grid-template-columns: 76px 272px minmax(0, 1.3fr) minmax(0, 1fr); height: 100vh; }
+.desktop-root { height: 100vh; }
 
 /* 左侧主导航 */
 .rail { background: var(--panel-2); border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 4px; }
@@ -414,6 +415,7 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 
 /* ───────────── 设置窗口（邮箱账号、AI 设置） ───────────── */
 .account-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: var(--scrim); }
+.native-settings { position: static; min-height: 100vh; background: var(--bg); }
 .settings-dialog { display: grid; grid-template-columns: 184px minmax(0, 1fr); width: min(760px, 100%); height: min(640px, 90vh);
   overflow: hidden; border-radius: var(--radius-lg); background: var(--panel); color: var(--text); box-shadow: var(--shadow-md); }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 20px 10px; background: var(--panel-2); border-right: 1px solid var(--line); }

@@ -65,6 +65,8 @@ pub fn window_focused() -> bool {
     desktop::window().is_focused()
 }
 
+pub fn redraw() {}
+
 pub fn quit() {
     let window = desktop::window();
     window.set_close_behavior(WindowCloseBehaviour::WindowCloses);

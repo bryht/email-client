@@ -340,13 +340,13 @@ fn RecipientFields(mut to: Signal<String>, mut cc: Signal<String>, disabled: boo
     rsx! {
         label { class: "field",
             span { {tr("收件人", "To")} }
-            input { id: "reply-to", disabled, initial_value: "{initial_to}",
-                value: (!crate::platform::WEBVIEW).then(|| initial_to.clone()), oninput: move |e| to.set(e.value()) }
+            input { id: "reply-to", disabled, oninput: move |e| to.set(e.value()),
+                ..crate::platform::initial_field(&initial_to), }
         }
         label { class: "field",
             span { {tr("抄送", "Cc")} }
-            input { id: "reply-cc", disabled, initial_value: "{initial_cc}",
-                value: (!crate::platform::WEBVIEW).then(|| initial_cc.clone()), oninput: move |e| cc.set(e.value()) }
+            input { id: "reply-cc", disabled, oninput: move |e| cc.set(e.value()),
+                ..crate::platform::initial_field(&initial_cc), }
         }
     }
 }

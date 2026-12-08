@@ -562,6 +562,27 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let has_content = !Compose::is_blank(&current.draft, &source.signature);
     let account = props.sources[current.source].account.as_ref();
     let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
+    let mut move_mailbox = move |value: String| {
+        let Ok(source) = value.parse::<usize>() else {
+            return;
+        };
+        let mut state = compose.write();
+        if let Some(c) = state.as_mut() {
+            match c.move_to(source, &sources.peek()) {
+                Ok(()) if c.draft.html != *content.peek() => {
+                    crate::composer::write_editor_html(&c.draft.html);
+                    content.set(c.draft.html.clone());
+                }
+                Ok(()) => (),
+                Err(e) => error.set(Some(t!(
+                    "切换发件邮箱失败：{e}",
+                    "Could not switch the sending mailbox: {e}"
+                ))),
+            }
+        }
+        drop(state);
+        others.set(saved_drafts(&sources.peek()));
+    };
     let managed = props.managed;
     let on_sent = props.on_sent;
     let mut send = move |_: ()| {
@@ -867,26 +888,18 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             label { class: "field",
                 span { {tr("发件人", "From")} }
                 if senders.len() > 1 && current.draft.forward.is_none() {
-                    select {
-                        id: "new-from", disabled: busy(),
-                        onchange: move |e| {
-                            let Ok(source) = e.value().parse::<usize>() else { return };
-                            let mut state = compose.write();
-                            if let Some(c) = state.as_mut() {
-                                match c.move_to(source, &sources.peek()) {
-                                    Ok(()) if c.draft.html != *content.peek() => {
-                                        crate::composer::write_editor_html(&c.draft.html);
-                                        content.set(c.draft.html.clone());
-                                    }
-                                    Ok(()) => (),
-                                    Err(e) => error.set(Some(t!("切换发件邮箱失败：{e}", "Could not switch the sending mailbox: {e}"))),
-                                }
+                    if crate::platform::WEBVIEW {
+                        select {
+                            id: "new-from", disabled: busy(), onchange: move |e| move_mailbox(e.value()),
+                            for (i, label) in senders.iter().cloned() {
+                                option { value: "{i}", selected: i == current.source, "{label}" }
                             }
-                            drop(state);
-                            others.set(saved_drafts(&sources.peek()));
-                        },
-                        for (i, label) in senders.iter().cloned() {
-                            option { value: "{i}", selected: i == current.source, "{label}" }
+                        }
+                    } else {
+                        crate::platform::NativeSelect { id: "new-from", label: tr("发件人", "From"), disabled: busy(),
+                            selected: current.source.to_string(),
+                            options: senders.iter().map(|(i, label)| (i.to_string(), label.clone())).collect(),
+                            on_select: move_mailbox,
                         }
                     }
                 } else {
@@ -900,26 +913,26 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             }
             label { class: "field",
                 span { {tr("收件人", "To")} }
-                input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
-                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.to.clone()),
+                input { id: "new-to", disabled: busy(),
                     onmounted: move |e| async move {
                         if blank_to {
                             let _ = e.set_focus(true).await;
                         }
                     },
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); } }
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.to), }
             }
             label { class: "field",
                 span { {tr("抄送", "Cc")} }
-                input { id: "new-cc", disabled: busy(), initial_value: "{initial.draft.cc}",
-                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.cc.clone()),
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); } }
+                input { id: "new-cc", disabled: busy(),
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.cc), }
             }
             label { class: "field",
                 span { {tr("主题", "Subject")} }
-                input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
-                    value: (!crate::platform::WEBVIEW).then(|| initial.draft.subject.clone()),
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
+                input { id: "new-subject", disabled: busy(),
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.subject), }
             }
         }
         div { inert: busy().then_some(""), style: "display:contents", Composer { content, disabled: busy() || props.syncing } }
