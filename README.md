@@ -191,6 +191,7 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 | M3 | 发信与草稿同步 | 进行中：回信、新邮件、转发、`mailto:`、草稿双向同步和发件别名已通过模拟服务；真实账号发信与草稿验收待做 |
 | M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 基本完成：多账号、统一视图、按账号签名、后台定时同步、Outlook 日历、新邮件通知、托盘与开机自启已实现；真实 Outlook 日历授权、托盘菜单和开机自启待实机验收，通知点击打开邮件要等安装包注册应用身份 |
 | M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，每次合并到 main 自动发布、客户端自动更新已实现，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，发布工作流尚未在 GitHub 上运行，WebView2 补装和 Windows 10 待验证 |
+| M6 | 去掉 WebView：整个桌面应用迁移到 Dioxus Native | 计划已定、未开始：方案对比与写信框原型见 `prototypes/`（Windows 微软拼音已实测），分阶段实施计划见 [docs/dioxus-native-migration.md](docs/dioxus-native-migration.md) |
 
 ### 最近进展（2026-12-01）：空邮箱写信与恢复草稿
 
