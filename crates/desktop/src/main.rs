@@ -95,7 +95,7 @@ if (!window.__ldShortcuts) {
   window.__ldShortcuts = true;
   const visible = el => el && !el.disabled && el.offsetParent !== null && !el.closest('[inert]');
   document.addEventListener('keydown', e => {
-    if (e.isComposing) return;
+    if (e.isComposing || document.querySelector('dialog[open], [aria-modal="true"]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       const send = [...document.querySelectorAll('[data-send]')].find(visible);
       if (send) { e.preventDefault(); send.click(); }
@@ -103,7 +103,6 @@ if (!window.__ldShortcuts) {
     }
     // Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（按钮在邮箱切换器中，菜单关着也在）。
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
-      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       const view = document.querySelector(`[data-view="${e.key}"]`);
       if (view && !view.closest('[inert]')) { e.preventDefault(); view.click(); }
       return;
@@ -111,7 +110,6 @@ if (!window.__ldShortcuts) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     if (t.closest?.('input, textarea, select, [contenteditable="true"], dialog, [role="dialog"]')) return;
-    if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
     if (e.key === '/') {
       const search = document.getElementById('ld-search');
       if (visible(search)) { e.preventDefault(); search.focus(); search.select(); }
