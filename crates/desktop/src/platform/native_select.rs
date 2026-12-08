@@ -38,16 +38,15 @@ pub fn NativeSelect(
                 onclick: move |_| open.toggle(),
                 "{current}" span { aria_hidden: "true", "⌄" }
             }
-            if open() && !disabled {
-                div { class: "native-select-options", role: "group", aria_label: label,
-                    for (value, title) in options {
-                        button { key: "{value}", r#type: "button", aria_pressed: "{value == selected}",
-                            onclick: move |_| {
-                                on_select.call(value.clone());
-                                close();
-                            },
-                            "{title}"
-                        }
+            // 保留节点，让 Blitz 在菜单收起时仍能访问上一帧的布局子节点。
+            div { class: "native-select-options", role: "group", aria_label: label, hidden: !open() || disabled,
+                for (value, title) in options {
+                    button { key: "{value}", r#type: "button", aria_pressed: "{value == selected}",
+                        onclick: move |_| {
+                            close();
+                            on_select.call(value.clone());
+                        },
+                        "{title}"
                     }
                 }
             }

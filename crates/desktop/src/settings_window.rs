@@ -144,11 +144,18 @@ pub fn SettingsWindow(
 fn GeneralPanel() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut image_error = use_signal(|| None::<String>);
+    let mut saved_language = use_signal(|| crate::settings::Settings::load().language());
     let current = crate::lang::current();
     crate::lang::subscribe();
     let mut change = move |value: String| {
         let lang = Lang::from_code(&value);
-        error.set(crate::lang::change(lang).err().map(|e| e.to_string()));
+        match crate::lang::change(lang) {
+            Ok(()) => {
+                saved_language.set(lang);
+                error.set(None);
+            }
+            Err(e) => error.set(Some(e.to_string())),
+        }
     };
     let mut set_images = move |checked| {
         image_error.set(
@@ -174,9 +181,12 @@ fn GeneralPanel() -> Element {
                 div { class: "settings-option",
                     span { {tr("界面语言", "Display language")} }
                     crate::platform::NativeSelect {
-                        label: tr("界面语言", "Display language"), selected: current.code().to_owned(),
+                        label: tr("界面语言", "Display language"), selected: saved_language().code().to_owned(),
                         options: Lang::ALL.iter().map(|lang| (lang.code().to_owned(), lang.native_name().to_owned())).collect(),
                         on_select: change,
+                    }
+                    if saved_language() != current {
+                        p { class: "ai-note", {tr("语言将在下次启动时切换。", "The language will change when you next start the app.")} }
                     }
                 }
             }
@@ -187,7 +197,7 @@ fn GeneralPanel() -> Element {
                 )}
             }
             if let Some(e) = error() {
-                p { class: "send-status error", role: "alert", {crate::lang::tr("语言已切换，但未能保存：", "Language changed, but could not be saved: ")} "{e}" }
+                p { class: "send-status error", role: "alert", {tr("无法保存界面语言。", "Could not save the display language.")} " {e}" }
             }
         }
         fieldset {
