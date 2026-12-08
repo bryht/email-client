@@ -178,14 +178,12 @@ pub fn FolderReader(
         };
     };
     let e = &item.email;
-    let srcdoc = crate::platform::WEBVIEW.then(|| {
-        let inline = crate::inline_images::images(Some(&item.key), dir.as_deref(), &e.html);
-        mail_html::email_srcdoc(
-            &e.html,
-            crate::settings::remote_images(),
-            inline.as_deref().map(Vec::as_slice),
-        )
-    });
+    let inline = crate::inline_images::images(Some(&item.key), dir.as_deref(), &e.html);
+    let srcdoc = mail_html::email_srcdoc(
+        &e.html,
+        crate::settings::remote_images(),
+        inline.as_deref().map(Vec::as_slice),
+    );
     let key = item.key.clone();
     rsx! {
         header { class: "mail-header", id: "ld-folder-reader",
@@ -221,18 +219,9 @@ pub fn FolderReader(
                     message: Some(item.key.clone()),
                     dir,
                 }
-                if let Some(srcdoc) = srcdoc {
-                    div { class: "frame-wrap",
-                        iframe {
-                            class: "msg-frame",
-                            title: t!("邮件正文：{}", "Message body: {}", e.subject),
-                            // 与时间线相同：不给任何许可。
-                            "sandbox": "",
-                            srcdoc: "{srcdoc}",
-                        }
-                    }
-                } else {
-                    pre { class: "msg-text", "{e.body}" }
+                crate::platform::MessageBody {
+                    srcdoc,
+                    title: t!("邮件正文：{}", "Message body: {}", e.subject),
                 }
             }
         }

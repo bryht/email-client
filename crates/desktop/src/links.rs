@@ -7,7 +7,6 @@
 
 /// 判断一次导航是否在 WebView 中继续。网页链接交给系统浏览器，改写过的 `mailto:` 交给写信界面，
 /// 这两种都不在 WebView 中继续；其他（如 `about:srcdoc`）照常。
-#[cfg(any(feature = "webview", test))]
 pub fn route(url: &str) -> bool {
     if !crate::newmsg::intercept_navigation(url) {
         return false;
@@ -31,7 +30,6 @@ pub fn open_external(url: &'static str) {
 }
 
 /// 是否为外部网页地址。应用自己的页面在 Windows 上以 `http://dioxus.` 开头，不算外部链接。
-#[cfg(any(feature = "webview", test))]
 fn is_web_link(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     let rest = lower

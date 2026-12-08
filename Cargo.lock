@@ -3725,7 +3725,11 @@ version = "0.1.0"
 dependencies = [
  "ai",
  "ammonia",
+ "blitz-dom",
+ "blitz-html",
+ "blitz-traits",
  "conversation",
+ "data-url",
  "dioxus",
  "dioxus-native",
  "dirs",

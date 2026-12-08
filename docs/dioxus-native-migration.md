@@ -111,6 +111,8 @@
 
 ### 阶段 3：来信正文
 
+**当前进度。** Native 的时间线和文件夹使用独立的 Blitz 子文档显示清洗后的 HTML，已接通内嵌资源和来信链接的路由。远程图片目前由 Native 资源加载器拒绝。还需接入按设置加载远程图片、正文点击选中邮件，以及随内容调整高度。
+
 - 子文档：每封来信一个 Blitz 文档，嵌在时间线卡片中，高度随内容；用 `html.rs` 现有的清洗结果（`sanitize_email`、`with_inline_images`）。`wrap_email_document` 里的 CSP 在 Native 下由网络层实现：放行 `data:`；“自动加载外部图片”开启时（默认）放行 `http(s)` 图片，关闭时拒绝；其他远程资源（样式表、字体等）与现在的 CSP 保持一致。原型 `prototypes/crates/email-blitz` 的 `DataUrlOnly` 可作起点。
 - 链接：在子文档中处理点击，经 `links::route` 判断后交给系统浏览器或应用内写信（`mailto:`）。删掉 `webview2-com` 相关代码。
 - 选择与复制：来信文字可选中、Ctrl+C 复制（Blitz 有文本选区，需接剪贴板）。

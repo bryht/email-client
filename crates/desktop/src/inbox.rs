@@ -550,12 +550,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let is_found = props.focus == Some(i);
                     let mine = is_me(&e.from, &props.me);
                     // 默认都按原信排版显示；可改为只看这封新写的纯文本（不含引用的历史）。
-                    let text = if crate::platform::WEBVIEW { e.new_content() } else { e.body.clone() };
+                    let text = e.new_content();
                     let has_context = e.has_quoted_history();
                     let key = props.keys.get(i).cloned();
-                    let can_toggle = crate::platform::WEBVIEW && !text.is_empty() && key.is_some();
+                    let can_toggle = !text.is_empty() && key.is_some();
                     let text_view = can_toggle && key.as_ref().is_some_and(|k| plain.read().contains(k));
-                    let show_html = crate::platform::WEBVIEW && !text_view;
                     let translated = key.as_ref().and_then(crate::translate::get);
                     let translated_shown = translated.as_ref().filter(|t| t.shown).cloned();
                     let text_view = text_view && translated_shown.is_none();
@@ -569,7 +568,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                         (false, true) => tr("仅看新内容", "Show new content only"),
                         (false, false) => tr("查看纯文本", "Show plain text"),
                     };
-                    let srcdoc = show_html.then(|| {
+                    let srcdoc = (!text_view).then(|| {
                         let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
                         let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
                         let inline = inline.as_deref().map(Vec::as_slice);
@@ -785,15 +784,10 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                     }
                                 }
                                 if let Some(srcdoc) = srcdoc {
-                                    div { class: "frame-wrap",
-                                        iframe {
-                                            id: if is_active { "ld-email-frame" } else { "" },
-                                            class: "msg-frame",
-                                            title: t!("邮件正文：{}", "Message body: {}", e.subject),
-                                            // 不给任何许可：不能运行脚本、不能访问父页面、不能弹窗或提交表单。
-                                            "sandbox": "",
-                                            srcdoc: "{srcdoc}",
-                                        }
+                                    crate::platform::MessageBody {
+                                        srcdoc,
+                                        title: t!("邮件正文：{}", "Message body: {}", e.subject),
+                                        active: is_active,
                                     }
                                 } else {
                                     pre { class: "msg-text", "{text}" }

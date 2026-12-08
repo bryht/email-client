@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 default = ["webview"]
 webview = ["dioxus/desktop", "dep:webview2-com", "dep:windows-core"]
-native = ["dep:dioxus-native", "tokio/rt-multi-thread"]
+native = ["dep:blitz-dom", "dep:blitz-html", "dep:blitz-traits", "dep:data-url", "dep:dioxus-native", "tokio/rt-multi-thread"]
 
 [dependencies]
 email_address = { version = "0.2", default-features = false }
@@ -25,6 +25,10 @@ tempfile.workspace = true
 tokio = {version="1",features=["time"]}
 mail-parser.workspace = true
 dioxus = { version = "=0.8.0-alpha.4" }
+blitz-dom = { version = "=0.3.0-beta.6", optional = true, default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", optional = true, default-features = false }
+blitz-traits = { version = "=0.3.0-beta.6", optional = true, default-features = false }
+data-url = { version = "0.3", optional = true }
 dioxus-native = { version = "=0.8.0-alpha.4", optional = true, default-features = false, features = [
     "accessibility", "autofocus", "complex-scripts", "file-dialog", "font-embolden",
     "html", "scrollbars", "svg", "system-fonts", "vello-cpu-softbuffer",

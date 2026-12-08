@@ -3,6 +3,21 @@ use dioxus::desktop::{self, Config, LogicalSize, WindowBuilder, WindowCloseBehav
 use dioxus::prelude::*;
 use mail_core::APP_NAME;
 
+#[component]
+pub fn MessageBody(srcdoc: String, title: String, #[props(default)] active: bool) -> Element {
+    rsx! {
+        div { class: "frame-wrap",
+            iframe {
+                id: if active { "ld-email-frame" } else { "" },
+                class: "msg-frame",
+                title,
+                "sandbox": "",
+                srcdoc,
+            }
+        }
+    }
+}
+
 pub fn launch(app: fn() -> Element, selftest: bool, hidden: bool) {
     let window = WindowBuilder::new()
         .with_title(APP_NAME)

@@ -33,7 +33,6 @@ fn channel() -> &'static Channel {
 }
 
 /// WebView 的导航处理：拦截改写过的 `mailto:` 链接，交给界面；其他导航照常处理。
-#[cfg(any(feature = "webview", test))]
 pub fn intercept_navigation(url: &str) -> bool {
     match url.strip_prefix(MAILTO_SCHEME) {
         Some(rest) => {
