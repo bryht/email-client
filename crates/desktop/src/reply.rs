@@ -2,8 +2,8 @@
 //! 发送在后台线程执行；结果按 PLAN 第 1 节“发送中断”显示。
 
 use crate::composer::{EDITOR_ID, js_string, read_dom};
-use crate::html::{clean_composer_html, html_to_text};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use mail_core::{Email, Mailbox};
@@ -161,7 +161,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let mailbox_dir = use_signal(|| props.mailbox_dir.clone());
     let managed = props.managed;
     let mut send = move || {
-        if busy() {
+        if !crate::platform::WEBVIEW || busy() {
             return;
         }
         let Some(account) = account.read().clone() else {
@@ -187,7 +187,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             cc.set(snapshot.cc.clone());
             let text = html_to_text(&html);
             let fail = |msg: String| (Some(("error", msg, false)), None);
-            let checked = if !crate::html::has_body(&html) {
+            let checked = if !crate::mail_html::has_body(&html) {
                 fail(tr("写信框是空的。", "The message is empty.").into())
             } else {
                 match (parse_list(&to.read()), parse_list(&cc.read())) {
@@ -302,7 +302,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         }
         {props.children}
         SendRow {
-            disabled: busy() || props.syncing || !sender_available,
+            disabled: !crate::platform::WEBVIEW || busy() || props.syncing || !sender_available,
             busy: busy(),
             has_account,
             status: status.read().clone(),

@@ -131,7 +131,7 @@ pub fn ViewSwitcher(props: ViewSwitcherProps) -> Element {
         .collect();
     rsx! {
         div { class: "view-switch",
-            onkeydown: move |e| if e.key() == Key::Escape && open() { e.stop_propagation(); open.set(false); },
+            onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) && open() { e.stop_propagation(); open.set(false); },
             button { class: "view-switch-button", r#type: "button", title: "{title}",
                 aria_expanded: "{open()}",
                 aria_label: t!("显示的邮箱：{label}", "Showing: {label}"),

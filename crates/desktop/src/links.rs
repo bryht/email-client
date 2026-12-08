@@ -5,12 +5,11 @@
 //! iframe 中的导航走单独的 `FrameNavigationStarting` 事件；不处理的话，链接会直接在 iframe 里打开。
 //! [`watch_frames`] 在 Windows 上补上这一步，两处都经 [`route`] 判断。
 
-use crate::newmsg;
-
 /// 判断一次导航是否在 WebView 中继续。网页链接交给系统浏览器，改写过的 `mailto:` 交给写信界面，
 /// 这两种都不在 WebView 中继续；其他（如 `about:srcdoc`）照常。
+#[cfg(any(feature = "webview", test))]
 pub fn route(url: &str) -> bool {
-    if !newmsg::intercept_navigation(url) {
+    if !crate::newmsg::intercept_navigation(url) {
         return false;
     }
     if is_web_link(url) {
@@ -32,6 +31,7 @@ pub fn open_external(url: &'static str) {
 }
 
 /// 是否为外部网页地址。应用自己的页面在 Windows 上以 `http://dioxus.` 开头，不算外部链接。
+#[cfg(any(feature = "webview", test))]
 fn is_web_link(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     let rest = lower
@@ -41,7 +41,7 @@ fn is_web_link(url: &str) -> bool {
 }
 
 /// Windows：让窗口中所有 iframe 的导航也经过 [`route`]。
-#[cfg(windows)]
+#[cfg(all(windows, feature = "webview"))]
 pub fn watch_frames(webview: &dioxus::desktop::wry::WebView) {
     use dioxus::desktop::wry::WebViewExtWindows;
     use webview2_com::{CoTaskMemPWSTR, NavigationStartingEventHandler};
@@ -68,10 +68,6 @@ pub fn watch_frames(webview: &dioxus::desktop::wry::WebView) {
         eprintln!("Could not take over links in messages: {e}");
     }
 }
-
-/// 其他平台的 WebView 已把 iframe 导航交给窗口的导航处理，不需要额外处理。
-#[cfg(not(windows))]
-pub fn watch_frames(_webview: &dioxus::desktop::wry::WebView) {}
 
 #[cfg(test)]
 mod tests {

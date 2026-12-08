@@ -4,8 +4,8 @@
 //! 系统邮件程序，自定义协议才会进入应用的导航处理，再经 [`deliver`] 送到界面打开新邮件。
 use crate::collection::Source;
 use crate::composer::{Composer, EDITOR_ID, js_string, read_dom};
-use crate::html::{clean_composer_html, escape, html_to_text, text_to_html};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, escape, html_to_text, text_to_html};
 use crate::reply::parse_list;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -33,6 +33,7 @@ fn channel() -> &'static Channel {
 }
 
 /// WebView 的导航处理：拦截改写过的 `mailto:` 链接，交给界面；其他导航照常处理。
+#[cfg(any(feature = "webview", test))]
 pub fn intercept_navigation(url: &str) -> bool {
     match url.strip_prefix(MAILTO_SCHEME) {
         Some(rest) => {
@@ -120,7 +121,7 @@ pub struct Compose {
 
 impl Compose {
     pub fn new(source: usize, mut draft: NewDraft, signature: &str) -> Self {
-        let footer = crate::html::signature_html(signature);
+        let footer = crate::mail_html::signature_html(signature);
         if !footer.is_empty() {
             if draft.forward.is_some() {
                 let quote = draft
@@ -129,7 +130,7 @@ impl Compose {
                     .unwrap_or(&draft.html);
                 draft.html = format!("<p><br></p>{footer}{quote}");
             } else {
-                draft.html = crate::html::signed_body(&draft.html, &footer);
+                draft.html = crate::mail_html::signed_body(&draft.html, &footer);
             }
         }
         Self {
@@ -184,7 +185,10 @@ impl Compose {
             && draft.to.trim().is_empty()
             && draft.cc.trim().is_empty()
             && draft.subject.trim().is_empty()
-            && crate::html::empty_signed_body(&draft.html, &crate::html::signature_html(signature))
+            && crate::mail_html::empty_signed_body(
+                &draft.html,
+                &crate::mail_html::signature_html(signature),
+            )
     }
 
     /// 采用面板中屏幕上的内容；转发的原信不随面板变化。
@@ -229,11 +233,11 @@ impl Compose {
         }
         self.saved = None;
         self.pending = None;
-        let old_signature = crate::html::signature_html(&sources[self.source].signature);
-        let (body, current) = crate::html::split_signature(&self.draft.html);
+        let old_signature = crate::mail_html::signature_html(&sources[self.source].signature);
+        let (body, current) = crate::mail_html::split_signature(&self.draft.html);
         if current == old_signature {
-            let new_signature = crate::html::signature_html(&sources[source].signature);
-            self.draft.html = crate::html::signed_body(body, &new_signature);
+            let new_signature = crate::mail_html::signature_html(&sources[source].signature);
+            self.draft.html = crate::mail_html::signed_body(body, &new_signature);
         }
         self.draft.sender = None;
         self.source = source;
@@ -548,7 +552,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let managed = props.managed;
     let on_sent = props.on_sent;
     let mut send = move |_: ()| {
-        if busy() {
+        if !crate::platform::WEBVIEW || busy() {
             return;
         }
         let Some(state) = compose.peek().clone() else {
@@ -578,7 +582,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => {
                     Err(tr("请填写收件人。", "Add at least one recipient.").into())
                 }
-                _ if !crate::html::has_body(&html) => {
+                _ if !crate::mail_html::has_body(&html) => {
                     Err(tr("正文是空的。", "The message body is empty.").into())
                 }
                 (Ok(to), Ok(cc)) => Ok(ReplyDraft {
@@ -838,7 +842,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         }
         div { inert: busy().then_some(""), style: "display:contents", Composer { content } }
         crate::reply::SendRow {
-            disabled: busy() || props.syncing || !can_send,
+            disabled: !crate::platform::WEBVIEW || busy() || props.syncing || !can_send,
             busy: busy(),
             has_account: account.is_some(),
             status: status(),

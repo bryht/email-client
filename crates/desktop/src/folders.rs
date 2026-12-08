@@ -1,9 +1,9 @@
 //! 左栏底部的文件夹区：归档、垃圾邮件和已删除（PLAN 第 2 节“文件夹”）。
 //! 这里的邮件不参与按人归组；可以查看原文，并移回收件箱。
 use crate::collection::{FiledBatch, MessageKey};
-use crate::html;
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
+use crate::mail_html;
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use mail_store::SpecialFolder;
@@ -134,7 +134,7 @@ pub fn FolderList(
                             role: "button", tabindex: "0",
                             aria_label: if sent { t!("打开我发给 {who} 的邮件：{}", "Open my message to {who}: {}", email.subject) } else { t!("打开 {who} 的邮件：{}", "Open message from {who}: {}", email.subject) },
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
+                                if event.key() == Key::Named(NamedKey::Enter) || event.key() == Key::Character(" ".into()) {
                                     event.prevent_default();
                                     on_pick.call(key.clone());
                                 }
@@ -178,12 +178,14 @@ pub fn FolderReader(
         };
     };
     let e = &item.email;
-    let inline = crate::inline_images::images(Some(&item.key), dir.as_deref(), &e.html);
-    let srcdoc = html::email_srcdoc(
-        &e.html,
-        crate::settings::remote_images(),
-        inline.as_deref().map(Vec::as_slice),
-    );
+    let srcdoc = crate::platform::WEBVIEW.then(|| {
+        let inline = crate::inline_images::images(Some(&item.key), dir.as_deref(), &e.html);
+        mail_html::email_srcdoc(
+            &e.html,
+            crate::settings::remote_images(),
+            inline.as_deref().map(Vec::as_slice),
+        )
+    });
     let key = item.key.clone();
     rsx! {
         header { class: "mail-header", id: "ld-folder-reader",
@@ -219,14 +221,18 @@ pub fn FolderReader(
                     message: Some(item.key.clone()),
                     dir,
                 }
-                div { class: "frame-wrap",
-                    iframe {
-                        class: "msg-frame",
-                        title: t!("邮件正文：{}", "Message body: {}", e.subject),
-                        // 与时间线相同：不给任何许可。
-                        "sandbox": "",
-                        srcdoc: "{srcdoc}",
+                if let Some(srcdoc) = srcdoc {
+                    div { class: "frame-wrap",
+                        iframe {
+                            class: "msg-frame",
+                            title: t!("邮件正文：{}", "Message body: {}", e.subject),
+                            // 与时间线相同：不给任何许可。
+                            "sandbox": "",
+                            srcdoc: "{srcdoc}",
+                        }
                     }
+                } else {
+                    pre { class: "msg-text", "{e.body}" }
                 }
             }
         }

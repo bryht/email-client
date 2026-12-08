@@ -2,7 +2,7 @@
 //! 运行 `letterdesk-desktop --selftest`，结果以 JSON 输出到标准输出，全部通过时退出码为 0。
 
 use crate::composer::{EDITOR_ID, js_string, read_dom, read_editor_html, set_editor_html};
-use crate::html::{clean_composer_html, html_to_text, text_to_html};
+use crate::mail_html::{clean_composer_html, html_to_text, text_to_html};
 use serde_json::{Value, json};
 
 /// 在页面最早阶段注册消息监听：被隔离的来信里如果有脚本运行，

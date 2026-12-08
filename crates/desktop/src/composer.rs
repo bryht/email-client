@@ -1,9 +1,9 @@
 //! 写信框：浏览器的 contenteditable 负责输入、光标和输入法；
 //! 格式命令、内容清洗、纯文本转换和草稿填入由 Rust 负责，不使用 JS 编辑器库。
 
-use crate::html::{clean_composer_html, html_to_text};
 use crate::icons::{Glyph, Icon};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -53,7 +53,7 @@ pub async fn read_editor_html() -> Option<String> {
 /// 用（已清洗的）HTML 替换编辑区内容，并把光标放到末尾。
 fn write_js(html: &str) -> String {
     // 浏览时也会显示默认落款。此时抢焦点会让后台同步误以为用户正在输入。
-    let (body, footer) = crate::html::split_signature(html);
+    let (body, footer) = crate::mail_html::split_signature(html);
     let only_signature = !footer.is_empty() && html_to_text(body).trim().is_empty();
     format!(
         "const el = document.getElementById({id});
@@ -232,6 +232,11 @@ pub struct ComposerProps {
 
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
+    if !crate::platform::WEBVIEW {
+        return rsx! {
+            p { class: "ai-note", {tr("原生预览暂不支持编辑正文。", "Message editing is unavailable in the native preview.")} }
+        };
+    }
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
     // 链接地址栏只在需要时出现。打开时记下编辑区的选区，应用时恢复，链接加在选中的文字上。
@@ -337,8 +342,8 @@ pub fn Composer(props: ComposerProps) -> Element {
                         value: "{link_url}",
                         oninput: move |e| link_url.set(e.value()),
                         onkeydown: move |e| {
-                            if e.key() == Key::Enter { e.prevent_default(); apply_link(); }
-                            else if e.key() == Key::Escape { e.prevent_default(); close_link(); }
+                            if e.key() == Key::Named(NamedKey::Enter) { e.prevent_default(); apply_link(); }
+                            else if e.key() == Key::Named(NamedKey::Escape) { e.prevent_default(); close_link(); }
                         },
                     }
                     button { class: "primary", onmousedown: move |e| e.prevent_default(), onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }

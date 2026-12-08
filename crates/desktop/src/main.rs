@@ -37,7 +37,6 @@ mod composer;
 mod dates;
 mod event;
 mod folders;
-mod html;
 mod icon;
 mod icons;
 mod identity;
@@ -46,9 +45,12 @@ mod inline_images;
 mod instance;
 mod lang;
 mod links;
+#[path = "html.rs"]
+mod mail_html;
 mod mailbox;
 mod newmsg;
 mod notify;
+mod platform;
 mod reply;
 mod search;
 mod selftest;
@@ -66,7 +68,6 @@ use ai_panel::{AiPanel, AiSettings};
 use ai_settings::{AiConnection, ConnKind};
 use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
 use composer::{Composer, focus_editor, write_editor_html};
-use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use icons::{Glyph, Icon};
 use inbox::{ConversationList, Timeline};
@@ -410,6 +411,16 @@ fn main() {
     };
     let selftest = args.selftest;
     let hidden = args.hidden;
+    if selftest && !platform::WEBVIEW {
+        eprintln!(
+            "{}",
+            t!(
+                "当前原生预览不支持 --selftest。",
+                "The native preview does not support --selftest yet."
+            )
+        );
+        std::process::exit(2);
+    }
     // 正常启动（不带开发用参数）时只运行一份：已在托盘中运行时唤出已有窗口后退出。
     let _instance = match settings::config_dir()
         .filter(|_| args.restore_account)
@@ -429,7 +440,7 @@ fn main() {
         }
         None => None,
     };
-    if _instance.is_some() {
+    if _instance.is_some() && platform::WEBVIEW {
         // 上次下载好的更新：先安装，装完由安装程序按原来的方式重新启动 Letterdesk。
         if let Some(ready) = update::ready_at_startup() {
             match update::launch(&ready, update::How::Startup { hidden }) {
@@ -448,28 +459,7 @@ fn main() {
     }
     ARGS.set(args).expect("args set once");
 
-    let window = WindowBuilder::new()
-        .with_title(APP_NAME)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        // 开机自启时只在托盘中运行，点托盘图标再显示窗口。
-        .with_visible(!(hidden && tray::SUPPORTED))
-        .with_window_icon(
-            dioxus::desktop::tao::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok(),
-        );
-    let mut config = Config::new()
-        .with_window(window)
-        .with_menu(None)
-        .with_disable_context_menu(false)
-        .with_navigation_handler(links::route);
-    if selftest {
-        config = config.with_custom_head(selftest::HEAD_PROBE.to_string());
-    } else if tray::SUPPORTED {
-        // 关闭窗口时缩到托盘，继续定时收信；从托盘菜单退出。
-        config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
-    }
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(config)
-        .launch(App);
+    platform::launch(App, selftest, hidden);
 }
 
 #[component]
@@ -487,7 +477,7 @@ fn App() -> Element {
     let mut generation = use_signal(|| 0u64);
     let mut dialog = use_signal(|| None::<OpenSettings>);
     // 来信 iframe 中点击的链接在系统浏览器中打开（Windows 需要单独接管 iframe 的导航）。
-    use_hook(|| links::watch_frames(&dioxus::desktop::window().webview));
+    platform::watch_message_links();
     // 来信中被点击的 mailto: 链接，由当前邮箱界面打开新邮件。
     let mut mailto = use_signal(|| None::<mail_store::compose::NewDraft>);
     use_future(move || async move {
@@ -509,7 +499,7 @@ fn App() -> Element {
             return;
         };
         while let Some(target) = clicks.next().await {
-            tray::show_window();
+            platform::show_window();
             activated.set(Some(target));
         }
     });
@@ -520,12 +510,14 @@ fn App() -> Element {
             return;
         };
         while starts.next().await.is_some() {
-            tray::show_window();
+            platform::show_window();
         }
     });
     use_effect(|| {
-        document::eval(SHORTCUTS_JS);
-        document::eval(inbox::KEEP_SCROLL_JS);
+        if platform::WEBVIEW {
+            document::eval(SHORTCUTS_JS);
+            document::eval(inbox::KEEP_SCROLL_JS);
+        }
     });
     // 后台下载好的更新：在窗口左下角和托盘菜单中提示重启更新。托盘菜单“检查更新”的结果
     // （已是最新、检查失败）也显示在这里。
@@ -547,7 +539,7 @@ fn App() -> Element {
                     }
                     if checked.manual {
                         update_later.set(false);
-                        tray::show_window();
+                        platform::show_window();
                     }
                     None
                 }
@@ -562,7 +554,7 @@ fn App() -> Element {
             };
             if let Some(note) = note.filter(|_| checked.manual) {
                 update_note.set(Some(note));
-                tray::show_window();
+                platform::show_window();
             }
         }
     });
@@ -575,7 +567,7 @@ fn App() -> Element {
         let mut hidden_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            if dioxus::desktop::window().is_visible() {
+            if platform::window_visible() {
                 hidden_since = None;
                 continue;
             }
@@ -1210,8 +1202,7 @@ fn MailboxSession(
                             filed.write()[i] = Arc::new(now_filed);
                         }
                         // 窗口在前台时不打扰；关闭到托盘或在其他窗口工作时弹出系统通知。
-                        let window = dioxus::desktop::window();
-                        let watching = window.is_visible() && window.is_focused();
+                        let watching = platform::window_visible() && platform::window_focused();
                         if !arrived.is_empty()
                             && !watching
                             && !settings::Settings::load().mute_notifications
@@ -1791,17 +1782,17 @@ fn MailboxView(
             .as_ref()
             .map_or_else(|| default_cc.clone(), |d| d.cc.clone())
     });
-    let signature = use_signal(|| html::signature_html(&session.peek().signature));
+    let signature = use_signal(|| mail_html::signature_html(&session.peek().signature));
     let mut content = use_signal(|| {
         saved
             .as_ref()
-            .map(|d| html::clean_composer_html(&d.html))
+            .map(|d| mail_html::clean_composer_html(&d.html))
             .unwrap_or_else(|| {
                 let body = cli_draft
                     .as_deref()
-                    .map(html::text_to_html)
+                    .map(mail_html::text_to_html)
                     .unwrap_or_default();
-                html::signed_body(&body, &signature.peek())
+                mail_html::signed_body(&body, &signature.peek())
             })
     });
     let sending = use_signal(|| false);
@@ -1822,7 +1813,7 @@ fn MailboxView(
         let changed = draft.sender.is_some()
             || draft.to != default_to
             || draft.cc != default_cc
-            || !html::empty_signed_body(&draft.html, &signature.peek());
+            || !mail_html::empty_signed_body(&draft.html, &signature.peek());
         if load_error.is_some() {
             return !changed;
         }
@@ -2236,7 +2227,7 @@ fn MailboxView(
                         placeholder: tr("搜索邮件  /", "Search mail  /"), aria_label: tr("搜索本机邮件", "Search mail on this computer"),
                         initial_value: "{search_query.peek()}",
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
-                        onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
+                        onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { search_query.set(String::new()); search_input += 1; },
                     }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }
@@ -2378,7 +2369,7 @@ fn MailboxView(
                         id: "ld-raw-frame",
                         class: "email-frame raw",
                         "sandbox": "",
-                        srcdoc: html::wrap_email_document(&active_email.html, false),
+                        srcdoc: mail_html::wrap_email_document(&active_email.html, false),
                     }
                     // 对照组：允许脚本的 iframe 必须能发出消息，证明检测本身有效。
                     iframe {
@@ -2413,7 +2404,7 @@ fn MailboxView(
                             if let Some(address) = &copy.sender { div { {t!("发件地址 {address}", "From {address}")} } }
                             div { {t!("收件人 {}", "To {}", copy.to)} }
                             div { {t!("抄送 {}", "Cc {}", copy.cc)} }
-                            pre { "{html::html_to_text(&copy.html)}" }
+                            pre { "{mail_html::html_to_text(&copy.html)}" }
                             button { class:"ghost small", disabled: sending() || syncing, onclick: {
                                 let parent = active_id.clone();
                                 move |_| {
@@ -2427,7 +2418,7 @@ fn MailboxView(
                                         let restored = drafts::restore_copy(&dir,&parent,id,previous.peek().as_ref());
                                         match restored {
                                             Ok(chosen) => {
-                                                let clean = html::clean_composer_html(&chosen.html);
+                                                let clean = mail_html::clean_composer_html(&chosen.html);
                                                 write_editor_html(&clean);
                                                 reply::reset_recipients(&chosen.to,&chosen.cc);
                                                 previous.set(Some(chosen.clone()));
@@ -2463,7 +2454,7 @@ fn MailboxView(
                             }
                             previous.set(None);
                         }
-                        let blank = html::signed_body("", &signature.peek());
+                        let blank = mail_html::signed_body("", &signature.peek());
                         write_editor_html(&blank);
                         content.set(blank.clone());
                         let defaults = active_email.reply_all_recipients(&me.peek());

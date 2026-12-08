@@ -225,7 +225,7 @@ pub fn Results(props: ResultsProps) -> Element {
                             role: "button", tabindex: "0",
                             aria_label: if sent { t!("打开我发给 {who} 的邮件：{}", "Open my message to {who}: {}", email.subject) } else { t!("打开 {who} 的邮件：{}", "Open message from {who}: {}", email.subject) },
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
+                                if event.key() == Key::Named(NamedKey::Enter) || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
                             },
                             onclick: move |_| open(),
                             div { class:"search-head",

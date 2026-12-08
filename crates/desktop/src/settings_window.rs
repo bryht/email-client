@@ -108,7 +108,7 @@ pub fn SettingsWindow(
     rsx! {
         div { class: "account-backdrop",
             section { class: "settings-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "settings-title",
-                onkeydown: move |e| if e.key() == Key::Escape { close() },
+                onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { close() },
                 nav { class: "settings-nav", aria_label: tr("设置项", "Settings sections"),
                     h2 { id: "settings-title", {tr("设置", "Settings")} }
                     for tab in SettingsTab::ALL {

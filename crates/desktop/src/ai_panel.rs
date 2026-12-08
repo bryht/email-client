@@ -10,8 +10,8 @@
 use crate::ai_settings::AiConnection;
 use crate::collection::MessageKey;
 use crate::composer::{EDITOR_ID, js_string, read_dom, write_editor_html};
-use crate::html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, html_to_text, merge_formatting, text_to_html};
 use crate::settings::Settings;
 use ai::{
     AiError, Analysis, Answer, Assistant, Backend, Decision, DiffSpan, Draft, DraftBasis,
@@ -318,7 +318,7 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         // 有了草稿才展开回信面板。
         props.on_reply.call(());
         let current_html = content.peek().clone();
-        let (body, signature) = crate::html::split_signature(&current_html);
+        let (body, signature) = crate::mail_html::split_signature(&current_html);
         let current = html_to_text(body);
         let signature = signature.to_owned();
         busy.set(true);
@@ -357,13 +357,15 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         spawn(async move {
             while let Some(msg) = rx.next().await {
                 match msg {
-                    Msg::Body(body) => write_editor_html(&crate::html::signed_body(
-                        &text_to_html(crate::html::without_generated_signature(&body, &signature)),
+                    Msg::Body(body) => write_editor_html(&crate::mail_html::signed_body(
+                        &text_to_html(crate::mail_html::without_generated_signature(
+                            &body, &signature,
+                        )),
                         &signature,
                     )),
                     Msg::Drafted(Ok((draft, new_basis))) => {
-                        let html = crate::html::signed_body(
-                            &text_to_html(crate::html::without_generated_signature(
+                        let html = crate::mail_html::signed_body(
+                            &text_to_html(crate::mail_html::without_generated_signature(
                                 &draft.body,
                                 &signature,
                             )),
@@ -400,11 +402,11 @@ pub fn AiPanel(props: AiPanelProps) -> Element {
         };
         // 没变的段落沿用原来的格式，只重建改动的段落。
         let current = content.peek().clone();
-        let (body, signature) = crate::html::split_signature(&current);
-        let html = crate::html::signed_body(
+        let (body, signature) = crate::mail_html::split_signature(&current);
+        let html = crate::mail_html::signed_body(
             &merge_formatting(
                 body,
-                crate::html::without_generated_signature(&rev.draft.body, signature),
+                crate::mail_html::without_generated_signature(&rev.draft.body, signature),
             ),
             signature,
         );

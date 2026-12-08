@@ -373,7 +373,7 @@ pub fn EventEditor(
             onclick: move |_| if !busy() { on_close.call(()) },
             form { class: "event-editor", role: "dialog", "aria-modal": "true", "aria-labelledby": "event-editor-title",
                 onclick: move |e| e.stop_propagation(),
-                onkeydown: move |e| if e.key() == Key::Escape && !busy() { on_close.call(()) },
+                onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) && !busy() { on_close.call(()) },
                 onsubmit: save,
                 h2 { id: "event-editor-title", "{title}" }
                 label { class: "event-field",

@@ -3,7 +3,7 @@
 //! 更新，见 `update`）。其他平台保持关闭即退出。
 
 /// 本平台是否使用托盘（关闭窗口时隐藏而不退出）。
-pub const SUPPORTED: bool = cfg!(windows);
+pub const SUPPORTED: bool = cfg!(all(windows, feature = "webview"));
 
 /// 开机自启时传入的参数：启动后只在托盘中运行。
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -27,6 +27,7 @@ pub mod autostart {
     }
 
     /// 已登记且指向当前这份程序。
+    #[cfg(feature = "webview")]
     pub fn enabled() -> bool {
         let Ok(expected) = command() else {
             return false;
@@ -51,7 +52,7 @@ pub mod autostart {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "webview"))]
 mod menu {
     use dioxus::desktop::trayicon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
     use dioxus::desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
@@ -171,28 +172,14 @@ mod menu {
     }
 }
 
-/// 把窗口带到前台（托盘图标、托盘菜单或通知被点击时）。
-pub fn show_window() {
-    let window = dioxus::desktop::window();
-    window.set_visible(true);
-    window.set_minimized(false);
-    window.set_focus();
-}
-
-/// 退出程序（托盘菜单“退出”，或启动更新安装程序之后）。
-pub fn quit() {
-    let window = dioxus::desktop::window();
-    window.set_close_behavior(dioxus::desktop::WindowCloseBehaviour::WindowCloses);
-    window.close();
-}
-
 /// 在根组件中创建托盘并处理它的事件。`on_sync` 在“立即同步”时调用；`update` 是下载好的更新。
-#[cfg(windows)]
+#[cfg(all(windows, feature = "webview"))]
 pub fn use_tray(
     enabled: bool,
     mut on_sync: impl FnMut() + 'static,
     update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
 ) {
+    use crate::platform::{quit, show_window};
     use dioxus::desktop::trayicon::menu::MenuEvent;
     use dioxus::desktop::trayicon::{MouseButton, MouseButtonState, TrayIconEvent};
     use dioxus::desktop::{
@@ -308,7 +295,7 @@ pub fn use_tray(
     use_tray_menu_event_handler(move |event| (on_menu.borrow_mut())(event));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, feature = "webview")))]
 pub fn use_tray(
     _enabled: bool,
     _on_sync: impl FnMut() + 'static,

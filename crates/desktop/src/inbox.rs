@@ -3,8 +3,8 @@
 use crate::account_view::AccountStripe;
 use crate::accounts::Mark;
 use crate::collection::MessageKey;
-use crate::html;
 use crate::lang::tr;
+use crate::mail_html;
 use conversation::{Conversation, base_subject};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
@@ -202,7 +202,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                             aria_current: (i == props.selected).then_some("true"),
                             title: "{names}",
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
+                                if event.key() == Key::Named(NamedKey::Enter) || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
                             },
                             onclick: move |_| on_select.call(i),
                             if !stripe.is_empty() {
@@ -547,12 +547,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let is_found = props.focus == Some(i);
                     let mine = is_me(&e.from, &props.me);
                     // 默认都按原信排版显示；可改为只看这封新写的纯文本（不含引用的历史）。
-                    let text = e.new_content();
+                    let text = if crate::platform::WEBVIEW { e.new_content() } else { e.body.clone() };
                     let has_context = e.has_quoted_history();
                     let key = props.keys.get(i).cloned();
-                    let can_toggle = !text.is_empty() && key.is_some();
+                    let can_toggle = crate::platform::WEBVIEW && !text.is_empty() && key.is_some();
                     let text_view = can_toggle && key.as_ref().is_some_and(|k| plain.read().contains(k));
-                    let show_html = !text_view;
+                    let show_html = crate::platform::WEBVIEW && !text_view;
                     let translated = key.as_ref().and_then(crate::translate::get);
                     let translated_shown = translated.as_ref().filter(|t| t.shown).cloned();
                     let text_view = text_view && translated_shown.is_none();
@@ -566,14 +566,16 @@ pub fn Timeline(props: TimelineProps) -> Element {
                         (false, true) => tr("仅看新内容", "Show new content only"),
                         (false, false) => tr("查看纯文本", "Show plain text"),
                     };
-                    let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
-                    let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
-                    let inline = inline.as_deref().map(Vec::as_slice);
-                    let srcdoc = match &translated_shown {
-                        // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍（再清洗会去掉改写过的 mailto 链接）。
-                        Some(t) => html::wrap_email_document(&html::with_inline_images(&t.html, inline), crate::settings::remote_images()),
-                        None => html::email_srcdoc(&e.html, crate::settings::remote_images(), inline),
-                    };
+                    let srcdoc = show_html.then(|| {
+                        let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
+                        let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
+                        let inline = inline.as_deref().map(Vec::as_slice);
+                        match &translated_shown {
+                            // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍。
+                            Some(t) => mail_html::wrap_email_document(&mail_html::with_inline_images(&t.html, inline), crate::settings::remote_images()),
+                            None => mail_html::email_srcdoc(&e.html, crate::settings::remote_images(), inline),
+                        }
+                    });
                     let translate_key = key.clone();
                     let (translate_label, translate_busy) = match &translated {
                         Some(crate::translate::Translated { status: crate::translate::Status::Working { done, total }, .. }) => (
@@ -770,7 +772,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         dir: attachment_dir,
                                     }
                                 }
-                                if show_html {
+                                if let Some(srcdoc) = srcdoc {
                                     div { class: "frame-wrap",
                                         iframe {
                                             id: if is_active { "ld-email-frame" } else { "" },
