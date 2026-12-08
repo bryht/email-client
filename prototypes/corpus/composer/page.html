@@ -12,15 +12,15 @@ html, body { height: auto; overflow: visible; background: var(--panel-2); }
 <body><div class="stage">
 <div class="composer-pane focused">
   <div class="toolbar" role="toolbar">
-    <button class="tool">B</button>
-    <button class="tool"><span class="tool-i">I</span></button>
-    <button class="tool"><span class="tool-u">U</span></button>
+    <button class="tool" data-cmd="bold">B</button>
+    <button class="tool" data-cmd="italic"><span class="tool-i">I</span></button>
+    <button class="tool" data-cmd="underline"><span class="tool-u">U</span></button>
     <span class="tool-sep"></span>
-    <button class="tool"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.5" cy="6.5" r=".9"/><circle cx="4.5" cy="12" r=".9"/><circle cx="4.5" cy="17.5" r=".9"/></svg></button>
-    <button class="tool"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6.5h10M10 12h10M10 17.5h10M4 5l1.5-1v5M3.5 14.5c.3-.9 2.5-1 2.5.3 0 1-2.5 2-2.5 3.2H6"/></svg></button>
+    <button class="tool" data-cmd="bullet"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.5" cy="6.5" r=".9"/><circle cx="4.5" cy="12" r=".9"/><circle cx="4.5" cy="17.5" r=".9"/></svg></button>
+    <button class="tool" data-cmd="numbered"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6.5h10M10 12h10M10 17.5h10M4 5l1.5-1v5M3.5 14.5c.3-.9 2.5-1 2.5.3 0 1-2.5 2-2.5 3.2H6"/></svg></button>
     <span class="tool-sep"></span>
-    <button class="tool"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg></button>
-    <button class="tool"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h12M11 5L8 19M14 14l6 6M20 14l-6 6"/></svg></button>
+    <button class="tool" data-cmd="link"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg></button>
+    <button class="tool" data-cmd="clear"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h12M11 5L8 19M14 14l6 6M20 14l-6 6"/></svg></button>
   </div>
   <div id="ld-composer" class="editor" role="textbox" spellcheck="true">{{CONTENT}}</div>
 </div>

@@ -4,6 +4,9 @@
 //! 应用自己保存。这里是最小可用的模型：写信框只允许的那些格式（段落、粗体、斜体、下划线、
 //! 链接、项目/编号列表、引用、内嵌图片、落款），各方案读同一个模型、画同一个状态，便于对比。
 
+mod editor;
+pub use editor::{Editor, ListKind, Mark};
+
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
@@ -181,7 +184,7 @@ fn run_html(r: &Run) -> String {
     s
 }
 
-fn split_runs(runs: &[Run], at: usize) -> (Vec<Run>, Vec<Run>) {
+pub(crate) fn split_runs(runs: &[Run], at: usize) -> (Vec<Run>, Vec<Run>) {
     let (mut left, mut right) = (vec![], vec![]);
     let mut pos = 0;
     for r in runs {
@@ -200,14 +203,14 @@ fn split_runs(runs: &[Run], at: usize) -> (Vec<Run>, Vec<Run>) {
     (left, right)
 }
 
-fn mark_range(runs: &[Run], start: usize, end: usize) -> Vec<Run> {
+pub(crate) fn mark_range(runs: &[Run], start: usize, end: usize) -> Vec<Run> {
     let (left, rest) = split_runs(runs, start);
     let (mut mid, right) = split_runs(&rest, end - start);
     for r in &mut mid { r.style.selected = true; }
     [left, mid, right].concat()
 }
 
-fn insert_preedit(runs: &[Run], at: usize, text: &str) -> Vec<Run> {
+pub(crate) fn insert_preedit(runs: &[Run], at: usize, text: &str) -> Vec<Run> {
     let (left, right) = split_runs(runs, at);
     let style = left.last().map(|r| Style { preedit: true, link: None, ..r.style.clone() }).unwrap_or(Style { preedit: true, ..Default::default() });
     [left, vec![Run { text: text.into(), style }], right].concat()
@@ -330,27 +333,40 @@ pub fn view_to_html(view: &View) -> String {
             if let Some(l) = want { out += &format!("<{l}>"); }
             open_list = want;
         }
+        // 光标落在文字段中间时先拆开，光标 span 才能插在正确位置。
+        let caret = view.caret.filter(|c| c.block == bi).map(|c| c.offset);
+        let runs = match caret {
+            Some(c) => { let (l, r) = split_runs(&b.runs, c); [l, r].concat() }
+            None => b.runs.clone(),
+        };
+        const CARET: &str = "<span id=\"ld-caret\" class=\"ld-caret\"></span>";
         let mut inner = String::new();
         let mut pos = 0;
-        for r in &b.runs {
+        let mut caret_done = false;
+        for r in runs.iter().filter(|r| !r.text.is_empty()) {
+            if caret == Some(pos) && !caret_done { inner += CARET; caret_done = true; }
             let mut h = run_html(r);
             if r.style.selected { h = format!("<span class=\"ld-sel\">{h}</span>"); }
             if r.style.preedit { h = format!("<span class=\"ld-preedit\">{h}</span>"); }
             inner += &h;
             pos += r.text.len();
-            if view.caret == Some(Pos { block: bi, offset: pos }) {
-                inner += "<span class=\"ld-caret\"></span>";
-            }
         }
+        if pos == 0 {
+            // 空块没有行框，放一个零宽空格撑出一行高，光标才有位置。
+            inner += "\u{200B}";
+        }
+        if caret.is_some() && !caret_done { inner += CARET; }
+        let data = format!(" data-b=\"{bi}\"");
         match &b.kind {
-            BlockKind::Paragraph => out += &format!("<p>{inner}</p>"),
-            BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li>{inner}</li>"),
-            BlockKind::Quote => out += &format!("<blockquote>{inner}</blockquote>"),
-            BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\">{inner}</p>"),
+            BlockKind::Paragraph => out += &format!("<p{data}>{inner}</p>"),
+            BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li{data}>{inner}</li>"),
+            BlockKind::Quote => out += &format!("<blockquote{data}>{inner}</blockquote>"),
+            BlockKind::Signature => out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>"),
             BlockKind::Image { png } => {
                 use base64::Engine;
+                let c = if caret.is_some() { CARET } else { "" };
                 out += &format!(
-                    "<p><img src=\"data:image/png;base64,{}\" alt=\"\"></p>",
+                    "<p{data}>{c}<img src=\"data:image/png;base64,{}\" alt=\"\"></p>",
                     base64::engine::general_purpose::STANDARD.encode(png)
                 )
             }

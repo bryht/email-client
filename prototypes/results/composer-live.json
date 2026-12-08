@@ -1,0 +1,215 @@
+{
+ "hit_roundtrip": {
+  "tried": 351,
+  "ok": 351
+ },
+ "mouse": [
+  {
+   "case": "drag select 'rollout plan'",
+   "selected": "rollout plan"
+  },
+  {
+   "case": "toolbar underline on selection",
+   "html_has": true
+  },
+  {
+   "case": "double-click word 'staging'",
+   "selected": "staging"
+  },
+  {
+   "caret": [
+    1,
+    5
+   ],
+   "case": "click in the gap above 'Thanks for'"
+  },
+  {
+   "caret_after_lei": true,
+   "case": "click right half of 磊"
+  }
+ ],
+ "gap_checks": [
+  {
+   "case": "right of 'Hi Maya,'",
+   "hit": [
+    0,
+    8
+   ]
+  },
+  {
+   "case": "left padding",
+   "hit": [
+    0,
+    0
+   ]
+  }
+ ],
+ "latency_ms": {
+  "avg_layout": 1.2188453608247423,
+  "avg_model": 0.0664639175257732,
+  "avg_paint": 2.2493298969072164,
+  "inputs": 97,
+  "max": 6.972,
+  "p50": 3.202,
+  "p90": 4.889
+ },
+ "startup_ms": 23.6,
+ "steps": [
+  {
+   "step": "01-typed",
+   "ssim": 0.9754,
+   "pixel_match": 0.9792,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "02-preedit-pinyin",
+   "ssim": 0.9737,
+   "pixel_match": 0.9758,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "03-preedit-hanzi",
+   "ssim": 0.9747,
+   "pixel_match": 0.9773,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "04-committed",
+   "ssim": 0.9756,
+   "pixel_match": 0.9788,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "05-enter-bold",
+   "ssim": 0.9903,
+   "pixel_match": 0.9849,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "06-italic-selection",
+   "ssim": 0.9876,
+   "pixel_match": 0.9815,
+   "structure_same": true,
+   "structure_diffs": []
+  },
+  {
+   "step": "07-list-enter",
+   "ssim": 0.8189,
+   "pixel_match": 0.9217,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 5,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  },
+  {
+   "step": "08-word-delete",
+   "ssim": 0.8196,
+   "pixel_match": 0.9221,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 5,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  },
+  {
+   "step": "09-shift-down",
+   "ssim": 0.8042,
+   "pixel_match": 0.9132,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 5,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  },
+  {
+   "step": "10-delete-across-blocks",
+   "ssim": 0.8076,
+   "pixel_match": 0.9184,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 4,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  },
+  {
+   "step": "11-undo",
+   "ssim": 0.8042,
+   "pixel_match": 0.9132,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 5,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  },
+  {
+   "step": "12-cjk-underline",
+   "ssim": 0.8174,
+   "pixel_match": 0.9203,
+   "structure_same": false,
+   "structure_diffs": [
+    {
+     "index": 5,
+     "blitz": [
+      "p",
+      "Out of the list."
+     ],
+     "chromium": [
+      "div",
+      "Out of the list."
+     ]
+    }
+   ]
+  }
+ ]
+}

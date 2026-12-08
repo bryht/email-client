@@ -10,7 +10,7 @@ use blitz_traits::shell::{ColorScheme, Viewport};
 use std::sync::Arc;
 
 /// 只提供 `data:` 资源的网络层。与应用的 CSP 相同：不加载任何远程资源。
-struct DataUrlOnly;
+pub struct DataUrlOnly;
 
 impl NetProvider for DataUrlOnly {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {

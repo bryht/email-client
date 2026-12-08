@@ -74,6 +74,10 @@ td:first-child{font-weight:600}
 .y{color:var(--accent)}.n{color:var(--red)}.m{color:light-dark(#93530f,#e3a45c)}
 code{font-size:.92em;background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
 pre{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;overflow-x:auto}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:14px 0 8px}
+.checks div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:14px}
+.checks b{display:block;font-family:"Inter Tight",Inter,system-ui,sans-serif;font-size:22px;font-variant-numeric:tabular-nums;color:var(--accent)}
+#live .stage img{max-width:672px}
 footer{font-size:13px;color:var(--muted)}
 @media(max-width:860px){.top,.cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.stage{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:7.5em minmax(0,1fr) 3.2em 3.4em}table{font-size:13px}th,td{padding:6px 5px}}
@@ -82,12 +86,13 @@ footer{font-size:13px;color:var(--muted)}
 <body>
 <section class="band"><div class="wrap top">
   <div>
-    <h1>纯 Rust 可以画得和 WebView 一样，难点在输入法</h1>
+    <h1>纯 Rust 可以画得和 WebView 一样；Blitz 写信框已能真实打字和用输入法</h1>
     <p class="lede">把 parley 现在最难的两部分（来信 HTML 正文、富文本写信框）分别用 4 种纯 Rust 方案实现，与现在的 Chromium/WebView2 渲染逐像素对比。写信框的外观两种方案都能做到 97% 一致；来信正文只有 Blitz 接近原样。真正卡住的是交互：Dioxus Native 目前不会把中文输入法事件交给自定义编辑器。</p>
     <div class="verdict">
       <div><b>来信正文：</b>只有 Blitz（Dioxus Native 的 HTML/CSS 引擎）能保住邮件原有的设计，平均 SSIM 0.876；缺口是几处具体的 CSS 功能，可修。不用 HTML 引擎的阅读模式只剩文字结构（0.741）。</div>
       <div><b>写信框外观：</b>Blitz 渲染编辑器 DOM（0.972）和 Parley 自绘（0.970）都几乎与浏览器一致；egui 能凑出来但有结构妥协（0.788）；Slint 的可编辑控件只有纯文本（0.715）。</div>
-      <div class="stop"><b>卡点：</b><code>dioxus-native-dom 0.8.0-alpha.4</code> 的 <code>convert_composition_data</code> 是 <code>unimplemented!</code>，Blitz 也没有 contenteditable，输入法只对内置 <code>&lt;input&gt;</code>/<code>&lt;textarea&gt;</code> 生效。自定义富文本编辑器要么自己接 winit 的输入法事件，要么给上游补上。</div>
+      <div><b>选定 Blitz 后的写信框交互测试：</b>Rust 文档模型 + Blitz 排版 + 自己的 winit 事件循环。同一段操作脚本（打字、拼音组字与上屏、Ctrl+B/I/U、回车、退格、按词删除、Shift+↓ 选择、撤销）在 Blitz 和 Chromium 上逐步截图对比；真实 X11 窗口里用 xdotool 和 ibus 拼音输入法实测。见下方“写信框交互测试”。</div>
+      <div class="stop"><b>仍要注意：</b><code>dioxus-native-dom 0.8.0-alpha.4</code> 不转发输入法事件，Blitz 也没有 contenteditable，所以写信框不能直接写成 rsx 组件，要像原型这样自己接 winit 事件；微软拼音（Windows）还没实测。</div>
     </div>
   </div>
   <div class="strips" id="strips"></div>
@@ -104,6 +109,19 @@ footer{font-size:13px;color:var(--muted)}
   <p class="score" id="score"></p>
   <p class="note" id="note" hidden></p>
   <div id="view"></div>
+</div></section>
+
+<section class="band" id="live"><div class="wrap">
+  <h2>写信框交互测试（Blitz）</h2>
+  <p>内容、光标、选区、输入法状态都在 Rust 的 <code>Editor</code> 里；每次变化重新生成编辑区 HTML，用 <code>set_inner_html</code> 换进 Blitz 文档，增量重排后绘制。点击位置用 Blitz 的命中测试（Parley 字簇）换回模型位置；上下键、Home/End 也靠它找相邻行。</p>
+  <div class="checks" id="checks"></div>
+  <h3>同一脚本逐步对比：Chromium（真实 contenteditable）与 Blitz</h3>
+  <div class="ctl"><div><label>步骤</label><span class="seg" id="step"></span></div></div>
+  <p class="score" id="stepscore"></p>
+  <div id="stepview"></div>
+  <h3>真实窗口里的输入法（Linux / Xvfb，ibus 拼音，XIM 协议）</h3>
+  <p>输入 xiazhousan，winit 依次送来“下→下载→下周→下周三”的组字事件，编辑框里显示带下划线的候选文字；按空格上屏。截图由真实窗口截取。</p>
+  <div class="stage"><figure><figcaption>组字中（下划线、光标在候选文字后）</figcaption><img src="live/ime-1-preedit.png" alt="输入法组字中"></figure><figure><figcaption>空格上屏后</figcaption><img src="live/ime-2-commit.png" alt="输入法上屏后"></figure></div>
 </div></section>
 
 <section class="band"><div class="wrap cols">
@@ -143,7 +161,8 @@ footer{font-size:13px;color:var(--muted)}
   <div>
     <h2>建议的下一步</h2>
     <ol class="tight">
-      <li>做一个可在 Windows 上实际打字的写信框原型：用 winit 自己的事件循环接收输入法事件（预编辑、提交、候选框位置），文档模型复用这次的 <code>editor-model</code>，分别用 Blitz 和 Parley 绘制。用微软拼音实测：候选框位置、预编辑下划线、退格撤销、跨段选择、复制粘贴。</li>
+      <li>在 Windows 上运行 <code>cargo run --release -p composer-live</code>，用微软拼音实测：候选框位置（150% 缩放）、组字下划线、退格撤销、跨段选择、复制粘贴。</li>
+      <li>写信框接入应用：决定是整窗换成 Dioxus Native（编辑区做成自定义 widget，自己处理 winit 事件），还是先只把写信框做成独立的 winit 子窗口。</li>
       <li>同时评估给 Blitz / Dioxus Native 补 composition 事件的工作量；若能合入上游，整个界面可以留在 Dioxus（rsx 代码大多保留）。</li>
       <li>来信正文按上面的缺口清单逐项确认，决定是在清洗阶段改写（如把 <code>border</code> 属性转成内联样式）还是修上游。</li>
     </ol>
@@ -164,6 +183,7 @@ footer{font-size:13px;color:var(--muted)}
 <script>
 {
 const SCORES = /*SCORES*/{};
+const SCRIPT = /*SCRIPT*/{};
 const PARTS = {
   email: {label:'来信正文', cases:[
     ['01-newsletter','营销新闻信'],['02-receipt','账单'],['03-outlook','Outlook 生成'],['04-gmail-thread','Gmail 回信串（中英）'],['05-chinese-notice','中文通知'],['06-sample-rollout','仓库样例']],
@@ -181,7 +201,7 @@ const NOTES = {
 const CAPS = [
   ['来信 HTML 排版','完整','接近完整，缺 5 处 CSS 功能','阅读模式，丢失设计','无，需嵌入 Blitz 位图或阅读模式','无，同 egui'],
   ['富文本编辑','contenteditable','无 contenteditable，需 Rust 文档模型（已做）','需 Rust 文档模型（已做）','部分：单 TextEdit + LayoutJob','只有纯文本 TextInput'],
-  ['中文输入法','浏览器处理','<span class=n>自定义元素收不到</span>（源码）','winit 直接给事件，需自己定位候选框（源码）','TextEdit 内置','TextInput 内置'],
+  ['中文输入法','浏览器处理','Dioxus Native 不转发；<span class=y>自己接 winit 事件已实测可用</span>（ibus/XIM）','winit 直接给事件，需自己定位候选框（源码）','TextEdit 内置','TextInput 内置'],
   ['选区与光标几何','自带','Blitz 有 Parley 布局，需自己取几何','Parley 提供（已用）','TextEdit 自带，不能跨图片','TextInput 内'],
   ['行内图片','自带','DOM 渲染（已做）','自绘（已做）','<span class=n>不能放进 TextEdit</span>','<span class=n>不能放进 TextInput</span>'],
   ['拼写检查','WebView2 自带','无','无','无','无'],
@@ -227,6 +247,24 @@ function render(){
 }
 $('caps').innerHTML = CAPS.map(r=>`<tr>${r.map((c,i)=>`<td>${c}</td>`).join('')}</tr>`).join('');
 strips(); render();
+if (SCRIPT.steps) {
+  const L = SCRIPT.latency, same = SCRIPT.steps.filter(x=>x.structure_same).length, n = SCRIPT.steps.length;
+  const m = SCRIPT.mouse;
+  $('checks').innerHTML = [
+    [`${SCRIPT.hit.ok}/${SCRIPT.hit.tried}`, '命中往返：每个字符边界上“点击”，都回到同一位置'],
+    [`${same}/${n}`, `步骤结构与 Chromium 一致；其余 ${n-same} 步只差一处：回车退出列表时 Chromium 生成 &lt;div&gt;，模型生成 &lt;p&gt;`],
+    [`${L.p50.toFixed(1)} ms`, `每次输入到画完一帧的中位数（P90 ${L.p90.toFixed(1)} ms，${L.inputs} 次；排版 ${L.avg_layout.toFixed(1)} ms + CPU 绘制 ${L.avg_paint.toFixed(1)} ms，672×820）`],
+    [m.filter(x=>x.selected==='rollout plan'||x.selected==='staging'||x.html_has||x.caret_after_lei).length+'/4', '鼠标：拖选、双击选词、工具栏按钮、点中文字的右半']
+  ].map(([b,t])=>`<div><b>${b}</b>${t}</div>`).join('');
+  const steps = SCRIPT.steps.map(x=>[x.step, x.step.replace(/^\d+-/,'')]);
+  let cur = steps[2][0];
+  const show = id => { cur = id; seg($('step'), steps, cur, show);
+    const r = SCRIPT.steps.find(x=>x.step===id);
+    $('stepscore').innerHTML = `SSIM <b>${r.ssim.toFixed(3)}</b> · 像素一致 <b>${(r.pixel_match*100).toFixed(1)}%</b> · 块结构 <b>${r.structure_same?'一致':'不同'}</b>` + (r.structure_same?'':`（${r.structure_diffs.map(d=>`第 ${d.index+1} 块：Chromium ${d.chromium[0]}，Blitz ${d.blitz[0]}`).join('；')}；之后的内容因此下移 10px）`);
+    $('stepview').innerHTML = `<div class="stage"><figure><figcaption>Chromium（contenteditable）</figcaption><img src="script/${id}/chromium.png" alt="Chromium 第 ${id} 步"></figure><figure><figcaption>Blitz 原型</figcaption><img src="script/${id}/blitz.png" alt="Blitz 第 ${id} 步"></figure></div>`;
+  };
+  show(cur);
+} else { $('live').hidden = true; }
 }
 </script>
 </body>
