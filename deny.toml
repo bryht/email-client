@@ -21,6 +21,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # xxhash-rust（Blitz 的间接依赖）使用与 GPL 兼容的 Boost 许可证。
+    "BSL-1.0",
     "ISC",
     "Unicode-3.0",
     "Zlib",

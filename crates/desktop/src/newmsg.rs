@@ -303,22 +303,29 @@ pub async fn save_open(
     let Some(id) = compose.peek().as_ref().map(|c| c.id.clone()) else {
         return Ok(true);
     };
-    let Some(live) = read_panel(only_idle).await else {
-        return if only_idle {
-            Ok(false)
-        } else {
-            Err(tr(
-                "无法读取当前草稿，请重试。",
-                "Could not read the current draft. Please try again.",
-            )
-            .into())
+    let live = if crate::platform::WEBVIEW {
+        let Some(live) = read_panel(only_idle).await else {
+            return if only_idle {
+                Ok(false)
+            } else {
+                Err(tr(
+                    "无法读取当前草稿，请重试。",
+                    "Could not read the current draft. Please try again.",
+                )
+                .into())
+            };
         };
+        Some(live)
+    } else {
+        None
     };
     let mut open = compose.write();
     let Some(state) = open.as_mut().filter(|c| c.id == id) else {
         return Ok(false);
     };
-    state.apply(&live);
+    if let Some(live) = live {
+        state.apply(&live);
+    }
     state
         .store(sources)
         .map_err(|e| t!("保存草稿失败：{e}", "Could not save the draft: {e}"))?;

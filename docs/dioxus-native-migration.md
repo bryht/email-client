@@ -1,6 +1,6 @@
 # 整个桌面应用迁移到 Dioxus Native：实施计划
 
-*已决定方向，尚未实施。本文写给接手实施的人：说明为什么这样做、现在有什么、要改什么、按什么顺序、怎样算完成。*
+*阶段 0 处理中。双前端已接入，原生预览在 Linux 上已渲染主窗口；Windows 实机验收待做。*
 
 ## 1. 结论与依据
 
@@ -156,15 +156,23 @@ parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 r
 | 自动化测试依赖 WebKitGTK 的无障碍树 | 测试大面积失效 | 阶段 5 先单独验证 AccessKit 的 AT-SPI 输出；尽量补属性而不改测试 |
 | 安装包体积与内存 | 用户可感知 | 阶段 0 测量；Stylo 体积较大，WebView2 是系统组件不计入安装包 |
 
-**阶段 0 需要回答的问题**（完成后把结论写在这里）：
+**阶段 0 摸底记录（2026-12-08）**
 
-- Dioxus 0.8 的发布状态，以及锁定的版本：
-- 未实现事件对应用的影响：
-- `<select>` / `date` / `time` / `file` / `<dialog>` 的实际支持：
-- 托盘、单实例的实现方式：
-- 拿到原始 winit 事件的方式（写信框输入法）：
-- GPU / CPU 渲染选择：
-- 安装包体积、冷启动、内存（Native 对比 WebView）：
+- **版本。** crates.io 上的最新 0.8 是 `0.8.0-alpha.4`。两个前端锁定这一版本；WebView 仍是默认 feature。Linux 上默认 WebView 已通过编译检查。Native 的 Blitz 依赖声明要求 Rust 1.91，WebView 的新托盘依赖声明要求 Rust 1.90。本次用 Rust 1.100.1 验证。
+- **窗口。** Native 直接启动共用的主组件，Linux Xvfb 中已显示第一帧。预览的正文用纯文本，暂时无法编辑正文或发送。WebView 的 HTML 阅读、编辑器和 `--selftest` 仍由原入口提供。CI 中已配置 Windows 和 Ubuntu 的 Native 构建，并在 Ubuntu 上检查实际绘制的窗口。
+- **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。Native 没有 `showModal()`；草稿删除已改为 Rust 条件渲染的遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，当前 Native 预览跳过依赖 `onpaste` 的写信框。上述控件仍需实机逐项检查。
+- **托盘和单实例。** 单实例进程逻辑共用，Native 窗口使用 winit 显示、取消最小化和请求前台焦点。Native alpha 的 `use_window_event` 在 Blitz 处理事件前接收原始 winit 事件，但回调无法消费事件，尚需替换关闭处理才能关闭到托盘。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。
+- **输入法。** `use_window_event` 能订阅原始 `WindowEvent::Ime` 和键盘事件。写信框可由它读取 `Preedit` 和 `Commit`，候选窗位置由 winit 的 `set_ime_cursor_area` 设置。预览尚未接入编辑器输入法。
+- **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功，无需 GPU 或系统 WebView。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
+- **性能与发布。** Windows 安装包体积、冷启动、内存对比，以及 Windows 10/11 的原生窗口与交互验收均待做。完成这些检查后再决定是否继续推进发布切换。
+
+本地预览命令：
+
+```sh
+cargo run --locked -p letterdesk-desktop --no-default-features --features native -- --email samples/html-newsletter.eml
+```
+
+Native 构建需要 Python 3；Linux 的构建依赖见 CI 中的 Native preview 任务。测试真实桌面窗口时可运行 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh`。
 
 ## 8. 可直接复用的原型代码
 

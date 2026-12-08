@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
-export XDG_CACHE_HOME="$work/cache"
+export XDG_CACHE_HOME="$work/cache" LETTERDESK_CONFIG_DIR="$work/config"
 binary=${1:-target/debug/letterdesk-desktop}
 "$binary" --email samples/html-newsletter.eml --ui-lang en >"$work/app.log" 2>&1 &
 pid=$!

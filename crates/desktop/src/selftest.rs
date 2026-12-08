@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 /// 在页面最早阶段注册消息监听：被隔离的来信里如果有脚本运行，
 /// 唯一能联系父页面的途径是 postMessage，这里记录下来。
+#[cfg(feature = "webview")]
 pub const HEAD_PROBE: &str = "<script>window.__ldMessages=[];window.addEventListener('message',function(e){window.__ldMessages.push(String(e.data))});</script>";
 
 pub const MALICIOUS_EMAIL: &str = "From: \"IT Support\" <support@example.net>\r\n\
