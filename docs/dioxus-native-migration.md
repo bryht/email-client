@@ -1,0 +1,179 @@
+# 整个桌面应用迁移到 Dioxus Native：实施计划
+
+*已决定方向，尚未实施。本文写给接手实施的人：说明为什么这样做、现在有什么、要改什么、按什么顺序、怎样算完成。*
+
+## 1. 结论与依据
+
+parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 rsx，跑在系统 WebView 里（Windows 是 WebView2，Linux 是 WebKitGTK）。计划把整个应用换成 **Dioxus Native**：同样写 rsx，但由纯 Rust 的 Blitz 引擎（Stylo 算样式、Taffy 排版、Parley 排字、Vello 绘制）显示，不再依赖 WebView。
+
+依据是 `prototypes/` 里的对比原型（详见 [prototypes/README.md](../prototypes/README.md)，可视化报告由 `python3 tools/report.py` 生成）：
+
+- **外观：** 用应用原样的 `style.css`，Blitz 画写信框与 Chromium 的 SSIM 0.972；画 6 封真实风格的来信平均 0.876，差距集中在 5 处可修的 CSS 功能（见第 5.3 节）。egui、Slint 都明显更差。
+- **写信框交互：** 原型 `prototypes/crates/composer-live` 已能真实打字。同一段操作脚本（打字、拼音组字与上屏、Ctrl+B/I/U、回车、退出列表、退格、按词删除、Shift+↓ 选择、撤销）在 Chromium 和 Blitz 上逐步对比，12 步块结构全部一致，SSIM 0.974–0.991。每次按键到画完一帧中位数约 3 ms（CPU 绘制，1× 缩放）。
+- **中文输入法：** Linux 上 ibus 拼音（XIM）与 **Windows 上微软拼音（150% 缩放）均已实测**：组字下划线、光标、候选框位置都正确。
+
+主要风险：Dioxus Native 目前是 **0.8.0-alpha.4**，比应用现用的 Dioxus 0.7 新一个大版本，而且是 alpha。下面的计划把风险最大的部分放在最前面验证，并在切换完成前保留 WebView 版本可随时发布（第 4 节）。
+
+## 2. 目标与范围
+
+**目标：** 发布一个不依赖 WebView 的 Windows 版本，功能与现在的 1.0 一致，CI 的桌面验收测试全部通过。
+
+**不在本次范围：**
+
+- 不改产品功能和界面设计。`docs/PLAN.md` 仍是产品依据；迁移期间看起来、用起来应与现在一致。
+- 不改 `mail-core`、`mail-store`、`mail-sync`、`conversation`、`ai` 等非界面 crate，只改 `crates/desktop`。
+- macOS 不在 1.0 范围内，不为它额外工作。
+
+## 3. 现在依赖 WebView 的地方
+
+以下由代码清点得到（`crates/desktop/src`，约 19 000 行）。每一项都要有替代方案，第 5 节逐项说明。
+
+| 依赖 | 位置 | 现在怎么做 |
+| --- | --- | --- |
+| 写信框 | `composer.rs`（8 处 JS）、`selftest.rs`（用 JS 检查隔离与格式命令） | `contenteditable` + `document.execCommand` 做格式；JS 读写内容；粘贴图片由 JS 读剪贴板 |
+| 来信正文 | `folders.rs`、`html.rs`、`inline_images.rs` | 清洗后放进空 `sandbox` iframe 的 `srcdoc`，CSP 禁止脚本和其他远程资源；远程图片按“设置 › 通用 › 自动加载外部图片”放行（默认加载） |
+| 来信里的链接 | `links.rs` | `<base target="_self">` 让点击变成 iframe 内导航，由 WebView 导航拦截交给 `links::route`；Windows 另接 WebView2 的 `FrameNavigationStarting`（`webview2-com`） |
+| 点进来信算选中这封 | `inbox.rs` `FRAME_FOCUS_JS` | iframe 吃掉点击，靠 JS 轮询 `document.activeElement` |
+| 已读判定 | `inbox.rs` `BOTTOMS_IN_VIEW_JS` | JS 读卡片位置，判断底部是否滚进可见区 |
+| 保持滚动位置 | `inbox.rs` `KEEP_SCROLL_JS` | MutationObserver 在绘制前恢复 `scrollTop` |
+| 滚到搜索命中的邮件 | `inbox.rs` | JS `scrollIntoView` |
+| 键盘快捷键 | `main.rs` `SHORTCUTS_JS`、`shortcuts.rs` | 全局 `keydown` 监听，转成点击已有按钮 |
+| 对话框 | `newmsg.rs` | `<dialog>.showModal()` / `.close()` |
+| 聚焦、填值、等待 | `newmsg.rs`、`reply.rs`、`ai_panel.rs` | JS `focus()`、给输入框赋值、`setTimeout` 等待 |
+| 窗口与托盘 | `main.rs`、`tray.rs`、`instance.rs` | `dioxus::desktop` 的 `WindowBuilder`、`Config`、关闭时隐藏到托盘、`trayicon` |
+| 表单控件 | 多处 | `<select>`（6）、`<input type=date/time>`（各 2）、`<input type=file>`（1）、`<details>`（10）、checkbox/radio/password |
+| 样式 | `style.css`（686 行） | grid、`position: fixed/absolute`、`::backdrop`、`:focus-visible`、`:focus-within`、`box-shadow`、`line-clamp`、`@keyframes`、`prefers-color-scheme` 等 |
+| 拼写检查、读屏 | — | WebView2 自带 |
+| 自动化测试 | `scripts/desktop-*-test.*`、CI | Xvfb + xdotool + AT-SPI（WebKitGTK 提供无障碍树） |
+
+不依赖 WebView、可原样保留的：Windows 通知（`notify.rs`，`tauri-winrt-notification`）、自动更新（`update.rs`）、卸载、单实例的进程部分、所有业务逻辑和 rsx 的组件结构。
+
+## 4. 总体做法
+
+1. **在同一个 crate 里双前端并存，直到切换完成。** 用 Cargo feature 选择前端：`webview`（默认，现在的实现）和 `native`。共用全部组件与业务代码，只有第 3 节列出的点分成两套实现，放在一个薄的平台层里（建议 `src/platform/{webview,native}.rs`），组件只调用平台层。这样任何时候都能从 main 发布 WebView 版本，不会因迁移卡住发版。
+2. **去掉所有 `document::eval`。** Native 前端没有 JS。现有 18 处 `document::eval`（另有 `selftest.rs` 自己的 JS 检查） 要么改成 Rust 状态和 rsx 事件（大多数），要么改成对 Blitz 文档的直接调用。先在 WebView 前端里就改成 Rust 写法，两个前端都受益，也缩小平台层。
+3. **写信框做成 Blitz 自定义元素。** 文档模型复用 `prototypes/crates/editor-model`（移入正式 crate，如 `crates/editor`），渲染、命中测试、输入法沿用 `composer-live` 的做法。Dioxus Native 不转发输入法事件，所以写信框要直接接 winit 的 `Ime` 和键盘事件（第 5.2 节）。
+4. **来信正文作为子文档显示。** 不再用 iframe：每封来信是一个独立的 Blitz 文档，经应用的 `html.rs` 清洗，由应用自己的网络层加载资源：放行 `data:`，远程图片按现有设置放行，其他一律拒绝。Blitz 不执行脚本，所以没有 JS 沙箱问题；但清洗仍要保留，它还负责去掉表单、嵌入框架和危险链接。
+5. **验收以现有测试为准。** 桌面验收测试依赖 AT-SPI；Dioxus Native 通过 AccessKit 提供无障碍树（Linux 上同样走 AT-SPI），尽量让现有脚本不改或少改就能跑 Native 前端。
+
+## 5. 分阶段计划
+
+每个阶段拆成若干可单独推送到 `main` 的小步（按 README“工作约定”：推送前跑 fmt、clippy、全仓测试，推送后确认 CI），任何时候 WebView 版本都可发布。
+
+### 阶段 0：摸底（先做，决定能否按本计划推进）
+
+目的：在投入大量工作前，确认版本升级和几个未验证点的结论。
+
+- 把 `crates/desktop` 升到 Dioxus 0.8（与 Dioxus Native 同版本），WebView 前端在 0.8 下照常工作、CI 全绿。若 0.8 正式版尚未发布，评估锁定 `0.8.0-alpha.x` 的风险，或等待正式版。
+- 新建 `native` feature，让应用外壳在 Dioxus Native 下启动并显示主界面（允许功能缺失），记录崩溃和明显错位。
+- 逐项确认以下未验证点，结论写回本文第 7 节：
+  - `<select>`、`<input type=date/time/file>`、`<dialog>` 模态、`::backdrop` 在 Blitz 中的实际表现（源码显示 checkbox、radio、文本类输入有原生实现，date/time 只有无障碍角色、没有控件）；
+  - `dioxus-native-dom` 中尚未实现的事件（`convert_*` 为 `unimplemented!`）：composition、clipboard、toggle、cancel、selection、image、animation、transition、visible。确认应用用到的事件（`onpaste`、`<details>` 的展开）会不会触发这些 `unimplemented!` 而崩溃；
+  - 托盘、关闭隐藏到托盘、单实例激活已有窗口：Dioxus Native 是否提供，否则直接用 `tray-icon` 和 winit；
+  - 渲染后端：默认 `vello-gpu`（wgpu）。在没有可用 GPU 的 Windows（虚拟机、远程桌面）上能否回落到 CPU（原型用的就是 `vello_cpu`）；
+  - 安装包体积、冷启动时间、内存，与 WebView 版本对比；
+  - Windows 构建需要 Python 3（Stylo 的构建脚本），CI 和发布流程要装好。
+
+**完成标准：** 一份摸底结论（更新本文第 7 节），以及能在 Windows 上启动的 Native 外壳。若有不可接受的结论（如 GPU 回落不可用、体积过大），在此停下重新决策。
+
+### 阶段 1：去掉 JS（两个前端共用）
+
+在 WebView 前端里就把 JS 换成 Rust，逐个 PR，每个都跑全部验收测试：
+
+| JS | 改成 |
+| --- | --- |
+| `SHORTCUTS_JS` | 在根组件上处理 `onkeydown`（输入框、写信框、对话框内不触发的规则照搬），直接调用对应的操作函数，不再“点按钮” |
+| `KEEP_SCROLL_JS` | 用 `onmounted` 拿到元素后设置滚动位置；Native 下滚动是 Blitz 的节点状态，可同步设置，不存在“先画出顶端再跳”的问题 |
+| `BOTTOMS_IN_VIEW_JS` | 用 `onscroll` + 元素位置（`onmounted` 的 `get_client_rect`）在 Rust 里判断 |
+| `scrollIntoView`（搜索命中） | `onmounted` 拿到元素后调用 `scroll_to` |
+| `FRAME_FOCUS_JS` | 来信改为子文档后（阶段 3），点击事件直接到 Rust，删掉轮询 |
+| `newmsg.rs` 的 `showModal`/`close`、`focus` | 对话框改成 rsx 条件渲染的模态层（遮罩 + `aria-modal`）；聚焦用 `onmounted` 的 `set_focus` |
+| `reply.rs` 给输入框赋值 | 输入框改成受控组件（`value` 绑定信号） |
+| `ai_panel.rs` 的 `setTimeout` | `tokio::time::sleep` |
+| `composer.rs` 的 8 处 | 阶段 4 整体替换 |
+
+**完成标准：** 除 `composer.rs`、`selftest.rs` 和来信 iframe 相关外，代码里没有 `document::eval`；CI 全绿。
+
+### 阶段 2：Native 外壳与基础界面
+
+- 窗口：标题、图标、尺寸、最小尺寸、系统缩放（winit `scale_factor`，原型已验证 150%）。
+- 托盘与关闭行为（`tray.rs`）、单实例（`instance.rs`）、通知点击后激活窗口。
+- 字体：Windows 上英文用系统 UI 字体，中文回落到微软雅黑；确认中文粗体正常（Blitz 不合成伪粗体，微软雅黑自带粗体；开启 `font-embolden` 作为兜底）。
+- 深色模式：`prefers-color-scheme` 跟随系统。
+- `style.css` 逐页核对：列表、时间线、日历、设置、账号页。对比 WebView 截图，记录不支持的 CSS 并改写（优先改 CSS 写法，其次向 Blitz 上游提交修复）。
+- 表单控件：阶段 0 确认不支持的，按“先改用已支持控件，再自绘”的顺序处理。预计需要自绘的有日期、时间选择（`calendar_edit.rs`），下拉框若无弹出层也要自绘。文件选择用 `rfd`（Dioxus Native 的 `file-dialog` 特性即基于它）。
+
+**完成标准：** Native 版本能完成除写信、看来信正文外的所有操作；各页面与 WebView 截图逐页对照无明显差异。
+
+### 阶段 3：来信正文
+
+- 子文档：每封来信一个 Blitz 文档，嵌在时间线卡片中，高度随内容；用 `html.rs` 现有的清洗结果（`sanitize_email`、`with_inline_images`）。`wrap_email_document` 里的 CSP 在 Native 下由网络层实现：放行 `data:`；“自动加载外部图片”开启时（默认）放行 `http(s)` 图片，关闭时拒绝；其他远程资源（样式表、字体等）与现在的 CSP 保持一致。原型 `prototypes/crates/email-blitz` 的 `DataUrlOnly` 可作起点。
+- 链接：在子文档中处理点击，经 `links::route` 判断后交给系统浏览器或应用内写信（`mailto:`）。删掉 `webview2-com` 相关代码。
+- 选择与复制：来信文字可选中、Ctrl+C 复制（Blitz 有文本选区，需接剪贴板）。
+- 深色模式下的来信配色（`html.rs` 已有规则，确认在 Blitz 中生效）。
+- Blitz 已知缺口（原型中确认）：表格 `border` 属性不画边框；`border-collapse: collapse` 时单元格 `border-bottom` 不画；行内元素 `padding` 不画；两列各 `width="50%"` 时列宽不等；缺粗体字形时不合成粗体。前两项可在清洗阶段把属性改写成内联样式；其余向上游提交修复或接受。
+
+**完成标准：** `samples/` 和原型语料中的来信在 Native 下显示正常；`scripts/desktop-link-test.sh` 通过；关闭“自动加载外部图片”时不发出任何远程请求；`--selftest` 的恶意来信检查改写后通过。
+
+### 阶段 4：写信框
+
+- 把 `prototypes/crates/editor-model` 移入正式 crate，补齐单元测试；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
+- 事件：写信框获得焦点时，直接处理 winit 的键盘与 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型；每帧后用光标矩形调用 `set_ime_cursor_area`。需要在 Dioxus Native 的事件循环里拿到原始 winit 事件，或给上游补 composition 事件转发（二选一，阶段 0 时定）。
+- 原型尚未实现、正式版必须有的：滚动（含光标跟随）、光标闪烁、复制粘贴纯文本和带格式内容（经 `clean_composer_html` 清洗）、粘贴图片（沿用现在的缩放与 JPEG 压缩规则）、插入链接对话框、清除格式、与现在相同的快捷键、草稿自动保存、回复时引用原文、发送前转换为 HTML 和纯文本（`html_to_text`）。
+- 与现有写信框保持一致的行为：回车退出列表生成 `<div>`（原型已对齐）；其余以原型脚本对比的方式逐项核对（`prototypes/corpus/composer/script.json` 可扩充）。
+- 拼写检查：WebView2 自带，Native 没有。1.0 可先不提供，或接 Windows 的 `ISpellChecker`（需单独评估）。由产品决定，写进 `docs/PLAN.md`。
+
+**完成标准：** `scripts/desktop-compose-test.py` 在 Native 前端通过；第 6 节 Windows 手工清单中的写信项全部通过。
+
+### 阶段 5：测试、切换与发布
+
+- 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
+- CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。
+- 发布：先作为预览版（GitHub Releases 单独附件）给少量用户试用一个版本周期，再改为默认；默认切换后保留 WebView 前端一个版本，作为回退。之后删除 `webview` feature、`webview2-com` 依赖和平台层中的 WebView 实现。
+
+**完成标准：** Native 版本成为 winget 默认版本，WebView 代码已删除。
+
+## 6. Windows 手工验收清单
+
+每个阶段结束时在 Windows 10 22H2 和 Windows 11 上，各在 100% 和 150% 缩放下检查：
+
+- 微软拼音：组字下划线、候选框贴着光标、空格 / 数字键上屏、Esc 取消、组字中点击别处、退格删组字；
+- 写信：打字、选择（鼠标拖选、双击、三击、Shift+方向键）、Ctrl+B/I/U、列表、退出列表、撤销重做、复制粘贴（Word、网页、截图）、发送；
+- 来信：表格排版的新闻信、中文通知、带内嵌图片的来信、点链接（浏览器打开）、点 `mailto:`（应用内写信）、“自动加载外部图片”开关；
+- 外壳：托盘、关闭隐藏、通知点击、第二次启动激活已有窗口、深色模式、键盘快捷键；
+- 读屏：用讲述人（Narrator）读出主要按钮、列表行、写信框内容；
+- 性能：冷启动时间、长对话滚动、连续打字不卡（原型基准：每次按键约 3 ms，1× 缩放，CPU 绘制）。
+
+## 7. 风险与未决事项
+
+| 风险 | 影响 | 对策 |
+| --- | --- | --- |
+| Dioxus Native / Blitz 是 alpha，API 会变 | 升级时返工 | 锁定版本；平台层隔离 Native 相关代码；阶段 0 评估是否等正式版 |
+| 尚未实现的事件触发 `unimplemented!` 崩溃 | 运行时崩溃 | 阶段 0 逐个排查应用用到的事件；在上游修复前避开对应写法 |
+| 表单控件缺失（日期、时间、下拉） | 需自绘 | 阶段 0 确认；自绘控件集中在一个模块 |
+| GPU 不可用时的渲染 | 虚拟机、远程桌面上白屏 | 阶段 0 验证 CPU 回落；必要时默认 CPU 渲染（原型数据显示足够快） |
+| 拼写检查消失 | 功能回退 | 产品决定是否接 `ISpellChecker` |
+| 自动化测试依赖 WebKitGTK 的无障碍树 | 测试大面积失效 | 阶段 5 先单独验证 AccessKit 的 AT-SPI 输出；尽量补属性而不改测试 |
+| 安装包体积与内存 | 用户可感知 | 阶段 0 测量；Stylo 体积较大，WebView2 是系统组件不计入安装包 |
+
+**阶段 0 需要回答的问题**（完成后把结论写在这里）：
+
+- Dioxus 0.8 的发布状态，以及锁定的版本：
+- 未实现事件对应用的影响：
+- `<select>` / `date` / `time` / `file` / `<dialog>` 的实际支持：
+- 托盘、单实例的实现方式：
+- 拿到原始 winit 事件的方式（写信框输入法）：
+- GPU / CPU 渲染选择：
+- 安装包体积、冷启动、内存（Native 对比 WebView）：
+
+## 8. 可直接复用的原型代码
+
+| 原型 | 用途 |
+| --- | --- |
+| `prototypes/crates/editor-model` | 写信框文档模型与全部编辑操作，14 个单元测试 |
+| `prototypes/crates/composer-live` | Blitz 渲染编辑区、命中测试、光标矩形、winit 键盘与输入法处理、性能计时 |
+| `prototypes/crates/email-blitz` | 只放行 `data:` 的网络层、离屏渲染来信 |
+| `prototypes/tools/x11-test.sh`、`x11-ime-test.sh` | 在 Xvfb 中用 xdotool 和 ibus 拼音驱动真实窗口 |
+| `prototypes/baseline/*.mjs`、`tools/compare*.py` | 与 Chromium 逐像素、逐步骤对比的方法 |
+
+原型中踩过的坑（实施时注意）：`DocumentConfig` 不设 `html_parser_provider` 时 `set_inner_html` 什么也不插入；`set_inner_html` 插入的元素不进 `get_element_by_id` 索引；inline-block 在排版文字里占一个 U+FFFC；`VelloCpuImageRenderer::render` 不清上一帧命令，每帧要先 `reset()`；inline-block 光标要设 `pointer-events: none`，否则点在光标上会命中光标自身。

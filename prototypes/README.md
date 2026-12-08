@@ -8,6 +8,8 @@
 各方案渲染同一份输入，与 Chromium（与 Windows 上的 WebView2 同一内核）的截图逐像素对比。
 独立 workspace，不参与主程序构建。
 
+**结论：** 选定 Blitz，计划把整个桌面应用迁移到 Dioxus Native。实施计划见 [docs/dioxus-native-migration.md](../docs/dioxus-native-migration.md)（尚未实施）。
+
 ## 方案
 
 | 目录 | 方案 | 来信 | 写信框 |
@@ -61,7 +63,8 @@ SSIM（8×8 窗口灰度）/ 像素一致率（RGB 差 ≤ 24），基准为 Chr
 - 过程中发现并绕过的 Blitz / anyrender 坑：`DocumentConfig` 不设 `html_parser_provider` 时 `set_inner_html` 什么也不插入；
   `set_inner_html` 插入的元素不进 `get_element_by_id` 索引；inline-block 在排版文字里占一个 U+FFFC；
   `VelloCpuImageRenderer::render` 不清上一帧命令，不 `reset()` 会越画越慢。
-- 尚未实测：Windows 微软拼音（候选框位置、150% 缩放）、拼写检查、读屏；未做：滚动、光标闪烁、富文本粘贴、链接编辑对话框。
+- Windows 实测：微软拼音在 150% 缩放下组字下划线、光标、候选框位置都正确。
+- 尚未实测：拼写检查、读屏；未做：滚动、光标闪烁、富文本粘贴、链接编辑对话框。
 
 在 Windows 上试用（Blitz 依赖的 Stylo 在构建时要运行 Python 3：没有 Python 时先 `winget install Python.Python.3.12`，
 或把 `PYTHON3` 环境变量设为 python.exe 的完整路径）：
