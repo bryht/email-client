@@ -1,9 +1,19 @@
 //! “设置 › 快捷键”：列出现有的键盘快捷键（只读）。
 //!
-//! 全局快捷键由 `main.rs` 中的 `SHORTCUTS_JS` 处理；增改那里的按键时同步更新这里的清单。
+//! 增改 WebView 或 Native 快捷键时同步更新这里的清单。
 
 use crate::lang::tr;
 use dioxus::prelude::*;
+
+pub fn native_send(event: &KeyboardEvent) -> bool {
+    !crate::platform::WEBVIEW
+        && !event.is_composing()
+        && !event.is_auto_repeating()
+        && event.key() == Key::Named(NamedKey::Enter)
+        && event
+            .modifiers()
+            .intersects(Modifiers::CONTROL | Modifiers::META)
+}
 
 /// 修饰键的写法：macOS 上是 ⌘，其他系统是 Ctrl。
 const MOD: &str = if cfg!(target_os = "macos") {

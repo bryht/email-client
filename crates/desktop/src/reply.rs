@@ -316,18 +316,32 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         .as_ref()
         .is_some_and(|a| a.sender(sender().as_deref()).is_ok());
     let recipients_revision = props.recipients_revision;
+    let disabled = busy() || props.syncing || !sender_available;
+    let on_send = use_callback(move |()| send());
+    let send_key = move |event: KeyboardEvent| {
+        if !disabled && crate::shortcuts::native_send(&event) {
+            event.prevent_default();
+            event.stop_propagation();
+            on_send.call(());
+        }
+    };
     rsx! {
         div { class: "reply-bar",
+            onkeydown: send_key,
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
             RecipientFields { key: "{recipients_revision}", to, cc, disabled: busy() }
         }
-        {props.children}
+        if crate::platform::WEBVIEW {
+            {props.children}
+        } else {
+            div { style: "display:contents", onkeydown: send_key, {props.children} }
+        }
         SendRow {
-            disabled: busy() || props.syncing || !sender_available,
+            disabled,
             busy: busy(),
             has_account,
             status: status.read().clone(),
-            on_send: move |_| send(),
+            on_send,
         }
     }
 }
@@ -369,8 +383,7 @@ pub fn SendRow(
                 "data-send": "",
                 disabled,
                 title: if !has_account { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() }
-                    else if crate::platform::WEBVIEW { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") }
-                    else { tr("发送", "Send").to_owned() },
+                    else { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") },
                 onclick: move |_| on_send.call(()),
                 Glyph { icon: Icon::Send }
                 if busy { {tr("发送中…", "Sending…")} } else { {tr("发送", "Send")} }

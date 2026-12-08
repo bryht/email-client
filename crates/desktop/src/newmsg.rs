@@ -773,6 +773,15 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     };
+    let send_disabled = busy() || props.syncing || !can_send;
+    let on_send = use_callback(move |()| send(()));
+    let send_key = move |event: KeyboardEvent| {
+        if !send_disabled && !delete_open() && crate::shortcuts::native_send(&event) {
+            event.prevent_default();
+            event.stop_propagation();
+            on_send.call(());
+        }
+    };
     rsx! {
         div { class: "new-head",
             h2 { if current.draft.forward.is_some() { {tr("转发", "Forward")} } else { {tr("新邮件", "New message")} } }
@@ -885,6 +894,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         if let Some((class, note)) = forward_note.clone() { div { class: "{class}", "{note}" } }
         if let Some(e) = error() { div { class: "send-status error", "{e}" } }
         div { class: "reply-bar",
+            onkeydown: send_key,
             label { class: "field",
                 span { {tr("发件人", "From")} }
                 if senders.len() > 1 && current.draft.forward.is_none() {
@@ -935,13 +945,15 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                     ..crate::platform::initial_field(&initial.draft.subject), }
             }
         }
-        div { inert: busy().then_some(""), style: "display:contents", Composer { content, disabled: busy() || props.syncing } }
+        div { inert: busy().then_some(""), style: "display:contents", onkeydown: send_key,
+            Composer { content, disabled: busy() || props.syncing }
+        }
         crate::reply::SendRow {
-            disabled: busy() || props.syncing || !can_send,
+            disabled: send_disabled,
             busy: busy(),
             has_account: account.is_some(),
             status: status(),
-            on_send: move |_| send(()),
+            on_send,
         }
     }
 }

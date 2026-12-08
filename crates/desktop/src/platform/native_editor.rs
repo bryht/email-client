@@ -33,6 +33,7 @@ img { max-width:100%; height:auto; vertical-align:bottom }
 .ld-preedit { text-decoration:underline }
 .ld-caret { display:inline-block; width:0; height:1.1em; border-left:1px solid currentColor;
   vertical-align:-.15em; pointer-events:none; animation:caret-blink 1s step-end infinite }
+main:has(.ld-sel) .ld-caret { visibility:hidden }
 @keyframes caret-blink { 50% { opacity:0 } }
 </style><main></main>";
 
@@ -78,6 +79,7 @@ struct EditorDocument {
     disabled: bool,
     follow_caret: bool,
     ime_area: Option<[f32; 4]>,
+    preferred_x: Option<f32>,
     input: UnboundedReceiver<Command>,
     snapshots: UnboundedSender<String>,
 }
@@ -111,6 +113,7 @@ impl EditorDocument {
             disabled: false,
             follow_caret: false,
             ime_area: None,
+            preferred_x: None,
             input,
             snapshots,
         };
@@ -122,6 +125,8 @@ impl EditorDocument {
         let mut view = self.editor.view();
         if !self.focused {
             view.caret = None;
+        } else if view.caret.is_none() {
+            view.caret = Some(self.editor.caret());
         }
         self.html
             .mutate()
@@ -146,11 +151,13 @@ impl EditorDocument {
         applied
     }
 
+    fn caret_rect(&self) -> Option<BoundingRect> {
+        let caret = self.html.query_selector(".ld-caret").ok().flatten()?;
+        self.html.get_client_bounding_rect(caret)
+    }
+
     fn after_layout(&mut self, editor: BoundingRect) {
-        let Some(caret) = self.html.query_selector(".ld-caret").ok().flatten() else {
-            return;
-        };
-        let Some(mut caret) = self.html.get_client_bounding_rect(caret) else {
+        let Some(mut caret) = self.caret_rect() else {
             return;
         };
         if caret.height <= 0.0 {
@@ -207,10 +214,14 @@ impl EditorDocument {
     fn position(&self, x: f32, y: f32) -> Option<Pos> {
         let view = self.editor.view();
         let make_pos = |block: usize, offset: usize| {
-            let caret = view.caret.filter(|p| self.focused && p.block == block);
-            let offset = caret.filter(|p| offset > p.offset).map_or(offset, |p| {
-                offset.saturating_sub('\u{fffc}'.len_utf8()).max(p.offset)
-            });
+            let caret = view.caret.unwrap_or_else(|| self.editor.caret());
+            let offset = if self.focused && caret.block == block && offset > caret.offset {
+                offset
+                    .saturating_sub('\u{fffc}'.len_utf8())
+                    .max(caret.offset)
+            } else {
+                offset
+            };
             let end = view.doc.blocks.get(block).map_or(0, |b| b.text().len());
             Pos {
                 block,
@@ -257,6 +268,41 @@ impl EditorDocument {
         ))
     }
 
+    fn document_edge(&mut self, down: bool, extend: bool) {
+        let block = if down {
+            self.editor.doc.blocks.len() - 1
+        } else {
+            0
+        };
+        let offset = if down {
+            self.editor.doc.blocks[block].text().len()
+        } else {
+            0
+        };
+        self.change(|edit| edit.set_caret(Pos { block, offset }, extend));
+    }
+
+    fn move_vertically(&mut self, down: bool, extend: bool) {
+        let Some(rect) = self.caret_rect() else {
+            return;
+        };
+        let x = *self.preferred_x.get_or_insert(rect.x as f32);
+        let row_height = rect.height / 1.1 * 1.6;
+        let y = rect.y + rect.height / 2.0 + if down { row_height } else { -row_height };
+        let current = self.editor.caret();
+        if let Some(target) = self.position(x, y as f32)
+            && if down {
+                (target.block, target.offset) > (current.block, current.offset)
+            } else {
+                (target.block, target.offset) < (current.block, current.offset)
+            }
+        {
+            self.change(|edit| edit.set_caret(target, extend));
+        } else {
+            self.document_edge(down, extend);
+        }
+    }
+
     fn key(&mut self, event: BlitzKeyEvent) {
         if event.is_composing {
             return;
@@ -266,6 +312,12 @@ impl EditorDocument {
             .modifiers
             .intersects(Modifiers::CONTROL | Modifiers::META);
         let word = event.modifiers.contains(Modifiers::CONTROL);
+        if !matches!(
+            event.key,
+            NativeKey::Named(NativeNamedKey::ArrowUp | NativeNamedKey::ArrowDown)
+        ) {
+            self.preferred_x = None;
+        }
         if command && let NativeKey::Character(key) = &event.key {
             match key.to_ascii_lowercase().as_str() {
                 "c" | "x" => {
@@ -295,6 +347,10 @@ impl EditorDocument {
             NativeKey::Named(NativeNamedKey::ArrowRight) => {
                 self.change(|edit| edit.move_right(shift, word))
             }
+            NativeKey::Named(NativeNamedKey::ArrowUp) => self.move_vertically(false, shift),
+            NativeKey::Named(NativeNamedKey::ArrowDown) => self.move_vertically(true, shift),
+            NativeKey::Named(NativeNamedKey::Home) if command => self.document_edge(false, shift),
+            NativeKey::Named(NativeNamedKey::End) if command => self.document_edge(true, shift),
             NativeKey::Named(NativeNamedKey::Home) => {
                 self.change(|edit| edit.move_block_edge(false, shift))
             }
@@ -389,6 +445,7 @@ impl Document for EditorDocument {
                 let x = pointer.coords.client_x;
                 let y = pointer.coords.client_y;
                 if let Some(pos) = self.position(x, y) {
+                    self.preferred_x = None;
                     self.editor
                         .set_caret(pos, pointer.mods.contains(Modifiers::SHIFT));
                     self.drag = true;
@@ -721,8 +778,8 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                     onmounted: move |event| link_input.set(Some(event.data())),
                     oninput: move |event| link_url.set(event.value()),
                     onkeydown: move |event| match event.key() {
-                        Key::Named(NamedKey::Enter) => { event.prevent_default(); apply_key(); }
-                        Key::Named(NamedKey::Escape) => { event.prevent_default(); close_link(); }
+                        Key::Named(NamedKey::Enter) => { event.prevent_default(); event.stop_propagation(); apply_key(); }
+                        Key::Named(NamedKey::Escape) => { event.prevent_default(); event.stop_propagation(); close_link(); }
                         _ => {}
                     },
                 }

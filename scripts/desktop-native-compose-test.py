@@ -84,6 +84,13 @@ def has_image(window):
     return image_data(window, "-depth", "8", "rgb:-").count(bytes.fromhex("138c7b")) >= 500
 
 
+def clipboard_text():
+    result = subprocess.run(
+        ["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=5,
+    )
+    return result.stdout.strip() if result.returncode == 0 else b""
+
+
 def main():
     binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
     with tempfile.TemporaryDirectory() as work:
@@ -112,6 +119,9 @@ def main():
             html = draft_html(profile)
             assert 'href="https://example.test/schedule"' in html
             assert "bad" not in html and "Replace this text" not in html
+            xdotool("key", "--delay", "300", "ctrl+Home", "shift+Down", "ctrl+c")
+            wait_for("复制 Shift+方向键选中的一行", lambda: clipboard_text() == b"Thursday at 3 pm")
+            xdotool("key", "ctrl+End")
             xdotool("key", "Return")
             paste("UTF8_STRING", b"Thanks, Lin", "ctrl+shift+v")
             wait_for("保存纯文本", lambda: "<p>Thanks, Lin</p>" in draft_html(profile))

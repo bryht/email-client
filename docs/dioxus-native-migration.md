@@ -125,7 +125,7 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、选区、插入链接、清除格式、撤销重做，以及 HTML、纯文本和图片的剪贴板粘贴。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。Native CI 覆盖粘贴、草稿重启恢复和长草稿滚动。Windows 输入法、Word 和截图工具的剪贴板格式仍需实机验收。
+**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、键盘和鼠标选区、插入链接、清除格式、撤销重做，以及 HTML、纯文本和图片的剪贴板粘贴。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。已在实际窗口用 Ctrl+Enter 发送回复。Native CI 覆盖粘贴、选区复制、草稿重启恢复和长草稿滚动。Windows 输入法、Word 和截图工具的剪贴板格式仍需实机验收。
 
 - 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
@@ -184,6 +184,8 @@ cargo run --locked -p letterdesk-desktop --no-default-features --features native
 ```
 
 Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。
+
+Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。
 
 ## 8. 可直接复用的原型代码
 
