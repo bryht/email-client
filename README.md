@@ -316,6 +316,8 @@ Gmail 和 Outlook 模拟测试覆盖了两台设备恢复草稿、用别名回�
 
 ### 下一步
 
+原生迁移先补 Windows 10/11 的预览启动、控件与缩放验收，并继续将全局快捷键和滚动判断迁出 JavaScript。待办见 [Dioxus Native 迁移计划](docs/dioxus-native-migration.md)。
+
 1. 申请 SignPath Foundation 的开源项目代码签名；获批后在仓库配置机密和变量，签名正式版本。
 2. 手动运行一次 Release 工作流，检查在 GitHub Windows 运行器上构建安装包和安装、卸载冒烟测试；再用预发布标签（如 `v0.1.0-rc.1`）走一遍 Release 草稿。
 3. 在 Windows 10 22H2 上验证全新安装（含补装 WebView2）、升级和卸载；在 winget 上验证安装与升级（需要签名版本和 `WINGET_TOKEN`）。

@@ -94,6 +94,10 @@ parley 桌面端（`crates/desktop`）现在是 Dioxus 0.7 Desktop：界面是 r
 
 **完成标准：** 除 `composer.rs`、`selftest.rs` 和来信 iframe 相关外，代码里没有 `document::eval`；CI 全绿。
 
+**当前进度。** 草稿删除确认、收件人聚焦和字段更新、搜索结果滚动、AI 面板等待已切到 Rust。WebView 的全局快捷键、已读判断和滚动位置恢复仍使用现有脚本。
+
+**Linux 回归。** WebView 已通过写信、搜索、时间线、附件、账号、发送、链接和联系人列表端到端验收，`--selftest` 也已通过。Clippy 的全仓检查通过。
+
 ### 阶段 2：Native 外壳与基础界面
 
 - 窗口：标题、图标、尺寸、最小尺寸、系统缩放（winit `scale_factor`，原型已验证 150%）。
