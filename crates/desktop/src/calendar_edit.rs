@@ -113,8 +113,12 @@ impl Draft {
 
     /// 改开始日期时，结束日期保持原来的间隔（不早于开始日期）。
     pub fn set_start_date(&mut self, value: String) {
-        if let (Ok(old), Ok(new), Ok(end)) = (
-            self.start_date.parse::<Date>(),
+        self.set_start_date_from(self.start_date.parse().ok(), value);
+    }
+
+    fn set_start_date_from(&mut self, previous: Option<Date>, value: String) {
+        if let (Some(old), Ok(new), Ok(end)) = (
+            previous,
             value.parse::<Date>(),
             self.end_date.parse::<Date>(),
         ) && let Ok(span) = old.until(end)
@@ -232,6 +236,18 @@ pub fn CalendarPicker(
         }
     }
     let single = groups.len() == 1;
+    if !crate::platform::WEBVIEW {
+        return rsx! {
+            crate::platform::NativeSelect {
+                label: tr("选择日历", "Choose a calendar"), disabled,
+                selected: selected.map(|i| i.to_string()).unwrap_or_default(),
+                options: groups.into_iter().flat_map(|(_, label, items)| {
+                    items.into_iter().map(move |(i, name)| (i.to_string(), format!("{name} · {label}")))
+                }).collect(),
+                on_select: move |value: String| if let Ok(i) = value.parse() { on_pick.call(i); },
+            }
+        };
+    }
     rsx! {
         select { id, aria_label, disabled,
             onchange: move |e| if let Ok(i) = e.value().parse::<usize>() { on_pick.call(i) },
@@ -287,6 +303,48 @@ pub async fn delete(calendar: Calendar, managed: bool, id: String) -> Result<(),
     with_connection(calendar, managed, move |c, dir| c.delete_event(dir, &id)).await
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FieldKind {
+    Date,
+    Time,
+}
+
+#[component]
+fn DateTimeField(
+    value: String,
+    label: &'static str,
+    kind: FieldKind,
+    disabled: bool,
+    #[props(default)] revision: u64,
+    on_value: EventHandler<String>,
+) -> Element {
+    let (input_type, format) = match kind {
+        FieldKind::Date => ("date", "YYYY-MM-DD"),
+        FieldKind::Time => ("time", "HH:MM"),
+    };
+    if crate::platform::WEBVIEW {
+        return rsx! {
+            input { r#type: input_type, required: true, disabled, aria_label: label, value,
+                oninput: move |event| on_value.call(event.value()), }
+        };
+    }
+    // Rust 保留表单的输入值。只有程序主动改值时才同步回 Blitz，避免重绘吞掉输入。
+    let mut applied = use_signal(|| revision);
+    let mut rendered = use_signal(|| value.clone());
+    use_effect(use_reactive!(|(value, revision)| {
+        if revision != *applied.peek() {
+            applied.set(revision);
+            rendered.set(value);
+        }
+    }));
+    rsx! {
+        input { r#type: "text", class: "native-event-date-time", disabled,
+            aria_label: "{label} ({format})", placeholder: format, value: rendered(),
+            oninput: move |event| on_value.call(event.value()),
+        }
+    }
+}
+
 /// 新建或修改日程的弹窗。保存成功后调用 `on_saved`，取消时调用 `on_close`。
 #[component]
 pub fn EventEditor(
@@ -301,12 +359,14 @@ pub fn EventEditor(
     // 文字框不受控（`initial_value`），输入时只写回表单，避免重绘时吞掉正在输入的字；
     // 日期和时间受控，改开始日期时结束日期随之移动。
     let mut form = use_signal(|| draft.clone());
+    let mut prior_date = use_signal(|| draft.start_date.parse::<Date>().ok());
+    let mut end_revision = use_signal(|| 0u64);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let editing = form.read().editing.is_some();
     let current = form();
     let list = targets.clone();
-    let save = move |_| {
+    let save = use_callback(move |()| {
         if busy() {
             return;
         }
@@ -361,12 +421,28 @@ pub fn EventEditor(
                 })),
             }
         });
-    };
+    });
     let picker_targets = targets.clone();
     let title = if editing {
         tr("修改日程", "Edit event")
     } else {
         tr("新建日程", "New event")
+    };
+    let move_start = move |value: String| {
+        if crate::platform::WEBVIEW {
+            form.write().set_start_date(value);
+        } else {
+            let previous = *prior_date.peek();
+            if let Ok(date) = value.parse() {
+                prior_date.set(Some(date));
+            }
+            let mut draft = form.write();
+            let old_end = draft.end_date.clone();
+            draft.set_start_date_from(previous, value);
+            if draft.end_date != old_end {
+                end_revision += 1;
+            }
+        }
     };
     rsx! {
         div { class: "account-backdrop",
@@ -374,7 +450,7 @@ pub fn EventEditor(
             form { class: "event-editor", role: "dialog", "aria-modal": "true", "aria-labelledby": "event-editor-title",
                 onclick: move |e| e.stop_propagation(),
                 onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) && !busy() { on_close.call(()) },
-                onsubmit: save,
+                onsubmit: move |_| save.call(()),
                 h2 { id: "event-editor-title", "{title}" }
                 label { class: "event-field",
                     span { {tr("日历", "Calendar")} }
@@ -400,56 +476,64 @@ pub fn EventEditor(
                 }
                 label { class: "event-field",
                     span { {tr("标题", "Title")} }
-                    input { r#type: "text", autofocus: true, disabled: busy(), initial_value: "{draft.subject}",
+                    input { r#type: "text", autofocus: true, disabled: busy(),
                         placeholder: tr("例如：项目例会", "e.g. Project check-in"),
-                        oninput: move |e| form.write().subject = e.value() }
+                        oninput: move |e| form.write().subject = e.value(),
+                        ..crate::platform::initial_field(&draft.subject), }
                 }
                 label { class: "ai-note event-all-day",
                     input { r#type: "checkbox", checked: current.all_day, disabled: busy(),
-                        onchange: move |e| form.write().all_day = e.checked() }
+                        oninput: move |e| if !crate::platform::WEBVIEW { form.write().all_day = e.checked(); },
+                        onchange: move |e| if crate::platform::WEBVIEW { form.write().all_day = e.checked(); }, }
                     {tr("全天", "All day")}
                 }
                 div { class: "event-times",
-                    label { class: "event-field",
+                    div { class: "event-field",
                         span { {tr("开始", "Starts")} }
                         div { class: "event-when-inputs",
-                            input { r#type: "date", required: true, disabled: busy(), value: "{current.start_date}",
-                                oninput: move |e| form.write().set_start_date(e.value()) }
+                            DateTimeField { value: current.start_date.clone(), label: tr("开始日期", "Start date"), kind: FieldKind::Date,
+                                disabled: busy(), on_value: move_start, }
                             if !current.all_day {
-                                input { r#type: "time", required: true, disabled: busy(), value: "{current.start_time}",
-                                    oninput: move |e| form.write().start_time = e.value() }
+                                DateTimeField { value: current.start_time.clone(), label: tr("开始时间", "Start time"), kind: FieldKind::Time,
+                                    disabled: busy(), on_value: move |value| form.write().start_time = value, }
                             }
                         }
                     }
-                    label { class: "event-field",
+                    div { class: "event-field",
                         span { {tr("结束", "Ends")} }
                         div { class: "event-when-inputs",
-                            input { r#type: "date", required: true, disabled: busy(), value: "{current.end_date}",
-                                oninput: move |e| form.write().end_date = e.value() }
+                            DateTimeField { value: current.end_date.clone(), label: tr("结束日期", "End date"), kind: FieldKind::Date, revision: end_revision(),
+                                disabled: busy(), on_value: move |value| form.write().end_date = value, }
                             if !current.all_day {
-                                input { r#type: "time", required: true, disabled: busy(), value: "{current.end_time}",
-                                    oninput: move |e| form.write().end_time = e.value() }
+                                DateTimeField { value: current.end_time.clone(), label: tr("结束时间", "End time"), kind: FieldKind::Time,
+                                    disabled: busy(), on_value: move |value| form.write().end_time = value, }
                             }
                         }
                     }
                 }
                 label { class: "event-field",
                     span { {tr("地点", "Location")} }
-                    input { r#type: "text", disabled: busy(), initial_value: "{draft.location}",
-                        oninput: move |e| form.write().location = e.value() }
+                    input { r#type: "text", disabled: busy(),
+                        oninput: move |e| form.write().location = e.value(),
+                        ..crate::platform::initial_field(&draft.location), }
                 }
                 if !editing {
                     label { class: "event-field",
                         span { {tr("备注", "Notes")} }
-                        textarea { rows: 3, disabled: busy(), initial_value: "{draft.notes}",
-                            oninput: move |e| form.write().notes = e.value() }
+                        if crate::platform::WEBVIEW {
+                            textarea { rows: 3, disabled: busy(), initial_value: "{draft.notes}",
+                                oninput: move |e| form.write().notes = e.value() }
+                        } else {
+                            textarea { rows: 3, disabled: busy(), oninput: move |e| form.write().notes = e.value(), "{draft.notes}" }
+                        }
                     }
                 }
                 if let Some(e) = error() { div { class: "send-status error", role: "alert", "{e}" } }
                 div { class: "dialog-actions",
                     button { class: "ghost", r#type: "button", disabled: busy(), onclick: move |_| on_close.call(()),
                         {tr("取消", "Cancel")} }
-                    button { class: "primary", r#type: "submit", disabled: busy(),
+                    button { class: "primary", r#type: if crate::platform::WEBVIEW { "submit" } else { "button" }, disabled: busy(),
+                        onclick: move |_| if !crate::platform::WEBVIEW { save.call(()); },
                         if busy() { {tr("正在保存…", "Saving…")} } else if editing { {tr("保存", "Save")} } else { {tr("新建", "Create")} } }
                 }
             }

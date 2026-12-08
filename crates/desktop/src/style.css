@@ -614,6 +614,7 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .event-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .event-when-inputs { display: flex; gap: 6px; }
 .event-when-inputs input[type="date"] { flex: 1; }
+.event-when-inputs .native-event-date-time { flex: 1; width: 0; }
 .event-calendar-pick { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .event-calendar-pick select { min-width: 0; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
 .event-calendar-fixed { color: var(--text); }
