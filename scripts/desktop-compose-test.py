@@ -420,6 +420,9 @@ def run(root):
             press("Delete draft")
             control("dialog", "Delete this draft?")
             command("xdotool", "key", "Escape")
+            # 等对话框真正关闭再点：遮罩还在时，下一次点击会落在遮罩上。
+            wait_for("Esc 关闭删除对话框",
+                     lambda: not any(r == "dialog" and n == "Delete this draft?" for _, r, n in nodes()))
             field_value("Subject", "First letter")
             press("Delete draft")
             press("Continue editing")
