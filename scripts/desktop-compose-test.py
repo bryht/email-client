@@ -433,7 +433,13 @@ def run(root):
             type_into("entry", "Subject", "Sample draft")
             press("Close")
             control("dialog", "Delete this draft?")
+            wait_for("继续编辑按钮获得焦点", lambda: any(
+                name == "Continue editing" and node.get_state_set().contains(Atspi.StateType.FOCUSED)
+                for node, _, name in nodes()
+            ))
             command("xdotool", "key", "Return")
+            wait_for("继续编辑后关闭对话框",
+                     lambda: not any(r == "dialog" and n == "Delete this draft?" for _, r, n in nodes()))
             field_value("Subject", "Sample draft")
             press("Close")
             press("Delete")
