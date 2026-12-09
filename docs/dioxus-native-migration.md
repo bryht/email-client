@@ -1,6 +1,6 @@
 # 整个桌面应用迁移到 Dioxus Native：实施计划
 
-*双前端已接入，原生预览在 Linux 上已渲染主窗口。阶段 0 的 Windows 实机验收待做。*
+*双前端已接入。Linux 和 Windows CI 均已打开原生窗口，Windows 10/11 实机验收待做。*
 
 ## 1. 结论与依据
 
@@ -137,7 +137,7 @@
 
 ### 阶段 5：测试、切换与发布
 
-**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序。Windows 冒烟测试运行自检并打开实际窗口，能访问任务栏时也检查关闭隐藏、再次启动恢复原窗口和后台启动。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 尚未转发辅助技术发出的操作，富文本正文能否由读屏连续朗读仍需验证。
+**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序和原生窗口截图。在带任务栏的 Windows CI 上，已通过自检、实际窗口绘制、关闭后隐藏、二次启动恢复同一窗口和 `--hidden` 启动验收。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 的无障碍树暂未公开来信子文档的链接，且尚未转发辅助技术发出的操作。富文本正文能否由读屏连续朗读仍需验证。
 
 - 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
 - CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。
@@ -171,10 +171,10 @@
 **阶段 0 摸底记录（2026-12-08）**
 
 - **版本。** crates.io 上的最新 0.8 是 `0.8.0-alpha.4`。两个前端锁定这一版本，默认启用 WebView。Linux 上默认 WebView 已通过编译检查。Native 的 Blitz 依赖声明要求 Rust 1.91，WebView 的新托盘依赖声明要求 Rust 1.90。本次用 Rust 1.100.1 验证。
-- **窗口。** Native 直接启动共用的主组件，已通过 Linux 编译检查和 Xvfb 窗口验证。当前预览支持 HTML 阅读和富文本编辑，详细进度见阶段 3 和阶段 4。Native preview 工作流独立构建 Windows 和 Ubuntu 版，并在 Ubuntu 上检查安全自检和实际绘制的窗口。现有发布流程继续以 WebView CI 为准。
+- **窗口。** Native 直接启动共用的主组件，已在 Linux Xvfb 和 Windows CI 验证。当前预览支持 HTML 阅读和富文本编辑，详细进度见阶段 3 和阶段 4。Native preview 工作流独立构建 Windows 和 Ubuntu 版，运行安全自检并验证实际绘制。现有发布流程继续以 WebView CI 为准。
 - **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
 - **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除使用 Rust 条件渲染遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，Native 编辑器通过窗口事件和 Blitz 子文档直接处理剪贴板和组字事件。上述控件仍需实机逐项检查。
-- **托盘和单实例。** Windows Native 与 WebView 共用托盘菜单和单实例进程逻辑。Native 在托盘创建成功后截获主窗口的 `WM_CLOSE`，隐藏窗口并继续处理托盘事件。已支持按 `--hidden` 启动，托盘初始化失败时主窗口保持可见。托盘、通知点击和第二次启动唤起窗口仍需在 Windows 实测。
+- **托盘和单实例。** Windows Native 与 WebView 共用托盘菜单和单实例进程逻辑。Native 在托盘创建成功后截获主窗口的 `WM_CLOSE`，隐藏窗口并继续处理托盘事件。已支持按 `--hidden` 启动，托盘初始化失败时主窗口保持可见。Windows CI 已验证关闭隐藏、单实例唤起和后台启动。任务栏菜单与通知点击仍需在安装版中实测。
 - **输入法。** Blitz 把 `Preedit` 和 `Commit` 转发给编辑器子文档。Native 编辑器绘制组字下划线，按布局后的光标位置提交候选窗矩形。Windows 仍需确认微软拼音在 100% 和 150% 系统缩放下的实际行为。
 - **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功。Linux 和 Windows 目标的 Native 构建依赖图均只选用 CPU 后端，未引入 wry、WebKitGTK 或 WebView2。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
 - **性能与发布。** Linux 下各用同一封样例邮件测量一次，两份调试构建均去掉调试信息。Native 可执行文件为 183 MiB，约 1.0 秒捕获首帧，主进程 RSS 约 80 MiB。WebView 分别为 91 MiB、2.1 秒和 214 MiB。首帧时间含截图开销，RSS 只统计主进程。Windows 安装包体积、冷启动、内存对比，以及 Windows 10/11 的原生窗口与交互验收均待做。
@@ -187,7 +187,7 @@ cargo run --locked -p letterdesk-desktop --no-default-features --features native
 
 Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。
 
-Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。
+Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。同一工作流的 `parley-native-windows-screenshot` 和 `parley-native-linux-screenshot` 分别包含 Windows 和 Linux CI 捕获的样例邮件窗口截图。
 
 ## 8. 可直接复用的原型代码
 

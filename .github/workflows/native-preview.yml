@@ -41,7 +41,7 @@ jobs:
           path: target/debug/letterdesk-desktop.exe
           if-no-files-found: error
           retention-days: 7
-      - name: Save preview screenshot
+      - name: Save Windows preview screenshot
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -53,7 +53,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           target/debug/letterdesk-desktop --selftest
-          xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh
+          xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh target/debug/letterdesk-desktop target/parley-native-linux.png
           xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/desktop-native-reader-test.py
           GSETTINGS_BACKEND=memory xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- /usr/bin/python3 scripts/desktop-native-compose-test.py --atspi
           xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/desktop-link-test.sh
+      - name: Save Linux preview screenshot
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parley-native-linux-screenshot
+          path: target/parley-native-linux.png
+          if-no-files-found: error
+          retention-days: 7
