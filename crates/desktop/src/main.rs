@@ -85,53 +85,6 @@ use sync_bar::{SyncBar, SyncStatus};
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
-/// 键盘快捷键（清单显示在“设置 › 快捷键”中，见 `shortcuts.rs`）。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
-/// - Ctrl/⌘+Enter：发送正在写的邮件；
-/// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信；r / f：回复、转发当前邮件。
-///
-/// 光标在输入框、写信框中或有对话框打开时，单键快捷键不生效。
-const SHORTCUTS_JS: &str = r#"
-if (!window.__ldShortcuts) {
-  window.__ldShortcuts = true;
-  const visible = el => el && !el.disabled && el.offsetParent !== null && !el.closest('[inert]');
-  document.addEventListener('keydown', e => {
-    if (e.isComposing || document.querySelector('dialog[open], [aria-modal="true"]')) return;
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      const send = [...document.querySelectorAll('[data-send]')].find(visible);
-      if (send) { e.preventDefault(); send.click(); }
-      return;
-    }
-    // Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（按钮在邮箱切换器中，菜单关着也在）。
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
-      const view = document.querySelector(`[data-view="${e.key}"]`);
-      if (view && !view.closest('[inert]')) { e.preventDefault(); view.click(); }
-      return;
-    }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target;
-    if (t.closest?.('input, textarea, select, [contenteditable="true"], dialog, [role="dialog"]')) return;
-    if (e.key === '/') {
-      const search = document.getElementById('ld-search');
-      if (visible(search)) { e.preventDefault(); search.focus(); search.select(); }
-    } else if (e.key === 'j' || e.key === 'k') {
-      const rows = [...document.querySelectorAll('.conv-list .conv-row, .conv-list .search-row')].filter(visible);
-      if (!rows.length) return;
-      const at = rows.findIndex(r => r.classList.contains('selected'));
-      const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === 'j' ? 1 : -1)));
-      if (next === at) return;
-      e.preventDefault();
-      rows[next].focus();
-      rows[next].click();
-    } else if (e.key === 'c') {
-      const compose = document.querySelector('.compose-button');
-      if (visible(compose)) { e.preventDefault(); compose.click(); }
-    } else if (e.key === 'r' || e.key === 'f') {
-      const button = document.querySelector(`.msg[data-current="true"] .msg-${e.key === 'r' ? 'reply' : 'forward'}`);
-      if (visible(button)) { e.preventDefault(); button.click(); }
-    }
-  });
-}
-"#;
 const USAGE: &str = "Usage: letterdesk-desktop [--mailbox DIR] [--account ACCOUNT.json] [--email MESSAGE.eml ...] [--me MY_ADDRESS ...] \
 [--draft DRAFT.txt] [--backend claude|ollama|codex] [--model MODEL] [--login api-key|subscription] \
 [--allow-unverified] [--my-name NAME] [--ui-lang en|zh-CN] [--autopilot] [--hidden] [--selftest]";
@@ -507,7 +460,6 @@ fn App() -> Element {
     });
     use_effect(|| {
         if platform::WEBVIEW {
-            document::eval(SHORTCUTS_JS);
             document::eval(inbox::KEEP_SCROLL_JS);
         }
     });
@@ -693,7 +645,7 @@ fn MailboxSession(
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
     let mut empty_shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    let list_focus = use_signal(|| false);
+    let mut list_focus = use_signal(|| false);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
@@ -1552,12 +1504,22 @@ fn MailboxSession(
             style { {STYLE} }
             div { class: "app empty-mailbox",
                 onmounted: move |event| empty_shortcut_root.set(Some(event.data())),
+                shortcuts::RowFocus { root: empty_shortcut_root, request: list_focus }
                 shortcuts::MailBindings {
                     root: empty_shortcut_root,
                     on_action: move |action| {
                         if calendar_open() || dialog.peek().is_some() { return; }
                         match action {
                             shortcuts::MailAction::Compose => compose_new(()),
+                            shortcuts::MailAction::Previous | shortcuts::MailAction::Next => {
+                                let Some(folder) = *folder_view.peek() else { return };
+                                let next = matches!(action, shortcuts::MailAction::Next);
+                                let key = shortcuts::adjacent_filed(filed_items.peek().iter(), folder, folder_pick.peek().as_ref(), next);
+                                if let Some(key) = key {
+                                    folder_pick.set(Some(key));
+                                    list_focus.set(true);
+                                }
+                            }
                             shortcuts::MailAction::Mailbox(index) if count > 1 && index <= count => {
                                 view_menu.set(false);
                                 next_view(if index == 0 { vec![true; count] } else { account_view::only(count, index - 1) });
@@ -1800,15 +1762,6 @@ fn MailboxView(
     let mut search_input = use_signal(|| 0u64);
     let mut search_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    #[cfg(all(feature = "native", not(feature = "webview")))]
-    use_effect(move || {
-        if list_focus()
-            && let Some(root) = shortcut_root.read().as_ref()
-            && platform::focus_mail_row(root)
-        {
-            list_focus.set(false);
-        }
-    });
     let focus_index = focus
         .as_ref()
         .and_then(|key| keys.iter().position(|k| k == key));
@@ -2319,7 +2272,6 @@ fn MailboxView(
     let search_step = use_callback({
         let hits: Vec<_> = search_outcome
             .as_ref()
-            .filter(|_| !platform::WEBVIEW)
             .into_iter()
             .flat_map(|outcome| &outcome.found)
             .filter_map(|hit| {
@@ -2347,6 +2299,28 @@ fn MailboxView(
             }
         }
     });
+    // 文件夹列表中的 J / K：选中相邻的一封，焦点跟过去。
+    let folder_step = use_callback({
+        let filed_items = filed_items.clone();
+        move |next: bool| {
+            let Some(folder) = *folder_view.peek() else {
+                return;
+            };
+            if ai_busy() {
+                return;
+            }
+            let key = shortcuts::adjacent_filed(
+                filed_items.iter(),
+                folder,
+                folder_pick.peek().as_ref(),
+                next,
+            );
+            if let Some(key) = key {
+                folder_pick.set(Some(key));
+                list_focus.set(true);
+            }
+        }
+    });
     let mailbox_count = source_labels.len();
     let conversation_count = conversations.len();
     let account_label = session
@@ -2358,6 +2332,7 @@ fn MailboxView(
         style { {STYLE} }
         div { class: "app",
             onmounted: move |event| shortcut_root.set(Some(event.data())),
+            shortcuts::RowFocus { root: shortcut_root, request: list_focus }
             shortcuts::MailBindings {
                 root: shortcut_root,
                 on_action: move |action| {
@@ -2374,6 +2349,8 @@ fn MailboxView(
                             let next = matches!(action, MailAction::Next);
                             if !search_query.peek().trim().is_empty() && folder_view.peek().is_none() {
                                 search_step.call(next);
+                            } else if folder_view.peek().is_some() {
+                                folder_step.call(next);
                             } else if !folder_mode
                                 && let Some(at) = shortcuts::adjacent(Some(selected), conversation_count, next)
                             {

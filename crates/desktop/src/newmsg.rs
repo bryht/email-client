@@ -776,7 +776,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let send_disabled = busy() || props.syncing || !can_send;
     let on_send = use_callback(move |()| send(()));
     let send_key = move |event: KeyboardEvent| {
-        if !send_disabled && !delete_open() && crate::shortcuts::native_send(&event) {
+        if !send_disabled && !delete_open() && crate::shortcuts::send_shortcut(&event) {
             event.prevent_default();
             event.stop_propagation();
             on_send.call(());

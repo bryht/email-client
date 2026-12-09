@@ -48,7 +48,6 @@ pub fn use_mail_keys(
     root: Signal<Option<std::rc::Rc<MountedData>>>,
     on_action: EventHandler<crate::shortcuts::MailAction>,
 ) {
-    use crate::shortcuts::MailAction;
     use blitz_dom::LocalName;
     let mut modifiers = ModifiersState::empty();
     dioxus_native::use_window_event(move |event, _| {
@@ -65,26 +64,13 @@ pub fn use_mail_keys(
         let Key::Character(key) = &event.logical_key else {
             return;
         };
-        if modifiers.alt_key() {
-            return;
-        }
         let command = modifiers.control_key() || modifiers.meta_key();
-        let action = if command && !modifiers.shift_key() {
-            let [number @ b'0'..=b'9'] = key.as_bytes() else {
-                return;
-            };
-            MailAction::Mailbox(usize::from(number - b'0'))
-        } else if !command {
-            match key.as_str() {
-                "/" => MailAction::Search,
-                "j" => MailAction::Next,
-                "k" => MailAction::Previous,
-                "c" => MailAction::Compose,
-                "r" => MailAction::Reply,
-                "f" => MailAction::Forward,
-                _ => return,
-            }
-        } else {
+        let Some(action) = crate::shortcuts::mail_action(
+            key.as_str(),
+            command,
+            modifiers.shift_key(),
+            modifiers.alt_key(),
+        ) else {
             return;
         };
         let root = root.peek();

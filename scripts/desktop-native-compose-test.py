@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""在 Xvfb 的 Native 窗口测试写信、草稿恢复和邮箱快捷键。"""
+"""在 Xvfb 的 Native 窗口测试写信和草稿恢复（快捷键见 desktop-keys-test.py）。"""
 
 from contextlib import contextmanager, closing
 from pathlib import Path
-import json
 import os
 import sqlite3
 import subprocess
@@ -117,66 +116,6 @@ def accessibility_names(*, focused=False):
     return names
 
 
-def mail_keys(binary, profile):
-    profile.mkdir()
-    mailbox = profile / "mail"
-    mailbox.mkdir()
-    for day, person, subject in ((8, "Maya", "Shared briefing"), (7, "Dana", "Shared review")):
-        (mailbox / f"{day}.eml").write_text(
-            f"From: {person} <{person.lower()}@example.test>\nTo: Lin <lin@example.test>\n"
-            f"Subject: {subject}\nDate: {day} Apr 2026 10:00:00 +0000\n"
-            f"Message-ID: <native-key-{day}@example.test>\n\nThe shared briefing and review are ready."
-        )
-    with desktop(binary, profile):
-        wait_for("初始对话", lambda: "Current message: Shared briefing" in accessibility_names())
-        xdotool("key", "j")
-        wait_for("J 打开并聚焦下一个对话", lambda: "Open conversation with Dana"
-                 in accessibility_names(focused=True))
-        xdotool("key", "k")
-        wait_for("K 打开上一个对话", lambda: "Current message: Shared briefing" in accessibility_names())
-        xdotool("key", "slash")
-        wait_for("斜杠聚焦搜索框", lambda: "Search mail on this computer"
-                 in accessibility_names(focused=True))
-        xdotool("type", "shared")
-        wait_for("在搜索框输入时照常检索",
-                 lambda: "Search results · 2" in accessibility_names() and "Message body" not in accessibility_names())
-        xdotool("key", "Tab", "j")
-        wait_for("J 打开并聚焦第一个搜索结果", lambda: "Open message from Maya: Shared briefing"
-                 in accessibility_names(focused=True))
-        xdotool("key", "j")
-        wait_for("J 打开另一个搜索结果", lambda: "Search result: Shared review" in accessibility_names())
-        xdotool("key", "r")
-        wait_for("R 打开回复", lambda: "Message body" in accessibility_names())
-        xdotool("type", "c")
-        wait_for("正文获得焦点时照常输入 c", lambda: "<p>c</p>" in draft_html(profile))
-    for key in ("f", "c"):
-        with desktop(binary, profile):
-            wait_for("重开邮箱", lambda: "Main navigation" in accessibility_names())
-            xdotool("key", key)
-            wait_for(f"{key.upper()} 打开写信区", lambda: {"New message", "Message body"} <= accessibility_names())
-
-
-def mailbox_keys(binary, profile):
-    config = profile / "config"
-    config.mkdir(parents=True)
-    registry = config / "accounts.json"
-    profiles = []
-    for name in ("first", "second"):
-        directory = profile / name
-        directory.mkdir()
-        address = f"{name}@example.test"
-        profiles.append({"account": {"kind": "gmail", "address": address, "mock": "127.0.0.1:9:9"},
-                         "dir": str(directory)})
-    registry.write_text(json.dumps({"profiles": profiles}))
-    with desktop(binary, profile, managed=True):
-        wait_for("显示合并邮箱", lambda: "Showing: All mailboxes" in accessibility_names())
-        xdotool("key", "ctrl+2")
-        wait_for("Ctrl+2 切换到第二个邮箱",
-                 lambda: json.loads(registry.read_text()).get("hidden") == ["gmail-first@example.test"])
-        xdotool("key", "ctrl+0")
-        wait_for("Ctrl+0 恢复全部邮箱", lambda: json.loads(registry.read_text()).get("hidden") == [])
-
-
 def main():
     binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
     check_atspi = "--atspi" in sys.argv
@@ -251,9 +190,6 @@ def main():
             wait_for("鼠标滚轮向上滚动", lambda: not has_image(window))
             xdotool("click", "--repeat", "100", "5")
             wait_for("鼠标滚轮向下滚动", lambda: has_image(window))
-        if check_atspi:
-            mail_keys(binary, profile / "mail-keys")
-            mailbox_keys(binary, profile / "mailbox-keys")
 
 
 if __name__ == "__main__":

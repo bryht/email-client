@@ -54,9 +54,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: compose
+          - name: compose, keys
             run: |
               xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
+              GSETTINGS_BACKEND=memory xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- /usr/bin/python3 scripts/desktop-keys-test.py
           - name: search, timeline, selftest, links
             run: |
               xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
@@ -76,7 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-e2e
-          save-if: ${{ matrix.name == 'compose' }}
+          save-if: ${{ matrix.name == 'compose, keys' }}
       - uses: actions/cache@v4
         with:
           path: ~/.apt-cache
