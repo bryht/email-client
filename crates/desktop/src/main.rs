@@ -580,6 +580,7 @@ fn App() -> Element {
     let mut sync_request = use_signal(|| 0u64);
     tray::use_tray(
         tray::SUPPORTED && !boot.selftest,
+        boot.hidden,
         move || sync_request += 1,
         update_ready.into(),
     );

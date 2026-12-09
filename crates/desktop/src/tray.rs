@@ -3,7 +3,7 @@
 //! 更新，见 `update`）。其他平台保持关闭即退出。
 
 /// 本平台是否使用托盘（关闭窗口时隐藏而不退出）。
-pub const SUPPORTED: bool = cfg!(all(windows, feature = "webview"));
+pub const SUPPORTED: bool = cfg!(windows);
 
 /// 开机自启时传入的参数：启动后只在托盘中运行。
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -27,7 +27,6 @@ pub mod autostart {
     }
 
     /// 已登记且指向当前这份程序。
-    #[cfg(feature = "webview")]
     pub fn enabled() -> bool {
         let Ok(expected) = command() else {
             return false;
@@ -52,10 +51,10 @@ pub mod autostart {
     }
 }
 
-#[cfg(all(windows, feature = "webview"))]
+#[cfg(windows)]
 mod menu {
-    use dioxus::desktop::trayicon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-    use dioxus::desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
     pub const OPEN: &str = "open";
     pub const SYNC: &str = "sync";
@@ -172,16 +171,87 @@ mod menu {
     }
 }
 
+#[cfg(all(windows, not(feature = "webview")))]
+mod native_close {
+    use dioxus_native::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use dioxus_native::winit::window::Window;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_HIDE, SW_SHOW, ShowWindow, WM_CLOSE, WM_NCDESTROY,
+    };
+
+    pub struct CloseToTray(HWND);
+
+    fn hwnd(window: &dyn Window) -> Result<HWND, String> {
+        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let RawWindowHandle::Win32(window) = handle.as_raw() else {
+            return Err("Missing Win32 window handle".into());
+        };
+        Ok(window.hwnd.get() as HWND)
+    }
+
+    pub(crate) fn restore_visibility(window: &dyn Window) {
+        // WM_CLOSE 在 winit 之前被截获，winit 内部的可见标志可能仍为真。
+        if window.is_visible() == Some(false)
+            && let Ok(hwnd) = hwnd(window)
+        {
+            // 此调用在主窗口线程运行，HWND 来自仍被应用持有的 winit 窗口。
+            unsafe { ShowWindow(hwnd, SW_SHOW) };
+        }
+    }
+
+    impl CloseToTray {
+        pub fn install(window: &dyn Window) -> Result<Self, String> {
+            let hwnd = hwnd(window)?;
+            // 托盘和窗口都在 winit 的界面线程创建。回调只保存 HWND，无 Rust 指针跨越系统边界。
+            if unsafe { SetWindowSubclass(hwnd, Some(window_proc), 1, 0) } == 0 {
+                return Err("Cannot install the close-to-tray handler".into());
+            }
+            Ok(Self(hwnd))
+        }
+    }
+
+    impl Drop for CloseToTray {
+        fn drop(&mut self) {
+            // 用同一个回调和标识移除本次注册。窗口已销毁时，系统已移除该注册。
+            unsafe { RemoveWindowSubclass(self.0, Some(window_proc), 1) };
+        }
+    }
+
+    unsafe extern "system" fn window_proc(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        subclass: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if message == WM_CLOSE {
+            // 在 winit 生成 CloseRequested 前隐藏主窗口，让窗口继续接收托盘和单实例事件。
+            unsafe { ShowWindow(window, SW_HIDE) };
+            return 0;
+        }
+        if message == WM_NCDESTROY {
+            unsafe { RemoveWindowSubclass(window, Some(window_proc), subclass) };
+        }
+        unsafe { DefSubclassProc(window, message, wparam, lparam) }
+    }
+}
+
+#[cfg(all(windows, not(feature = "webview")))]
+pub(crate) use native_close::restore_visibility;
+
 /// 在根组件中创建托盘并处理它的事件。`on_sync` 在“立即同步”时调用；`update` 是下载好的更新。
-#[cfg(all(windows, feature = "webview"))]
+#[cfg(windows)]
 pub fn use_tray(
     enabled: bool,
+    start_hidden: bool,
     mut on_sync: impl FnMut() + 'static,
     update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
 ) {
     use crate::platform::{quit, show_window};
-    use dioxus::desktop::trayicon::menu::MenuEvent;
-    use dioxus::desktop::trayicon::{MouseButton, MouseButtonState, TrayIconEvent};
+    #[cfg(feature = "webview")]
     use dioxus::desktop::{
         WindowCloseBehaviour, use_muda_event_handler, use_tray_icon_event_handler,
         use_tray_menu_event_handler,
@@ -189,12 +259,40 @@ pub fn use_tray(
     use dioxus::prelude::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+    use tray_icon::menu::MenuEvent;
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+    struct ActiveTray {
+        menu: menu::Tray,
+        #[cfg(not(feature = "webview"))]
+        _close: native_close::CloseToTray,
+    }
+
+    #[cfg(not(feature = "webview"))]
+    let window = dioxus_native::use_window();
+    #[cfg(feature = "webview")]
+    let _ = start_hidden;
 
     let tray = use_hook(move || {
         if !enabled {
             return None;
         }
-        match menu::build(&crate::settings::Settings::load()) {
+        let open = || {
+            let menu = menu::build(&crate::settings::Settings::load())?;
+            #[cfg(not(feature = "webview"))]
+            let close = native_close::CloseToTray::install(window.as_ref())?;
+            // Blitz 初始化时需把窗口记为可见，之后才能从托盘恢复绘制。
+            #[cfg(not(feature = "webview"))]
+            if start_hidden {
+                window.set_visible(false);
+            }
+            Ok::<_, String>(ActiveTray {
+                menu,
+                #[cfg(not(feature = "webview"))]
+                _close: close,
+            })
+        };
+        match open() {
             Ok(tray) => Some(Rc::new(tray)),
             Err(e) => {
                 // 没有托盘时恢复“关闭即退出”，以免窗口隐藏后无法回来。
@@ -202,7 +300,12 @@ pub fn use_tray(
                     "{}",
                     mail_core::t!("无法创建托盘图标：{e}", "Cannot create the tray icon: {e}")
                 );
-                dioxus::desktop::window().set_close_behavior(WindowCloseBehaviour::WindowCloses);
+                #[cfg(feature = "webview")]
+                {
+                    dioxus::desktop::window()
+                        .set_close_behavior(WindowCloseBehaviour::WindowCloses);
+                    show_window();
+                }
                 None
             }
         }
@@ -213,10 +316,10 @@ pub fn use_tray(
         let ready = update.read();
         crate::lang::subscribe();
         if let Some(tray) = &shown {
-            tray.set_labels(ready.as_ref());
+            tray.menu.set_labels(ready.as_ref());
         }
     });
-    use_tray_icon_event_handler(move |event| match event {
+    let on_icon = |event: &TrayIconEvent| match event {
         TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
@@ -224,9 +327,10 @@ pub fn use_tray(
         }
         | TrayIconEvent::DoubleClick { .. } => show_window(),
         _ => {}
-    });
+    };
     let on_menu = Rc::new(RefCell::new(move |event: &MenuEvent| {
         let Some(tray) = &tray else { return };
+        let tray = &tray.menu;
         match event.id().0.as_str() {
             menu::OPEN => show_window(),
             menu::SYNC => on_sync(),
@@ -280,24 +384,61 @@ pub fn use_tray(
             }
             menu::CHECK_UPDATE => crate::update::check_now(),
             menu::QUIT => {
+                let _ = tray._icon.set_visible(false);
                 crate::update::install_on_quit();
                 quit();
             }
             _ => {}
         }
     }));
-    // 托盘菜单和窗口菜单栏共用 muda 的全局事件处理函数，而它只能设置一次（先设置的生效）。
-    // dioxus 启动时先为菜单栏设置、再为托盘设置，所以托盘菜单的点击实际以菜单栏事件送达，
-    // 只监听托盘菜单事件会什么也收不到（菜单全部点了没反应）。两种都监听：每次点击只会以
-    // 其中一种送达，不会重复处理；以后 dioxus 改正顺序也照样能用。
-    let menubar = on_menu.clone();
-    use_muda_event_handler(move |event| (menubar.borrow_mut())(event));
-    use_tray_menu_event_handler(move |event| (on_menu.borrow_mut())(event));
+    #[cfg(feature = "webview")]
+    {
+        // 两种菜单共享 muda 的全局处理函数。Dioxus 会把托盘点击通过其中一种回调送来。
+        use_tray_icon_event_handler(on_icon);
+        let menubar = on_menu.clone();
+        use_muda_event_handler(move |event| (menubar.borrow_mut())(event));
+        use_tray_menu_event_handler(move |event| (on_menu.borrow_mut())(event));
+    }
+    #[cfg(not(feature = "webview"))]
+    {
+        use futures_channel::mpsc::unbounded;
+        use futures_util::StreamExt;
+
+        enum TrayEvent {
+            Icon(TrayIconEvent),
+            Menu(MenuEvent),
+        }
+        let pending = use_hook(|| {
+            let (send, receive) = unbounded();
+            let menu = send.clone();
+            MenuEvent::set_event_handler(Some(move |event| {
+                let _ = menu.unbounded_send(TrayEvent::Menu(event));
+            }));
+            TrayIconEvent::set_event_handler(Some(move |event| {
+                let _ = send.unbounded_send(TrayEvent::Icon(event));
+            }));
+            Rc::new(RefCell::new(Some(receive)))
+        });
+        use_future(move || {
+            let on_menu = on_menu.clone();
+            let events = pending.borrow_mut().take();
+            async move {
+                let Some(mut events) = events else { return };
+                while let Some(event) = events.next().await {
+                    match event {
+                        TrayEvent::Icon(event) => on_icon(&event),
+                        TrayEvent::Menu(event) => (on_menu.borrow_mut())(&event),
+                    }
+                }
+            }
+        });
+    }
 }
 
-#[cfg(not(all(windows, feature = "webview")))]
+#[cfg(not(windows))]
 pub fn use_tray(
     _enabled: bool,
+    _start_hidden: bool,
     _on_sync: impl FnMut() + 'static,
     _update: dioxus::prelude::ReadSignal<Option<crate::update::Ready>>,
 ) {

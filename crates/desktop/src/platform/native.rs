@@ -129,8 +129,11 @@ pub fn use_mail_keys(
 pub fn show_window() {
     let window = consume_context::<Arc<dyn Window>>();
     window.set_visible(true);
+    #[cfg(windows)]
+    crate::tray::restore_visibility(window.as_ref());
     window.set_minimized(false);
     window.focus_window();
+    window.request_redraw();
 }
 
 pub fn window_visible() -> bool {

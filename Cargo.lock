@@ -3832,6 +3832,7 @@ dependencies = [
  "tauri-winrt-notification",
  "tempfile",
  "tokio",
+ "tray-icon",
  "ureq",
  "uuid",
  "webbrowser",
