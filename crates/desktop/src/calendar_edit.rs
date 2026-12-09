@@ -583,7 +583,11 @@ mod tests {
 
     #[test]
     fn timed_drafts_convert_local_time_to_utc() {
-        let mut d = Draft::new(0, None, date(2026, 12, 9), &Zoned::now());
+        let now = date(2026, 12, 8)
+            .at(14, 0, 0, 0)
+            .to_zoned(beijing())
+            .unwrap();
+        let mut d = Draft::new(0, None, date(2026, 12, 9), &now);
         d.subject = "  Review  ".into();
         d.location = " Room 4 ".into();
         let event = d.to_event(&beijing()).unwrap();

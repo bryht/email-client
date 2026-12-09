@@ -692,6 +692,7 @@ fn MailboxSession(
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
     let mut empty_shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let list_focus = use_signal(|| false);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
@@ -1643,7 +1644,8 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), contact_scroll_top, timeline_place, plain_view, on_select: move |i| { initial.set(None); reply_open.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
+            selected: selected(), contact_scroll_top, timeline_place, plain_view, list_focus,
+            on_select: move |i| { initial.set(None); reply_open.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
@@ -1715,9 +1717,13 @@ struct ReplyPanel {
 /// 切换前先保存写信框，然后打开的目标。
 #[derive(Clone, Copy)]
 enum Navigate {
-    Conversation,
+    Conversation {
+        keyboard: bool,
+    },
     Message,
-    Found,
+    Found {
+        keyboard: bool,
+    },
     /// 回复另一封邮件：它成为当前邮件，并展开回信面板。
     Reply,
 }
@@ -1747,6 +1753,7 @@ fn MailboxView(
     selected: usize,
     contact_scroll_top: Signal<f64>,
     timeline_place: Signal<inbox::TimelinePlace>,
+    mut list_focus: Signal<bool>,
     plain_view: Signal<std::collections::HashSet<MessageKey>>,
     on_select: EventHandler<usize>,
     syncing: bool,
@@ -1792,6 +1799,15 @@ fn MailboxView(
     let mut search_input = use_signal(|| 0u64);
     let mut search_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    use_effect(move || {
+        if list_focus()
+            && let Some(root) = shortcut_root.read().as_ref()
+            && platform::focus_mail_row(root)
+        {
+            list_focus.set(false);
+        }
+    });
     let focus_index = focus
         .as_ref()
         .and_then(|key| keys.iter().position(|k| k == key));
@@ -2071,9 +2087,19 @@ fn MailboxView(
                 parked.write().push(state);
             }
             match target {
-                Navigate::Conversation => on_select.call(i),
+                Navigate::Conversation { keyboard } => {
+                    on_select.call(i);
+                    if keyboard {
+                        list_focus.set(true);
+                    }
+                }
                 Navigate::Message => on_message.call(i),
-                Navigate::Found => on_found.call(i),
+                Navigate::Found { keyboard } => {
+                    on_found.call(i);
+                    if keyboard {
+                        list_focus.set(true);
+                    }
+                }
                 Navigate::Reply => on_reply.call(i),
             }
         };
@@ -2290,28 +2316,30 @@ fn MailboxView(
         }
     });
     let search_step = use_callback({
-        let outcome = search_outcome.clone();
-        let keys = keys.clone();
-        let filed = filed_items.clone();
+        let hits: Vec<_> = search_outcome
+            .as_ref()
+            .filter(|_| !platform::WEBVIEW)
+            .into_iter()
+            .flat_map(|outcome| &outcome.found)
+            .filter_map(|hit| {
+                search::Hit::resolve(&hit.key, &keys, &filed_items)
+                    .map(|target| (hit.key.clone(), target))
+            })
+            .collect();
         let focus = focus.clone();
         move |next: bool| {
-            let Some(outcome) = &outcome else { return };
-            let hits: Vec<_> = outcome
-                .found
-                .iter()
-                .filter_map(|hit| {
-                    search::Hit::resolve(&hit.key, &keys, &filed).map(|target| (&hit.key, target))
-                })
-                .collect();
             let selected = folder_pick.peek().clone().or_else(|| focus.clone());
             let selected = hits
                 .iter()
-                .position(|(key, _)| Some(*key) == selected.as_ref());
+                .position(|(key, _)| Some(key) == selected.as_ref());
             if let Some(at) = shortcuts::adjacent(selected, hits.len(), next) {
                 match &hits[at] {
-                    (_, search::Hit::Mail(index)) => navigate.call((*index, Navigate::Found)),
+                    (_, search::Hit::Mail(index)) => {
+                        navigate.call((*index, Navigate::Found { keyboard: true }))
+                    }
                     (key, search::Hit::Filed(_)) if !ai_busy() => {
-                        folder_pick.set(Some((*key).clone()))
+                        folder_pick.set(Some(key.clone()));
+                        list_focus.set(true);
                     }
                     _ => {}
                 }
@@ -2348,7 +2376,7 @@ fn MailboxView(
                             } else if !folder_mode
                                 && let Some(at) = shortcuts::adjacent(Some(selected), conversation_count, next)
                             {
-                                navigate.call((at, Navigate::Conversation));
+                                navigate.call((at, Navigate::Conversation { keyboard: true }));
                             }
                         }
                         MailAction::Mailbox(index) if mailbox_count > 1 && index <= mailbox_count => {
@@ -2425,7 +2453,7 @@ fn MailboxView(
                         marks: source_labels.clone(),
                         me: me.peek().clone(),
                         selected,
-                        on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation)); } },
+                        on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation { keyboard: false })); } },
                     }
                 } else {
                     search::Results {
@@ -2433,7 +2461,7 @@ fn MailboxView(
                         origins: origins.clone(), me: me.peek().clone(), focus: focus.clone(),
                         filed: filed_items.clone(), picked: folder_pick(), source_labels: source_labels.clone(),
                         on_open_filed: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
-                        on_open: move |i| navigate.call((i, Navigate::Found)),
+                        on_open: move |i| navigate.call((i, Navigate::Found { keyboard: false })),
                         can_search_server: all_sources.peek().iter().any(|s| s.account.is_some() && s.directory.is_some()),
                         busy: syncing || sending() || ai_busy() || new_busy(),
                         server_status,

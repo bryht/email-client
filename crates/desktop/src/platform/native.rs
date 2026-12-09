@@ -25,6 +25,25 @@ pub fn launch(app: fn() -> Element, _selftest: bool, _hidden: bool) {
 
 pub fn watch_message_links() {}
 
+pub fn focus_mail_row(root: &MountedData) -> bool {
+    use blitz_dom::{ScrollBehavior, ScrollLogicalPosition};
+    let Some(node) = root.downcast::<NodeHandle>() else {
+        return false;
+    };
+    let mut doc = node.doc_mut();
+    let Ok(Some(row)) = doc.query_selector(".conv-row.selected, .search-row.selected") else {
+        return false;
+    };
+    doc.set_focus_to(row);
+    doc.scroll_into_view(
+        row,
+        ScrollBehavior::Instant,
+        ScrollLogicalPosition::Nearest,
+        ScrollLogicalPosition::Nearest,
+    );
+    true
+}
+
 pub fn use_mail_keys(
     root: Signal<Option<std::rc::Rc<MountedData>>>,
     on_action: EventHandler<crate::shortcuts::MailAction>,
@@ -51,11 +70,7 @@ pub fn use_mail_keys(
         }
         let command = modifiers.control_key() || modifiers.meta_key();
         let action = if command && !modifiers.shift_key() {
-            let Some(number) = key
-                .as_bytes()
-                .first()
-                .filter(|n| key.len() == 1 && n.is_ascii_digit())
-            else {
+            let [number @ b'0'..=b'9'] = key.as_bytes() else {
                 return;
             };
             MailAction::Mailbox(usize::from(number - b'0'))
