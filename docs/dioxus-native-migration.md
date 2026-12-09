@@ -137,7 +137,7 @@
 
 ### 阶段 5：测试、切换与发布
 
-**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 尚未转发辅助技术发出的操作，富文本正文能否由读屏连续朗读仍需验证。
+**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序。Windows 冒烟测试运行自检并打开实际窗口，能访问任务栏时也检查关闭隐藏、再次启动恢复原窗口和后台启动。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 尚未转发辅助技术发出的操作，富文本正文能否由读屏连续朗读仍需验证。
 
 - 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
 - CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。

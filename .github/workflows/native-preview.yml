@@ -30,6 +30,9 @@ jobs:
           libwayland-dev libfontconfig1-dev libssl-dev xvfb xauth xdotool xclip imagemagick
           at-spi2-core dbus-x11 libglib2.0-bin python3-gi gir1.2-atspi-2.0
       - run: cargo build --locked -p letterdesk-desktop --no-default-features --features native
+      - name: Start preview on Windows
+        if: runner.os == 'Windows'
+        run: ./scripts/desktop-native-windows-smoke.ps1
       - name: Save preview for Windows acceptance
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
