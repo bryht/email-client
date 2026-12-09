@@ -317,34 +317,6 @@ impl TimelinePlace {
     }
 }
 
-/// 找出卡片底部已在时间线可见区域内的未读邮件（卡片带 `data-unread`），返回它们的标识。
-/// 隐藏的时间线（日历、文件夹区）没有布局，不算可见。等一帧，让刚渲染的卡片先排好版。
-///
-/// 只读卡片的位置，不为此在卡片里增删元素，也不用 IntersectionObserver（Dioxus 的 `onvisible`）：
-/// 在 WebKitGTK 中，这两种做法都会让网页进程在发信后时间线重建时中止。
-const BOTTOMS_IN_VIEW_JS: &str = r#"
-await new Promise(resolve => requestAnimationFrame(() => resolve()));
-return [...document.querySelectorAll('.timeline .msg[data-unread]')].filter(card => {
-  if (!card.dataset.unread || card.getClientRects().length === 0) return false;
-  const bottom = card.getBoundingClientRect().bottom;
-  const view = card.closest('.timeline').getBoundingClientRect();
-  return bottom >= view.top && bottom <= view.bottom + 1;
-}).map(card => card.dataset.unread);
-"#;
-
-/// 卡片 `data-unread` 中的邮件标识：`来源序号:邮件 ID`。
-fn bottom_key(key: &MessageKey) -> String {
-    format!("{}:{}", key.source, key.id)
-}
-
-fn parse_bottom_key(text: &str) -> Option<MessageKey> {
-    let (source, id) = text.split_once(':')?;
-    Some(MessageKey {
-        source: source.parse().ok()?,
-        id: id.to_owned(),
-    })
-}
-
 /// 点击邮件正文（iframe）时，外层页面收不到点击事件，只能看到焦点落进了那个 iframe：
 /// 读 `document.activeElement`，换到别的邮件时就像点了那封邮件一样（由卡片的 `onclick` 处理）。
 /// 页面失去焦点（第一次点进 iframe）时立刻检查，邮件之间切换时没有任何事件，靠定时检查补上。
@@ -422,6 +394,10 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
+/// 找出卡片底部已在时间线可见区域内的未读邮件。隐藏的时间线（日历、文件夹区）高度为零，不算可见。
+///
+/// 两个前端都只读卡片位置，不为此在卡片里增删元素，也不用 IntersectionObserver（Dioxus 的 `onvisible`）：
+/// 在 WebKitGTK 中，这两种做法都会让网页进程在发信后时间线重建时中止。
 async fn visible_bottoms(
     view: Option<Rc<MountedData>>,
     cards: Vec<(MessageKey, Rc<MountedData>)>,
@@ -498,29 +474,19 @@ pub fn Timeline(props: TimelineProps) -> Element {
         let to_check = to_check.clone();
         spawn(async move {
             loop {
-                let found = if crate::platform::WEBVIEW {
-                    document::eval(BOTTOMS_IN_VIEW_JS)
-                        .join::<Vec<String>>()
-                        .await
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|k| parse_bottom_key(k))
-                        .collect()
-                } else {
-                    // onmounted 之后等排版完成，避免把初始高度为零的卡片算成可见。
-                    tokio::time::sleep(std::time::Duration::from_millis(32)).await;
-                    let view = viewport.peek().clone();
-                    let entries = to_check
-                        .iter()
-                        .filter_map(|key| {
-                            cards
-                                .peek()
-                                .get(key)
-                                .map(|node| (key.clone(), node.clone()))
-                        })
-                        .collect();
-                    visible_bottoms(view, entries).await
-                };
+                // onmounted 之后等排版完成，避免把初始高度为零的卡片算成可见。
+                tokio::time::sleep(std::time::Duration::from_millis(32)).await;
+                let view = viewport.peek().clone();
+                let entries = to_check
+                    .iter()
+                    .filter_map(|key| {
+                        cards
+                            .peek()
+                            .get(key)
+                            .map(|node| (key.clone(), node.clone()))
+                    })
+                    .collect();
+                let found = visible_bottoms(view, entries).await;
                 for key in found {
                     place.write().saw_bottom(conversation.clone(), key);
                 }
@@ -574,7 +540,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
             onmounted: {
                 let conversation = conversation_key.clone();
                 move |event: MountedEvent| {
-                    if !crate::platform::WEBVIEW { viewport.set(Some(event.data())); }
+                    viewport.set(Some(event.data()));
                     let top = place.write().enter(conversation.clone());
                     let conversation = conversation.clone();
                     async move {
@@ -639,9 +605,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 只有收件箱中的来信有已读状态；自己发出的邮件不能标为未读。
                     let can_unread = props.can_mark_read && !unread && !mine && key.is_some();
                     let read_disabled = props.disabled || props.read_busy;
-                    // 未读且能标为已读的卡片带上标识，卡片底部滚入可见区域时自动标为已读。
-                    // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
-                    let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
                     let card_key = key.clone();
                     let unread_key = key.clone();
                     let attachment_key = key.clone();
@@ -663,9 +626,8 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             div { class: "{class}",
                                 onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
-                                "data-unread": "{bottom}",
                                 onmounted: move |event| {
-                                    if !crate::platform::WEBVIEW && let Some(key) = card_key.clone() {
+                                    if let Some(key) = card_key.clone() {
                                         cards.write().insert(key, event.data());
                                     }
                                 },
@@ -957,16 +919,6 @@ mod tests {
         assert!(!place.has_seen());
         place.saw_bottom(key("a"), one.clone());
         assert_eq!(place.take_seen(), Some(one));
-    }
-
-    #[test]
-    fn bottom_keys_round_trip() {
-        let key = MessageKey {
-            source: 2,
-            id: "gm-1:2:3".into(),
-        };
-        assert_eq!(parse_bottom_key(&bottom_key(&key)), Some(key));
-        assert_eq!(parse_bottom_key("x:1"), None);
     }
 
     #[test]

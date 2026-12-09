@@ -301,7 +301,8 @@ def run(root):
             type_into("entry", "To", "erin@example.com")
             type_into("entry", "Subject", "Kickoff")
             type_into("entry|text", "Message body", "See you Monday.")
-            press("Send")
+            # 焦点在正文中时 Ctrl+Enter 发送新邮件。
+            command("xdotool", "key", "ctrl+Return")
             wait_for("第二封新邮件发出", lambda: sent("Kickoff") is not None)
             assert "See you Monday." in sent("Kickoff").get_body(preferencelist=("plain",)).get_content()
             wait_for("草稿全部清理", lambda: not new_drafts(mail))
@@ -361,11 +362,14 @@ def run(root):
             press("Open conversation with Maya Patel")
             control("heading|static", "Reply to Maya Patel")
             wait_for("回来时写到一半的回信还在", lambda: "Replying to the earlier note." in editor_text())
-            press("Send")
+            # 在回信正文中补一句，用 Ctrl+Enter 发送。
+            type_into("entry|text", "Message body", " Thanks.")
+            command("xdotool", "key", "ctrl+Return")
             wait_for("回复较早的邮件", lambda: sent("Re: Pilot meeting") is not None)
             message = sent("Re: Pilot meeting")
             assert message["In-Reply-To"] == "<maya-2@example.com>", message["In-Reply-To"]
             assert [a.addr_spec for a in message["To"].addresses] == ["maya@example.com"], message["To"]
+            assert "Replying to the earlier note. Thanks." in message.get_body(preferencelist=("plain",)).get_content()
             assert [a.addr_spec for a in message["Cc"].addresses] == ["alex@example.com"], message["Cc"]
             assert "Replying to the earlier note." in message.get_body(preferencelist=("plain",)).get_content()
 

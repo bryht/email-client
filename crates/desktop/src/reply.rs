@@ -319,7 +319,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let disabled = busy() || props.syncing || !sender_available;
     let on_send = use_callback(move |()| send());
     let send_key = move |event: KeyboardEvent| {
-        if !disabled && crate::shortcuts::native_send(&event) {
+        if !disabled && crate::shortcuts::send_shortcut(&event) {
             event.prevent_default();
             event.stop_propagation();
             on_send.call(());
@@ -331,11 +331,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
             RecipientFields { key: "{recipients_revision}", to, cc, disabled: busy() }
         }
-        if crate::platform::WEBVIEW {
-            {props.children}
-        } else {
-            div { style: "display:contents", onkeydown: send_key, {props.children} }
-        }
+        div { style: "display:contents", onkeydown: send_key, {props.children} }
         SendRow {
             disabled,
             busy: busy(),
@@ -380,7 +376,6 @@ pub fn SendRow(
         div { class: "send-row",
             button {
                 class: "primary",
-                "data-send": "",
                 disabled,
                 aria_label: if busy { tr("发送中…", "Sending…") } else { tr("发送", "Send") },
                 title: if !has_account { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() }

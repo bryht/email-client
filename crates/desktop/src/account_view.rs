@@ -91,7 +91,7 @@ pub struct ViewSwitcherProps {
 }
 
 /// 邮件栏顶部的邮箱切换器：点邮箱名只看这个邮箱，勾选框可同时看几个。
-/// 快捷键 Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（见 `SHORTCUTS_JS`）。
+/// 快捷键 Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（见 `shortcuts::mail_action`）。
 #[component]
 pub fn ViewSwitcher(props: ViewSwitcherProps) -> Element {
     let local = use_signal(|| false);

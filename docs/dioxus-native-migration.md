@@ -37,7 +37,7 @@
 | 已读判定 | `inbox.rs` `BOTTOMS_IN_VIEW_JS` | JS 读卡片位置，判断底部是否滚进可见区 |
 | 保持滚动位置 | `inbox.rs` `KEEP_SCROLL_JS` | MutationObserver 在绘制前恢复 `scrollTop` |
 | 滚到搜索命中的邮件 | `inbox.rs` | JS `scrollIntoView` |
-| 键盘快捷键 | `main.rs` `SHORTCUTS_JS`、`shortcuts.rs` | 全局 `keydown` 监听，转成点击已有按钮 |
+| 键盘快捷键 | `main.rs` `SHORTCUTS_JS`、`shortcuts.rs` | 全局 `keydown` 监听，转成点击已有按钮（已改为 Rust，见阶段 1） |
 | 对话框 | `newmsg.rs` | `<dialog>.showModal()` / `.close()` |
 | 聚焦、填值、等待 | `newmsg.rs`、`reply.rs`、`ai_panel.rs` | JS `focus()`、给输入框赋值、`setTimeout` 等待 |
 | 窗口与托盘 | `main.rs`、`tray.rs`、`instance.rs` | `dioxus::desktop` 的 `WindowBuilder`、`Config`、关闭时隐藏到托盘、`trayicon` |
@@ -94,7 +94,12 @@
 
 **完成标准：** 除 `composer.rs`、`selftest.rs` 和来信 iframe 相关外，代码里没有 `document::eval`；CI 全绿。
 
-**当前进度。** 草稿删除确认、收件人聚焦和字段更新、搜索结果滚动、AI 面板等待已切到 Rust。Native 的已读判断使用卡片和时间线的挂载位置。Native 的搜索、对话和搜索结果导航、写信、回复、转发及邮箱切换快捷键调用现有 Rust 操作。WebView 的全局快捷键、已读判断和滚动位置恢复仍使用现有脚本。
+**当前进度。** 草稿删除确认、收件人聚焦和字段更新、搜索结果滚动、AI 面板等待已切到 Rust。
+
+- **快捷键。** 两个前端共用 `shortcuts::mail_action` 和同一组 Rust 操作（搜索、对话和搜索结果导航、写信、回复、转发、邮箱切换），不再点击界面上的按钮。Native 从 winit 窗口事件取按键。WebView 保留一个只转发按键的全局 `keydown` 监听（`platform/webview.rs`）：焦点落在 `body` 上（例如刚点过的按钮已被移除）时，rsx 元素收不到按键；监听还要同步阻止 Ctrl+0 等按键的默认行为。J / K 也在文件夹区的邮件列表中切换（原脚本支持，Native 原先没有），之后由 Rust 把焦点移到选中的一行。Ctrl/⌘+Enter 由回信面板和新邮件面板的 `onkeydown` 处理，两个前端相同。
+- **已读判断。** 两个前端都用卡片和时间线的挂载位置（`get_client_rect`）在 Rust 中判断，删掉了 `BOTTOMS_IN_VIEW_JS`。
+- **仍用脚本。** WebView 的滚动位置恢复（`KEEP_SCROLL_JS`）保留：`onmounted` 要隔一次往返才滚动，联系人列表重建时会先画出顶端再跳回。来信 iframe 的焦点检测（`FRAME_FOCUS_JS`）随 iframe 一起在切换后删除。
+- **验收。** `scripts/desktop-keys-test.py` 在两个前端的 CI 中检查上述快捷键；`desktop-compose-test.py` 用 Ctrl+Enter 发出一封新邮件和一封回信。
 
 **Linux 回归。** WebView 已通过写信、搜索、时间线、联系人列表、附件、账号、发送、链接和 `--selftest`。首次发送验收发现快速输入抄送地址会丢字符。回信改为由 Rust 记录输入，只在恢复或清空草稿时重建收件人控件。修复后，写信、重启恢复草稿与发送均通过复测。全仓 Clippy 通过，`cargo test --workspace` 的 259 项测试通过。
 
