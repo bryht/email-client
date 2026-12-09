@@ -167,6 +167,8 @@ parley 面向日常处理英文邮件的人。打开应用，用户可以按人�
 
 **整体里程碑。** Dioxus 界面原型（Rust 自研富文本编辑器、HTML 邮件隔离）→ 收信与按人浏览 → 发信与草稿同步 → 多账号、日历、签名、通知与托盘 → 签名安装包与发布。
 
+**拼写检查（2026-12-09 决定）。** WebView 版的写信框使用 WebView2 自带的拼写检查。迁移到 Dioxus Native（见 [docs/dioxus-native-migration.md](dioxus-native-migration.md)）后，Native 版暂不提供拼写检查，也不接入 Windows 的 `ISpellChecker`。以后根据用户反馈再评估。
+
 **待定事项。**
 
 - CLA 协议文本（启用前需法律审阅）。
