@@ -1144,7 +1144,11 @@ impl<'doc> DocumentMutator<'doc> {
         }
 
         for id in self.form_nodes.drain() {
-            self.doc.reset_form_owner(id);
+            // Patch: a control can be created and removed again before the flush; upstream
+            // indexed the removed node and panicked ("invalid SlotMap key used").
+            if self.doc.get_node(id).is_some() {
+                self.doc.reset_form_owner(id);
+            }
         }
 
         #[cfg(feature = "autofocus")]

@@ -1,14 +1,56 @@
 use crate::{
     BaseDocument, ElementData, Node as BlitzDomNode, NodeData, NodeId as BlitzDomNodeId, local_name,
 };
-use accesskit::{Node as AccessKitNode, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Affine, Node as AccessKitNode, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate, Vec2,
+};
 use style::properties::longhands::visibility;
 use stylo_taffy::CopyStyleGetters;
 
+/// Bit set in the low half of an AccessKit id for the text run that carries the
+/// current value of a text input (inputs have no DOM text node of their own).
+const VALUE_RUN: u64 = 1 << 31;
+
 impl BaseDocument {
     pub fn build_accessibility_tree(&self) -> TreeUpdate {
-        let mut nodes = std::collections::HashMap::new();
         let mut window = AccessKitNode::new(Role::Window);
+        // Bounds are in CSS pixels; the platform adapters expect physical pixels.
+        let scale = self.viewport.scale() as f64;
+        if scale != 1.0 {
+            window.set_transform(Affine::scale(scale));
+        }
+        let mut nodes = Vec::new();
+        self.push_accessibility_nodes(0, Vec2::ZERO, &mut window, &mut nodes);
+        nodes.push((NodeId(u64::MAX), window));
+
+        // A focused node can be left out of the tree (hidden, or removed but not yet blurred);
+        // AccessKit panics when the focus names a node it was not given, so fall back to the window.
+        let focus = self
+            .focus_node_id
+            .map(|id| accessibility_id(0, id))
+            .filter(|focus| nodes.iter().any(|(id, _)| id == focus))
+            .unwrap_or(NodeId(u64::MAX));
+        let tree = TreeInfo::new(NodeId(u64::MAX));
+        TreeUpdate {
+            tree_id: TreeId::ROOT,
+            nodes,
+            tree: Some(tree),
+            focus,
+        }
+    }
+
+    /// Adds this document's nodes to `out`, attaching its root to `root_parent`.
+    ///
+    /// `ns` keeps the ids of a sub-document apart from those of the document hosting it, and
+    /// `origin` is the position of the document's viewport within the top-level viewport.
+    fn push_accessibility_nodes(
+        &self,
+        ns: u64,
+        origin: Vec2,
+        root_parent: &mut AccessKitNode,
+        out: &mut Vec<(NodeId, AccessKitNode)>,
+    ) {
+        let mut nodes = std::collections::HashMap::new();
         let mut hidden_nodes = std::collections::HashSet::new();
         let mut labelled_by_nodes = Vec::new();
         let mut described_by_nodes = Vec::new();
@@ -27,8 +69,8 @@ impl BaseDocument {
                 .parent
                 .and_then(|parent_id| nodes.get_mut(&parent_id))
                 .map(|(_, parent)| parent)
-                .unwrap_or(&mut window);
-            let (id, builder) = self.build_accessibility_node(node, parent);
+                .unwrap_or(&mut *root_parent);
+            let (id, builder) = self.build_accessibility_node(node, parent, ns, origin, out);
 
             if node.attr(local_name!("aria-labelledby")).is_some() {
                 labelled_by_nodes.push(node_id);
@@ -55,7 +97,7 @@ impl BaseDocument {
                     has_target = true;
                 }
                 if target == node_id || nodes.contains_key(&target) {
-                    builder.push_labelled_by(NodeId(target.as_u64()));
+                    builder.push_labelled_by(accessibility_id(ns, target));
                 }
                 self.nodes[target].write_text_alternative(&mut label);
                 label.break_word();
@@ -75,25 +117,73 @@ impl BaseDocument {
             };
             for target in self.referenced_dom_ids_to_node_ids(id_refs) {
                 if target == node_id || nodes.contains_key(&target) {
-                    builder.push_described_by(NodeId(target.as_u64()));
+                    builder.push_described_by(accessibility_id(ns, target));
                 }
             }
             nodes.insert(node_id, (id, builder));
         }
 
-        let mut nodes: Vec<_> = nodes
-            .into_iter()
-            .map(|(_, (id, node))| (id, node))
-            .collect();
-        nodes.push((NodeId(u64::MAX), window));
-
-        let tree = TreeInfo::new(NodeId(u64::MAX));
-        TreeUpdate {
-            tree_id: TreeId::ROOT,
-            nodes,
-            tree: Some(tree),
-            focus: NodeId(self.focus_node_id.map(|id| id.as_u64()).unwrap_or(u64::MAX)),
+        // Sub-documents (e.g. `<iframe>`s and custom embedded documents) are separate
+        // documents: hang their trees under the element that hosts them.
+        let mut hosts: Vec<_> = self.sub_document_nodes.iter().copied().collect();
+        hosts.sort_unstable();
+        for host_id in hosts {
+            let Some((id, mut builder)) = nodes.remove(&host_id) else {
+                continue;
+            };
+            let host = &self.nodes[host_id];
+            if let (Some(sub_doc), Some(rect)) =
+                (host.subdoc(), self.get_client_bounding_rect(host_id))
+            {
+                let layout = host.final_layout();
+                let content = Vec2::new(
+                    rect.x + (layout.border.left + layout.padding.left) as f64,
+                    rect.y + (layout.border.top + layout.padding.top) as f64,
+                );
+                let child_ns = (((ns >> 32)
+                    .wrapping_mul(31)
+                    .wrapping_add(host_id.as_u64() + 1))
+                    & 0x7fff_ffff)
+                    << 32;
+                sub_doc.inner().push_accessibility_nodes(
+                    child_ns,
+                    origin + content,
+                    &mut builder,
+                    out,
+                );
+            }
+            nodes.insert(host_id, (id, builder));
         }
+
+        out.extend(nodes.into_values());
+    }
+
+    /// The `<label>` that labels a form control: the one naming it with `for`, else the
+    /// nearest ancestor `<label>`.
+    fn label_for(&self, node: &BlitzDomNode) -> Option<&BlitzDomNode> {
+        if let Some(id) = node.attr(local_name!("id")) {
+            let by_for = self.nodes.iter().find(|(_, candidate)| {
+                candidate
+                    .data
+                    .is_element_with_tag_name(&local_name!("label"))
+                    && candidate.attr(local_name!("for")) == Some(id)
+            });
+            if let Some((_, label)) = by_for {
+                return Some(label);
+            }
+        }
+        let mut ancestor = node.parent;
+        while let Some(id) = ancestor {
+            let candidate = &self.nodes[id];
+            if candidate
+                .data
+                .is_element_with_tag_name(&local_name!("label"))
+            {
+                return Some(candidate);
+            }
+            ancestor = candidate.parent;
+        }
+        None
     }
 
     fn referenced_dom_ids_to_node_ids<'a>(
@@ -109,12 +199,20 @@ impl BaseDocument {
         &self,
         node: &BlitzDomNode,
         parent: &mut AccessKitNode,
+        ns: u64,
+        origin: Vec2,
+        out: &mut Vec<(NodeId, AccessKitNode)>,
     ) -> (NodeId, AccessKitNode) {
-        let id = NodeId(node.id.as_u64());
+        let id = accessibility_id(ns, node.id);
 
         let mut builder = AccessKitNode::default();
         if node.parent.is_none() {
-            builder.set_role(Role::Window)
+            // The root of a sub-document sits inside an element of the hosting document.
+            builder.set_role(if ns == 0 {
+                Role::Window
+            } else {
+                Role::GenericContainer
+            })
         } else if let Some(element_data) = node.element_data() {
             let name = element_data.name.local.to_string();
             let role_attr = element_data.attr(local_name!("role"));
@@ -139,7 +237,12 @@ impl BaseDocument {
                 builder.set_expanded(aria_expanded);
             }
 
-            if element_data.attr(local_name!("aria-disabled")) == Some("true") {
+            // 补丁：表单控件的 HTML disabled 属性同样要报告为不可用。
+            let disabled_control = matches!(
+                element_data.name.local.as_ref(),
+                "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option"
+            ) && element_data.attr(local_name!("disabled")).is_some();
+            if disabled_control || element_data.attr(local_name!("aria-disabled")) == Some("true") {
                 builder.set_disabled();
             }
 
@@ -151,6 +254,27 @@ impl BaseDocument {
 
             if let Some(aria_label) = element_data.attr(local_name!("aria-label")) {
                 builder.set_label(aria_label);
+            } else if is_labelable(&name)
+                && let Some(label) = self.label_for(node)
+            {
+                // https://html.spec.whatwg.org/multipage/forms.html#the-label-element
+                let mut text = FlatText::default();
+                label.write_label_text(&mut text);
+                if !text.text.is_empty() {
+                    builder.set_label(text.text);
+                }
+            } else if name_from_content(role) {
+                // https://www.w3.org/TR/accname-1.2/#comp_name_from_content
+                let mut content = FlatText::default();
+                node.write_flat_text_content(&mut content);
+                if !content.text.is_empty() {
+                    builder.set_label(content.text);
+                }
+            }
+            if role == Role::Link
+                && let Some(href) = element_data.attr(local_name!("href"))
+            {
+                builder.set_url(href);
             }
             if let Some(aria_description) = element_data.attr(local_name!("aria-description")) {
                 builder.set_description(aria_description);
@@ -169,9 +293,33 @@ impl BaseDocument {
             }
 
             builder.set_html_tag(name);
+
+            if let Some(rect) = self.get_client_bounding_rect(node.id) {
+                builder.set_bounds(Rect::new(
+                    origin.x + rect.x,
+                    origin.y + rect.y,
+                    origin.x + rect.x + rect.width,
+                    origin.y + rect.y + rect.height,
+                ));
+            }
+
+            // A text input's value lives in its editor rather than in a text node: expose it
+            // as a text run so that assistive technology can read it.
+            if let Some(input) = element_data.text_input_data() {
+                let value = input.editor.text().to_string();
+                let run_id = NodeId(id.0 | VALUE_RUN);
+                let mut run = AccessKitNode::new(Role::TextRun);
+                run.set_character_lengths(character_lengths(&value));
+                run.set_value(value.as_str());
+                builder.set_value(value);
+                builder.push_child(run_id);
+                out.push((run_id, run));
+            }
         } else if node.is_text_node() {
+            let text = node.text_content();
             builder.set_role(Role::TextRun);
-            builder.set_value(node.text_content());
+            builder.set_character_lengths(character_lengths(&text));
+            builder.set_value(text);
             parent.push_labelled_by(id)
         }
 
@@ -179,6 +327,46 @@ impl BaseDocument {
 
         (id, builder)
     }
+}
+
+/// Elements that a `<label>` can name.
+fn is_labelable(name: &str) -> bool {
+    matches!(
+        name,
+        "input" | "select" | "textarea" | "meter" | "output" | "progress"
+    )
+}
+
+/// Roles whose accessible name may come from their content, when no `aria-label` names them.
+fn name_from_content(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::Cell
+            | Role::CheckBox
+            | Role::ColumnHeader
+            | Role::DisclosureTriangle
+            | Role::Heading
+            | Role::Link
+            | Role::ListBoxOption
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::RadioButton
+            | Role::RowHeader
+            | Role::Tab
+            | Role::Tooltip
+            | Role::TreeItem
+    )
+}
+
+fn accessibility_id(ns: u64, node_id: BlitzDomNodeId) -> NodeId {
+    NodeId(ns | node_id.as_u64())
+}
+
+/// UTF-8 length of each character, as AccessKit text runs describe their text.
+fn character_lengths(text: &str) -> Vec<u8> {
+    text.chars().map(|c| c.len_utf8() as u8).collect()
 }
 
 impl BlitzDomNode {
@@ -204,6 +392,20 @@ impl BlitzDomNode {
         {
             Some(aria_label) => out.push(aria_label),
             None => self.write_flat_text_content(out),
+        }
+    }
+
+    /// A label's text without the content of the form controls inside it.
+    fn write_label_text(&self, out: &mut FlatText) {
+        match &self.data {
+            NodeData::Text(data) => out.push(&data.content),
+            NodeData::Element(element) if is_labelable(&element.name.local) => {}
+            NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
+                for &child_id in &self.children {
+                    self.with(child_id).write_label_text(out);
+                }
+            }
+            _ => {}
         }
     }
 

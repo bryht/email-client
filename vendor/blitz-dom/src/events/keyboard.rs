@@ -58,6 +58,20 @@ pub(crate) fn handle_key_or_input_event(
             return;
         }
 
+        // Patch: keyboard activation. Enter on a focused button or link, and Space on a focused
+        // button, checkbox or radio button, clicks it as a browser would.
+        if let KeyboardOrTextInputEvent::KeyPress(key_event) = &event
+            && key_event.state.is_pressed()
+            && !key_event.is_auto_repeating
+            && !key_event
+                .modifiers
+                .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+            && activates_on_key(&doc.nodes[node_id], &key_event.key)
+        {
+            doc.queue_ua_event(node_id, DomEventData::Click(keyboard_click(key_event)));
+            return;
+        }
+
         let node = &mut doc.nodes[node_id];
         let Some(element_data) = node.element_data_mut() else {
             return;
@@ -155,4 +169,51 @@ fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
     }
 
     doc.submit_form(*form_owner_id, *form_owner_id);
+}
+
+/// Patch: whether `key` activates the focused `node` (see `handle_key_or_input_event`).
+fn activates_on_key(node: &crate::Node, key: &Key) -> bool {
+    let Some(element) = node.element_data() else {
+        return false;
+    };
+    if element.attr(local_name!("disabled")).is_some() {
+        return false;
+    }
+    let enter = *key == Key::Named(NamedKey::Enter);
+    let space = matches!(key, Key::Character(c) if c == " ");
+    match element.name.local.as_ref() {
+        "button" | "summary" => enter || space,
+        "a" => enter && element.attr(local_name!("href")).is_some(),
+        "input" => match element.attr(local_name!("type")) {
+            Some("button" | "submit" | "reset") => enter || space,
+            Some("checkbox" | "radio") => space,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Patch: the click a keyboard activation dispatches. It has no pointer position.
+fn keyboard_click(key_event: &BlitzKeyEvent) -> blitz_traits::events::BlitzPointerEvent {
+    use blitz_traits::events::{
+        BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
+    };
+    BlitzPointerEvent {
+        id: BlitzPointerId::MOUSE,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: 0.0,
+            page_y: 0.0,
+            screen_x: 0.0,
+            screen_y: 0.0,
+            client_x: 0.0,
+            client_y: 0.0,
+        },
+        button: MouseEventButton::Main,
+        buttons: MouseEventButtons::empty(),
+        mods: key_event.modifiers,
+        details: Default::default(),
+        element: Default::default(),
+        active_pointers: Default::default(),
+    }
 }
