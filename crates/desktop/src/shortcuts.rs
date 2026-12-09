@@ -5,6 +5,44 @@
 use crate::lang::tr;
 use dioxus::prelude::*;
 
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "webview", allow(dead_code))]
+pub enum MailAction {
+    Search,
+    Previous,
+    Next,
+    Compose,
+    Reply,
+    Forward,
+    Mailbox(usize),
+}
+
+#[component]
+pub fn MailBindings(
+    root: Signal<Option<std::rc::Rc<MountedData>>>,
+    on_action: EventHandler<MailAction>,
+) -> Element {
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    crate::platform::use_mail_keys(root, on_action);
+    #[cfg(feature = "webview")]
+    let _ = (root, on_action);
+    VNode::empty()
+}
+
+pub fn adjacent(selected: Option<usize>, count: usize, next: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let target = selected.map_or(0, |at| {
+        if next {
+            (at + 1).min(count - 1)
+        } else {
+            at.saturating_sub(1)
+        }
+    });
+    (selected != Some(target)).then_some(target)
+}
+
 pub fn native_send(event: &KeyboardEvent) -> bool {
     !crate::platform::WEBVIEW
         && !event.is_composing()

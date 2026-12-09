@@ -672,7 +672,7 @@ fn MailboxSession(
     let marks = use_signal(|| Mark::for_profiles(&profiles));
     // 邮件列表、搜索、文件夹区和日历显示哪些账号。隐藏的账号照常同步和通知新邮件。
     let mut shown = use_signal(|| initial_shown);
-    let view_menu = use_signal(|| false);
+    let mut view_menu = use_signal(|| false);
     let mut sync_status = use_signal(|| None::<String>);
     // 各邮箱的邮件用 `Arc` 共享：同步线程拿到的是当前邮件的快照（复制指针），在后台比较有没有变化。
     let mut filed = use_signal(Vec::<Arc<FiledBatch>>::new);
@@ -691,6 +691,7 @@ fn MailboxSession(
     let filed_items = use_memo(move || folders::collect(&filed.read(), &shown.read()));
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
+    let mut empty_shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
@@ -1525,9 +1526,44 @@ fn MailboxSession(
             .as_ref()
             .map(|a| a.address().to_owned());
         let busy = syncing() || new_busy();
+        let next_view = move |next: Vec<bool>| {
+            if new_busy() {
+                return;
+            }
+            if syncing() {
+                change_view.call(next);
+                return;
+            }
+            spawn(async move {
+                if save_empty_editor(false).await {
+                    change_view.call(next);
+                }
+            });
+        };
+        let mut compose_new = move |()| {
+            if !busy && compose.peek().is_none() {
+                empty_compose(Default::default());
+            }
+        };
+        let count = source_labels.len();
         return rsx! {
             style { {STYLE} }
             div { class: "app empty-mailbox",
+                onmounted: move |event| empty_shortcut_root.set(Some(event.data())),
+                shortcuts::MailBindings {
+                    root: empty_shortcut_root,
+                    on_action: move |action| {
+                        if calendar_open() || dialog.peek().is_some() { return; }
+                        match action {
+                            shortcuts::MailAction::Compose => compose_new(()),
+                            shortcuts::MailAction::Mailbox(index) if count > 1 && index <= count => {
+                                view_menu.set(false);
+                                next_view(if index == 0 { vec![true; count] } else { account_view::only(count, index - 1) });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 MailRail { calendar_open, busy, selftest: false,
                     on_settings: move |_| {
                         if busy { settings_window::open(dialog, None, false); return; }
@@ -1545,20 +1581,14 @@ fn MailboxSession(
                         account: account_label.clone(),
                         marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
                         view_disabled: new_busy(),
-                        on_view: move |next| {
-                            // 同步中写信框已保存并锁定，直接切换。
-                            if syncing() { change_view.call(next); return; }
-                            spawn(async move {
-                                if save_empty_editor(false).await { change_view.call(next); }
-                            });
-                        },
+                        on_view: next_view,
                         syncing: syncing(),
                         can_sync,
                         sync_disabled: busy,
                         on_sync: move |_| empty_sync.call(LoginMode::Interactive),
                         show_compose: true,
                         compose_disabled: busy || panel.is_some(),
-                        on_compose: move |_| if compose.peek().is_none() { empty_compose(Default::default()); },
+                        on_compose: compose_new,
                     }
                     if let Some(folder) = folder_view() {
                         folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: collection.peek().me.clone(),
@@ -1751,7 +1781,7 @@ fn MailboxView(
     unread_counts: Vec<usize>,
     /// 切换显示的邮箱；调用前先保存写信框。
     on_view: EventHandler<Vec<bool>>,
-    view_menu: Signal<bool>,
+    mut view_menu: Signal<bool>,
     on_restore: EventHandler<MessageKey>,
     mut calendar_open: Signal<bool>,
     calendar_revision: u64,
@@ -1760,6 +1790,8 @@ fn MailboxView(
     let session = use_signal(|| source);
     let all_sources = use_signal(|| sources);
     let mut search_input = use_signal(|| 0u64);
+    let mut search_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let focus_index = focus
         .as_ref()
         .and_then(|key| keys.iter().position(|k| k == key));
@@ -2186,6 +2218,108 @@ fn MailboxView(
             }
         });
     let new_open = new_panel.is_some();
+    let next_view = use_callback(move |next: Vec<bool>| {
+        if sending() || ai_busy() || new_busy() {
+            return;
+        }
+        // 同步中写信框已保存并锁定，直接切换。
+        if syncing {
+            on_view.call(next);
+            return;
+        }
+        spawn(async move {
+            if save_editors(false).await {
+                on_view.call(next);
+            } else {
+                save_error.set(Some(
+                    tr(
+                        "保存当前草稿失败，未切换邮箱",
+                        "Could not save the current draft, so the mailbox view was not changed",
+                    )
+                    .into(),
+                ));
+            }
+        });
+    });
+    let compose_new = use_callback(move |()| {
+        if args.selftest
+            || syncing
+            || sending()
+            || ai_busy()
+            || new_busy()
+            || compose.peek().is_some()
+        {
+            return;
+        }
+        spawn(async move {
+            if save_editors(false).await {
+                open_new(Default::default(), None);
+            } else {
+                save_error.set(Some(
+                    tr(
+                        "保存当前回信失败，请重试",
+                        "Could not save the current reply. Please try again",
+                    )
+                    .into(),
+                ));
+            }
+        });
+    });
+    let forward = use_callback({
+        let emails = emails.clone();
+        let keys = keys.clone();
+        move |i: usize| {
+            if sending() || syncing || ai_busy() || new_busy() {
+                return;
+            }
+            let draft = newmsg::forward_draft(&emails[i], &keys[i].id);
+            let source = keys[i].source;
+            spawn(async move {
+                if save_editors(false).await {
+                    open_new(draft, Some(source));
+                } else {
+                    save_error.set(Some(
+                        tr(
+                            "保存当前草稿失败，未能打开转发",
+                            "Could not save the current draft, so forwarding was not opened",
+                        )
+                        .into(),
+                    ));
+                }
+            });
+        }
+    });
+    let search_step = use_callback({
+        let outcome = search_outcome.clone();
+        let keys = keys.clone();
+        let filed = filed_items.clone();
+        let focus = focus.clone();
+        move |next: bool| {
+            let Some(outcome) = &outcome else { return };
+            let hits: Vec<_> = outcome
+                .found
+                .iter()
+                .filter_map(|hit| {
+                    search::Hit::resolve(&hit.key, &keys, &filed).map(|target| (&hit.key, target))
+                })
+                .collect();
+            let selected = folder_pick.peek().clone().or_else(|| focus.clone());
+            let selected = hits
+                .iter()
+                .position(|(key, _)| Some(*key) == selected.as_ref());
+            if let Some(at) = shortcuts::adjacent(selected, hits.len(), next) {
+                match &hits[at] {
+                    (_, search::Hit::Mail(index)) => navigate.call((*index, Navigate::Found)),
+                    (key, search::Hit::Filed(_)) if !ai_busy() => {
+                        folder_pick.set(Some((*key).clone()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    let mailbox_count = source_labels.len();
+    let conversation_count = conversations.len();
     let account_label = session
         .peek()
         .account
@@ -2194,6 +2328,37 @@ fn MailboxView(
     rsx! {
         style { {STYLE} }
         div { class: "app",
+            onmounted: move |event| shortcut_root.set(Some(event.data())),
+            shortcuts::MailBindings {
+                root: shortcut_root,
+                on_action: move |action| {
+                    use shortcuts::MailAction;
+                    if calendar_open() || dialog.peek().is_some() { return; }
+                    match action {
+                        MailAction::Search => if let Some(target) = search_target.peek().clone() {
+                            spawn(async move { let _ = target.set_focus(true).await; });
+                        },
+                        MailAction::Compose => compose_new.call(()),
+                        MailAction::Reply if !folder_mode && !sending() && !syncing && !ai_busy() => open_reply.call(active),
+                        MailAction::Forward if !folder_mode => forward.call(active),
+                        MailAction::Previous | MailAction::Next => {
+                            let next = matches!(action, MailAction::Next);
+                            if !search_query.peek().trim().is_empty() && folder_view.peek().is_none() {
+                                search_step.call(next);
+                            } else if !folder_mode
+                                && let Some(at) = shortcuts::adjacent(Some(selected), conversation_count, next)
+                            {
+                                navigate.call((at, Navigate::Conversation));
+                            }
+                        }
+                        MailAction::Mailbox(index) if mailbox_count > 1 && index <= mailbox_count => {
+                            view_menu.set(false);
+                            next_view.call(if index == 0 { vec![true; mailbox_count] } else { account_view::only(mailbox_count, index - 1) });
+                        }
+                        _ => {}
+                    }
+                }
+            }
             MailRail { calendar_open, busy: syncing || sending() || ai_busy() || new_busy(),
                 selftest: args.selftest,
                 on_settings: move |_| open_settings(None),
@@ -2207,18 +2372,7 @@ fn MailboxView(
                         account: account_label.clone(),
                         marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
                         view_disabled: sending() || ai_busy() || new_busy(),
-                        on_view: move |next: Vec<bool>| {
-                            if sending() || ai_busy() || new_busy() { return; }
-                            // 同步中写信框已保存并锁定，直接切换。
-                            if syncing { on_view.call(next); return; }
-                            spawn(async move {
-                                if save_editors(false).await {
-                                    on_view.call(next);
-                                } else {
-                                    save_error.set(Some(tr("保存当前草稿失败，未切换邮箱", "Could not save the current draft, so the mailbox view was not changed").into()));
-                                }
-                            });
-                        },
+                        on_view: next_view,
                         syncing,
                         can_sync,
                         sync_disabled: syncing || sending() || ai_busy() || new_busy(),
@@ -2233,13 +2387,7 @@ fn MailboxView(
                         },
                         show_compose: !args.selftest,
                         compose_disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
-                        on_compose: move |_| {
-                            if compose.peek().is_some() { return; }
-                            spawn(async move {
-                                if save_editors(false).await { open_new(Default::default(), None); }
-                                else { save_error.set(Some(tr("保存当前回信失败，请重试", "Could not save the current reply. Please try again").into())); }
-                            });
-                        },
+                        on_compose: compose_new,
                     }
                 }
                 if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
@@ -2248,9 +2396,10 @@ fn MailboxView(
                     input {
                         key: "{search_input}", id: "ld-search", r#type: "search",
                         placeholder: tr("搜索邮件  /", "Search mail  /"), aria_label: tr("搜索本机邮件", "Search mail on this computer"),
-                        initial_value: "{search_query.peek()}",
+                        onmounted: move |event| search_target.set(Some(event.data())),
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { search_query.set(String::new()); search_input += 1; },
+                        ..platform::initial_field(&search_query.peek()),
                     }
                     if !platform::WEBVIEW && search_query().is_empty() {
                         span { class: "native-search-placeholder", aria_hidden: "true", {tr("搜索邮件", "Search mail")} }
@@ -2373,20 +2522,7 @@ fn MailboxView(
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     replying: replying() && !new_open,
                     on_reply: move |i: usize| open_reply.call(i),
-                    on_forward: move |i: usize| {
-                        if sending() || syncing || ai_busy() || new_busy() {
-                            return;
-                        }
-                        let draft = newmsg::forward_draft(&emails[i], &keys[i].id);
-                        let source = keys[i].source;
-                        spawn(async move {
-                            if save_editors(false).await {
-                                open_new(draft, Some(source));
-                            } else {
-                                save_error.set(Some(tr("保存当前草稿失败，未能打开转发", "Could not save the current draft, so forwarding was not opened").into()));
-                            }
-                        });
-                    },
+                    on_forward: move |i| forward.call(i),
                     disabled:sending() || syncing || ai_busy(),
                 }
                 if args.selftest {

@@ -1,8 +1,10 @@
 use crate::icon;
 use dioxus::prelude::*;
+use dioxus_native::winit::event::{ElementState, WindowEvent};
 use dioxus_native::winit::icon::RgbaIcon;
+use dioxus_native::winit::keyboard::{Key, ModifiersState};
 use dioxus_native::winit::window::Window;
-use dioxus_native::{Config, LogicalSize, WindowAttributes};
+use dioxus_native::{Config, LogicalSize, NodeHandle, WindowAttributes};
 use mail_core::APP_NAME;
 use std::sync::Arc;
 
@@ -22,6 +24,92 @@ pub fn launch(app: fn() -> Element, _selftest: bool, _hidden: bool) {
 }
 
 pub fn watch_message_links() {}
+
+pub fn use_mail_keys(
+    root: Signal<Option<std::rc::Rc<MountedData>>>,
+    on_action: EventHandler<crate::shortcuts::MailAction>,
+) {
+    use crate::shortcuts::MailAction;
+    use blitz_dom::LocalName;
+    let mut modifiers = ModifiersState::empty();
+    dioxus_native::use_window_event(move |event, _| {
+        let event = match event {
+            WindowEvent::ModifiersChanged(current) => {
+                modifiers = current.state();
+                return;
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                event
+            }
+            _ => return,
+        };
+        let Key::Character(key) = &event.logical_key else {
+            return;
+        };
+        if modifiers.alt_key() {
+            return;
+        }
+        let command = modifiers.control_key() || modifiers.meta_key();
+        let action = if command && !modifiers.shift_key() {
+            let Some(number) = key
+                .as_bytes()
+                .first()
+                .filter(|n| key.len() == 1 && n.is_ascii_digit())
+            else {
+                return;
+            };
+            MailAction::Mailbox(usize::from(number - b'0'))
+        } else if !command {
+            match key.as_str() {
+                "/" => MailAction::Search,
+                "j" => MailAction::Next,
+                "k" => MailAction::Previous,
+                "c" => MailAction::Compose,
+                "r" => MailAction::Reply,
+                "f" => MailAction::Forward,
+                _ => return,
+            }
+        } else {
+            return;
+        };
+        let root = root.peek();
+        let Some(doc) = root
+            .as_ref()
+            .and_then(|mount| mount.downcast::<NodeHandle>())
+            .and_then(NodeHandle::try_doc)
+        else {
+            return;
+        };
+        if doc
+            .query_selector("[aria-modal='true'], dialog[open]")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        if !command {
+            let mut focused = doc.get_focussed_node_id();
+            while let Some(node) = focused.and_then(|id| doc.get_node(id)) {
+                if let Some(element) = node.element_data()
+                    && (matches!(
+                        element.name.local.as_ref(),
+                        "input" | "textarea" | "select" | "dialog"
+                    ) || matches!(
+                        node.attr(LocalName::from("role")),
+                        Some("textbox" | "dialog")
+                    ) || node.attr(LocalName::from("contenteditable")) == Some("true"))
+                {
+                    return;
+                }
+                focused = node.parent;
+            }
+        }
+        drop(doc);
+        drop(root);
+        on_action.call(action);
+    });
+}
 
 pub fn show_window() {
     let window = consume_context::<Arc<dyn Window>>();
