@@ -207,13 +207,21 @@ def run(root):
             args.extend(["--email", SAMPLES / "maya-meeting.eml"])
         else:
             args.extend(["--mailbox", mailbox or mail, "--account", account])
-        with process(args, root / "desktop.log") as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--onlyvisible",
-                          "--pid", str(app.pid), "--name", "^Parley$").splitlines()[0]
+        log = root / "desktop.log"
+        with process(args, log) as app:
+            wid = None
             def painted():
+                nonlocal wid
                 if app.poll() is not None:
-                    raise RuntimeError((root / "desktop.log").read_text())
+                    raise RuntimeError(f"应用在首帧前退出（{app.returncode}）")
                 try:
+                    windows = subprocess.check_output(
+                        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(app.pid), "--name", "^Parley$"],
+                        stderr=subprocess.DEVNULL, text=True, timeout=3,
+                    ).splitlines()
+                    if not windows:
+                        return False
+                    wid = windows[0]
                     result = subprocess.check_output(
                         ["import", "-window", wid, "-crop", "75x50+0+0", "+repage", "-format", "%k", "info:"],
                         stderr=subprocess.DEVNULL, text=True, timeout=3,
@@ -227,9 +235,12 @@ def run(root):
             except Exception:
                 artifact = os.getenv("ARTIFACT_DIR")
                 if artifact:
-                    pathlib.Path(artifact).mkdir(parents=True, exist_ok=True)
-                    subprocess.run(["import", "-window", wid, str(pathlib.Path(artifact) / "compose.png")])
-                print((root / "desktop.log").read_text(), file=sys.stderr)
+                    path = pathlib.Path(artifact)
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / "compose.log").write_bytes(log.read_bytes())
+                    if wid is not None:
+                        subprocess.run(["import", "-window", wid, str(path / "compose.png")])
+                print(log.read_text(), file=sys.stderr)
                 raise
 
     def stall_imap(ms):
