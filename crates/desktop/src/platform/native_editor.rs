@@ -6,8 +6,9 @@ use blitz_dom::{BoundingRect, DocGuard, DocGuardMut, Document, DocumentConfig, L
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzImeEvent, BlitzKeyEvent, MouseEventButton, UiEvent};
 use blitz_traits::net::{Method, NetHandler, NetProvider, Request};
+use dioxus::prelude::Modifiers as DomModifiers;
 use dioxus::prelude::*;
-use dioxus_native::winit::data_transfer::{DataTransferId, TypeHint};
+use dioxus_native::winit::data_transfer::{DataTransferId, DataTransferSendBuilder, TypeHint};
 use dioxus_native::winit::event::{ElementState, WindowEvent};
 use dioxus_native::winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
 use dioxus_native::winit::keyboard::{Key as WinitKey, ModifiersState};
@@ -320,15 +321,6 @@ impl EditorDocument {
         }
         if command && let NativeKey::Character(key) = &event.key {
             match key.to_ascii_lowercase().as_str() {
-                "c" | "x" => {
-                    let text = self.editor.selected_text();
-                    if !text.is_empty() {
-                        let _ = self.html.shell_provider.set_clipboard_text(text);
-                    }
-                    if key.eq_ignore_ascii_case("x") {
-                        self.change(Editor::delete_selection);
-                    }
-                }
                 "a" => self.change(Editor::select_all),
                 "b" => self.change(|edit| edit.toggle_mark(Mark::Bold)),
                 "i" => self.change(|edit| edit.toggle_mark(Mark::Italic)),
@@ -582,6 +574,77 @@ fn prepare_clipboard_image(bytes: Vec<u8>) -> Option<InlineImage> {
     None
 }
 
+fn copy_selection(handle: &NodeHandle, event_loop: &dyn ActiveEventLoop, cut: bool) {
+    let id = handle.node_id();
+    let base = handle.doc();
+    let Some(editor) = base
+        .subdoc(id)
+        .and_then(|doc| (doc as &dyn std::any::Any).downcast_ref::<EditorDocument>())
+    else {
+        return;
+    };
+    if editor.disabled {
+        return;
+    }
+    let Some(html) = editor.editor.selected_html() else {
+        return;
+    };
+    let plain = editor.editor.selected_text();
+    drop(base);
+    let data = DataTransferSendBuilder::new((plain, html))
+        .with_type(TypeHint::Plaintext, |value, _| Some(value.0.clone()))
+        .with_type(TypeHint::Html, |value, _| Some(value.1.clone()))
+        .build();
+    if event_loop.set_clipboard(data).is_ok()
+        && cut
+        && let Some(editor) = handle
+            .doc_mut()
+            .subdoc_mut(id)
+            .and_then(|doc| (doc as &mut dyn std::any::Any).downcast_mut::<EditorDocument>())
+    {
+        editor.change(Editor::delete_selection);
+    }
+}
+
+fn move_editor_focus(host: &NodeHandle, backwards: bool) {
+    let mut base = host.doc_mut();
+    let Some(node) = base
+        .get_focussed_node_id()
+        .filter(|id| *id == host.node_id())
+        .and_then(|id| base.get_node(id))
+    else {
+        return;
+    };
+    let visible_focus_target = |candidate: &blitz_dom::Node| {
+        if !candidate.is_focussable()
+            || candidate.attr(LocalName::from("aria-disabled")) == Some("true")
+        {
+            return false;
+        }
+        let mut ancestor = Some(candidate);
+        while let Some(node) = ancestor {
+            if node.attr(LocalName::from("hidden")).is_some()
+                || node.attr(LocalName::from("inert")).is_some()
+                || node.attr(LocalName::from("aria-hidden")) == Some("true")
+            {
+                return false;
+            }
+            ancestor = node.parent.and_then(|id| base.get_node(id));
+        }
+        base.get_client_bounding_rect(candidate.id)
+            .is_some_and(|r| r.width > 0.0 && r.height > 0.0)
+    };
+    let target = if backwards {
+        base.prev_node(node, visible_focus_target)
+    } else {
+        base.next_node(node, visible_focus_target)
+    };
+    if let Some(target) = target {
+        base.set_focus_to(target);
+        base.shell_provider.request_redraw();
+    }
+}
+
 fn use_rich_window_events(
     host: Signal<Option<std::rc::Rc<MountedData>>>,
     send: UnboundedSender<Command>,
@@ -619,14 +682,20 @@ fn use_rich_window_events(
                 if event.state == ElementState::Pressed
                     && (modifiers.control_key() || modifiers.meta_key())
                     && !modifiers.alt_key()
-                    && matches!(&event.logical_key, WinitKey::Character(key) if key.eq_ignore_ascii_case("v"))
                     && editor_focused() =>
             {
-                pending = event_loop
-                    .clipboard()
-                    .ok()
-                    .flatten()
-                    .and_then(|id| request_paste(event_loop, id, modifiers.shift_key(), 0));
+                if let WinitKey::Character(key) = &event.logical_key {
+                    if key.eq_ignore_ascii_case("v") {
+                        pending =
+                            event_loop.clipboard().ok().flatten().and_then(|id| {
+                                request_paste(event_loop, id, modifiers.shift_key(), 0)
+                            });
+                    } else if let Some(handle) = handle
+                        && (key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("x"))
+                    {
+                        copy_selection(handle, event_loop, key.eq_ignore_ascii_case("x"));
+                    }
+                }
             }
             WindowEvent::DataTransferReceived { id, serial, value } => {
                 let Some((request, index, plain_only)) = pending else {
@@ -774,7 +843,8 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                 {tool(tr("清除格式", "Clear formatting"), rsx! { Glyph { icon: Icon::ClearFormat } }, Format::Clear)}
             }
             div { class: "link-pop", hidden: !link_open(),
-                input { class: "link-input", aria_label: tr("链接地址", "Link address"), placeholder: "https://",
+                input { class: "link-input", disabled: !link_open(),
+                    aria_label: tr("链接地址", "Link address"), placeholder: "https://",
                     onmounted: move |event| link_input.set(Some(event.data())),
                     oninput: move |event| link_url.set(event.value()),
                     onkeydown: move |event| match event.key() {
@@ -783,12 +853,24 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                         _ => {}
                     },
                 }
-                button { class: "primary", r#type: "button", disabled: !can_link, onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }
-                button { class: "ghost", r#type: "button", onclick: move |_| close_link(), {tr("取消", "Cancel")} }
+                button { class: "primary", r#type: "button", disabled: !link_open() || !can_link, onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }
+                button { class: "ghost", r#type: "button", disabled: !link_open(), onclick: move |_| close_link(), {tr("取消", "Cancel")} }
             }
             web-view { id: EDITOR_ID, class: "native-rich-editor", role: "textbox", tabindex: if disabled { "-1" } else { "0" },
                 "aria-label": tr("邮件正文", "Message body"), "aria-multiline": "true", "aria-disabled": "{disabled}",
                 "__webview_document": doc,
+                onkeydown: move |event| {
+                    if disabled || event.is_composing() || event.key() != Key::Named(NamedKey::Tab)
+                        || event.modifiers().intersects(DomModifiers::CONTROL | DomModifiers::META | DomModifiers::ALT)
+                    {
+                        return;
+                    }
+                    let Some(host) = editor_host.peek().as_ref().and_then(|mount| mount.downcast::<NodeHandle>()).cloned() else { return };
+                    let backwards = event.modifiers().contains(DomModifiers::SHIFT);
+                    event.prevent_default();
+                    // 子文档会接住按键，焦点顺序由外层文档处理。
+                    spawn(async move { move_editor_focus(&host, backwards); });
+                },
                 onfocus: move |_| { let _ = focus.unbounded_send(Command::Focus(true)); },
                 onblur: move |_| { let _ = blur.unbounded_send(Command::Focus(false)); },
                 onmounted: move |event| {

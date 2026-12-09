@@ -848,6 +848,34 @@ impl Editor {
         out
     }
 
+    /// 选区的 HTML，保留文字格式与选中的图片。
+    pub fn selected_html(&self) -> Option<String> {
+        let (start, end) = self.range();
+        if start == end {
+            return None;
+        }
+        let blocks = self.doc.blocks[start.block..=end.block]
+            .iter()
+            .enumerate()
+            .map(|(index, block)| {
+                let i = start.block + index;
+                let from = if i == start.block { start.offset } else { 0 };
+                let to = if i == end.block {
+                    end.offset
+                } else {
+                    self.block_len(i)
+                };
+                let (_, tail) = split_runs(&block.runs, from);
+                let (runs, _) = split_runs(&tail, to - from);
+                Block {
+                    kind: block.kind.clone(),
+                    runs,
+                }
+            })
+            .collect();
+        Some(Doc { blocks }.to_html())
+    }
+
     fn renumber(&mut self) {
         let mut n = 0;
         for b in &mut self.doc.blocks {

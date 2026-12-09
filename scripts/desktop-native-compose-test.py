@@ -87,9 +87,9 @@ def has_image(window):
     return image_data(window, "-depth", "8", "rgb:-").count(bytes.fromhex("138c7b")) >= 500
 
 
-def clipboard_text():
+def clipboard_text(target="UTF8_STRING"):
     result = subprocess.run(
-        ["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=5,
+        ["xclip", "-selection", "clipboard", "-target", target, "-o"], capture_output=True, timeout=5,
     )
     return result.stdout.strip() if result.returncode == 0 else b""
 
@@ -205,6 +205,13 @@ def main():
                          lambda: {"Message body", "Bold", "Compose", "Send"} <= accessibility_names())
             xdotool("mousemove", "--window", window, "1040", "460", "click", "1",
                     "key", "ctrl+a")
+            if check_atspi:
+                xdotool("key", "shift+Tab")
+                wait_for("Shift+Tab 从正文回到工具栏",
+                         lambda: "Clear formatting" in accessibility_names(focused=True))
+                xdotool("key", "Tab")
+                wait_for("Tab 从工具栏回到正文",
+                         lambda: "Message body" in accessibility_names(focused=True))
             paste(
                 "text/html",
                 b"<html><body><!--StartFragment--><p>Thursday at <strong>3 pm</strong></p>"
@@ -218,6 +225,11 @@ def main():
             assert "bad" not in html and "Replace this text" not in html
             xdotool("key", "--delay", "300", "ctrl+Home", "shift+Down", "ctrl+c")
             wait_for("复制 Shift+方向键选中的一行", lambda: clipboard_text() == b"Thursday at 3 pm")
+            wait_for("复制选区到 HTML 剪贴板", lambda: bold.encode() in clipboard_text("text/html"))
+            xdotool("key", "ctrl+x")
+            wait_for("剪切所选段落", lambda: bold not in draft_html(profile) and "Review the schedule" in draft_html(profile))
+            xdotool("key", "ctrl+z")
+            wait_for("撤销剪切还原格式", lambda: bold in draft_html(profile))
             xdotool("key", "ctrl+End")
             xdotool("key", "Return")
             paste("UTF8_STRING", b"Thanks, Lin", "ctrl+shift+v")

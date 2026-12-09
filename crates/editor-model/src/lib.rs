@@ -697,6 +697,33 @@ mod tests {
     }
 
     #[test]
+    fn copies_only_the_selected_text_and_its_formatting() {
+        let mut editor = Editor::new(Doc::parse_html(
+            "<p>Use <b>this</b></p><p><i>text</i> here</p>",
+        ));
+        assert_eq!(editor.selected_html(), None);
+        editor.set_caret(
+            Pos {
+                block: 0,
+                offset: 4,
+            },
+            false,
+        );
+        editor.set_caret(
+            Pos {
+                block: 1,
+                offset: 4,
+            },
+            true,
+        );
+        assert_eq!(editor.selected_text(), "this\ntext");
+        assert_eq!(
+            editor.selected_html().as_deref(),
+            Some("<p><b>this</b></p><p><i>text</i></p>"),
+        );
+    }
+
+    #[test]
     fn overlays_split_runs() {
         let doc = Doc::parse_html("<p>Thanks for the <b>rollout plan</b> today</p>");
         let sel =
