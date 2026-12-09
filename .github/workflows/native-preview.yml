@@ -32,7 +32,7 @@ jobs:
       - run: cargo build --locked -p letterdesk-desktop --no-default-features --features native
       - name: Start preview on Windows
         if: runner.os == 'Windows'
-        run: ./scripts/desktop-native-windows-smoke.ps1
+        run: ./scripts/desktop-native-windows-smoke.ps1 -Screenshot target/parley-native-windows.png
       - name: Save preview for Windows acceptance
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -40,6 +40,14 @@ jobs:
           name: parley-native-windows
           path: target/debug/letterdesk-desktop.exe
           if-no-files-found: error
+          retention-days: 7
+      - name: Save preview screenshot
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parley-native-windows-screenshot
+          path: target/parley-native-windows.png
+          if-no-files-found: ignore
           retention-days: 7
       - name: Start preview under Xvfb (Linux)
         if: runner.os == 'Linux'
