@@ -54,6 +54,12 @@ pub async fn read_editor_html() -> Option<String> {
         .and_then(|v| v.as_str().map(String::from))
 }
 
+/// 发信或保存前把编辑区的最新内容写回 `content`。只有 Native 需要：WebView 发信时直接读取编辑区。
+pub fn flush() {
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    crate::platform::native_editor::flush();
+}
+
 /// 用（已清洗的）HTML 替换编辑区内容，并把光标放到末尾。
 fn write_js(html: &str) -> String {
     // 浏览时也会显示默认落款。此时抢焦点会让后台同步误以为用户正在输入。

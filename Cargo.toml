@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/mail-core", "crates/conversation", "crates/ai", "crates/cli", "crates/desktop", "crates/mock-servers", "crates/mail-sync", "crates/mail-store", "crates/editor-model"]
+# vendor/ 中是打了补丁的上游 crate，不参与工作区的 fmt、clippy 和测试。
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,3 +26,7 @@ uuid = { version = "1", features = ["v4"] }
 mail-core = { path = "crates/mail-core" }
 conversation = { path = "crates/conversation" }
 ai = { path = "crates/ai" }
+
+# Blitz 的无障碍树不含子文档和节点坐标：使用打了补丁的副本，改动见 vendor/README.md。
+[patch.crates-io]
+blitz-dom = { path = "vendor/blitz-dom" }

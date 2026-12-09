@@ -1,6 +1,6 @@
 # 整个桌面应用迁移到 Dioxus Native：实施计划
 
-*双前端已接入。Linux 和 Windows CI 均已打开原生窗口，Windows 10/11 实机验收待做。*
+*双前端已接入。Linux 和 Windows CI 均已打开原生窗口，Windows 实机验收已完成。Native 版作为预览附件随每个 Release 发布。*
 
 ## 1. 结论与依据
 
@@ -114,6 +114,18 @@
 - `style.css` 逐页核对：列表、时间线、日历、设置、账号页。对比 WebView 截图，记录不支持的 CSS 并改写（优先改 CSS 写法，其次向 Blitz 上游提交修复）。
 - 表单控件：阶段 0 确认不支持的，按“先改用已支持控件，再自绘”的顺序处理。预计需要自绘的有日期、时间选择（`calendar_edit.rs`），下拉框若无弹出层也要自绘。文件选择用 `rfd`（Dioxus Native 的 `file-dialog` 特性即基于它）。
 
+**逐页对照（2026-12-09）。** 在 Linux Xvfb 中用同一个模拟邮箱，分别截取两个前端的对话、回信、新邮件、日历、设置和搜索页面并逐页对照。分栏、导航、按钮、表格和设置表单基本一致。已修正以下差异：
+
+- 搜索框的占位文字补上了 `/` 快捷键提示；
+- Native 写信区补上了“在这里写信…”提示，正文下方也有“纯文本预览”，与 WebView 相同；
+- 邮件头中发件人、地址和收件人之间的空白已与 WebView 一致。
+
+仍有的差异：
+
+- **省略号。** Blitz 不支持 `text-overflow: ellipsis`，联系人列表和邮件头中过长的文字直接截断，没有“…”。需要上游实现，先接受；
+- **设置页。** Native 打开设置时隐藏主界面，设置显示在整页背景上，不像 WebView 那样盖在变暗的主界面上。这是有意为之：Blitz 没有实现 `inert`，隐藏主界面后，键盘焦点不会移到设置后面的控件；
+- **未加载的图片。** 远程图片未加载时，WebView 显示带替代文字的破图框，Native 不显示任何内容。
+
 **完成标准：** Native 版本能完成除写信、看来信正文外的所有操作；各页面与 WebView 截图逐页对照无明显差异。
 
 ### 阶段 3：来信正文
@@ -130,29 +142,37 @@
 
 ### 阶段 4：写信框
 
-**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、键盘和鼠标选区、插入链接、清除格式、撤销重做。剪贴板复制和剪切同时提供 HTML 与纯文本，也可粘贴 HTML、纯文本和图片。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。已在实际窗口用 Ctrl+Enter 发送回复。Native CI 覆盖粘贴、选区复制和剪切、草稿重启恢复和长草稿滚动。Windows 输入法、Word 和截图工具的剪贴板格式仍需实机验收。
+**当前进度。** Native 的写信区使用 `crates/editor-model`，支持粗体、斜体、下划线、列表、键盘和鼠标选区、插入链接、清除格式、撤销重做。剪贴板复制和剪切同时提供 HTML 与纯文本，也可粘贴 HTML、纯文本和图片。恢复旧草稿时按顺序载入内嵌图片，并保留图片格式。Linux 已用实际窗口编辑回复和粘贴图片，并在模拟 Gmail 的“已发送”核对 HTML、纯文本和内嵌 PNG。已在实际窗口用 Ctrl+Enter 发送回复。Native CI 覆盖粘贴、选区复制和剪切、草稿重启恢复和长草稿滚动。Windows 输入法、Word 和截图工具的剪贴板格式已在 Windows 实机验收中检查（第 6 节）。
 
 - 复用 `crates/editor-model` 的文档和编辑操作；`composer-live` 的渲染与命中测试做成 Blitz 自定义元素，放进 rsx 写信区。
 - 写信框获得焦点后，通过 Dioxus Native 的 `use_window_event` 接收原始 winit 键盘和 `Ime`（`Preedit`、`Commit`）事件，按原型的方式更新模型。每帧后通过 `Window::request_ime_update` 提交光标矩形。
 - 原型尚未实现、正式版必须有的：滚动（含光标跟随）、光标闪烁、复制粘贴纯文本和带格式内容（经 `clean_composer_html` 清洗）、粘贴图片（沿用现在的缩放与 JPEG 压缩规则）、插入链接对话框、清除格式、与现在相同的快捷键、草稿自动保存、回复时引用原文、发送前转换为 HTML 和纯文本（`html_to_text`）。
 - 与现有写信框保持一致的行为：回车退出列表生成 `<div>`（原型已对齐）；其余以原型脚本对比的方式逐项核对（`prototypes/corpus/composer/script.json` 可扩充）。
-- 拼写检查：WebView2 自带，Native 没有。1.0 可先不提供，或接 Windows 的 `ISpellChecker`（需单独评估）。由产品决定，写进 `docs/PLAN.md`。
+- 拼写检查：WebView2 自带，Native 没有。已决定 Native 版暂不提供，也不接 Windows 的 `ISpellChecker`，见 `docs/PLAN.md` 第 6 节。
 
 **完成标准：** `scripts/desktop-compose-test.py` 在 Native 前端通过；第 6 节 Windows 手工清单中的写信项全部通过。
 
 ### 阶段 5：测试、切换与发布
 
-**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序和原生窗口截图。在带任务栏的 Windows CI 上，已通过自检、实际窗口绘制、关闭后隐藏、二次启动恢复同一窗口和 `--hidden` 启动验收。Linux 已启用 AccessKit 的 AT-SPI 适配器，写信验收可读取正文控件和主要按钮的无障碍名称。Blitz alpha 的无障碍树暂未公开来信子文档的链接，且尚未转发辅助技术发出的操作。富文本正文能否由读屏连续朗读仍需验证。
+**当前进度。** Native CI 在 Linux 和 Windows 构建，并提供 Windows 手工验收程序和原生窗口截图。在带任务栏的 Windows CI 上，已通过自检、实际窗口绘制、关闭后隐藏、二次启动恢复同一窗口和 `--hidden` 启动验收。Linux 已启用 AccessKit 的 AT-SPI 适配器。Blitz alpha 的无障碍树缺少子文档、坐标和大部分名称，用 `vendor/blitz-dom` 中打了补丁的副本补上（改动见 `vendor/README.md`，升级 Blitz 时先查上游是否已修复）：
+
+- 来信正文和写信区的子文档挂进树中，来信里的链接可以找到并点击；
+- 节点带上屏幕坐标；按钮、链接和标题按内容取名，输入框按 `<label>` 取名并提供当前值；
+- 带 `disabled` 的控件报告为不可用；
+- 焦点在按钮或链接上时，Enter 和空格像浏览器一样触发点击；
+- 修正两处会让应用崩溃的上游问题：焦点所在节点不在树中时 AccessKit panic，以及表单控件在同一批 DOM 更新中创建又删除时 panic。
+
+补丁之后，WebView 的整套写信验收 `scripts/desktop-compose-test.py` 不改步骤就能跑 Native 前端。辅助技术发出的操作（例如读屏的“点击”）仍未转发，富文本正文能否由读屏连续朗读仍需验证。
 
 - 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
 - CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。
-- 发布：先作为预览版（GitHub Releases 单独附件）给少量用户试用一个版本周期，再改为默认；默认切换后保留 WebView 前端一个版本，作为回退。之后删除 `webview` feature、`webview2-com` 依赖和平台层中的 WebView 实现。
+- 发布：先作为预览版（GitHub Releases 单独附件）给少量用户试用一个版本周期（`release.yml` 已在每个 Release 附上 `Parley-<版本>-x64-native-preview.zip`：免安装、未签名、不自动更新），再改为默认；默认切换后保留 WebView 前端一个版本，作为回退。之后删除 `webview` feature、`webview2-com` 依赖和平台层中的 WebView 实现。
 
 **完成标准：** Native 版本成为 winget 默认版本，WebView 代码已删除。
 
 ## 6. Windows 手工验收清单
 
-每个阶段结束时在 Windows 10 22H2 和 Windows 11 上，各在 100% 和 150% 缩放下检查：
+每个阶段结束时在 Windows 10 22H2 和 Windows 11 上，各在 100% 和 150% 缩放下检查。维护者已按本清单完成 Windows 实机验收（2026-12-09 确认）；之后的阶段结束时重复检查。
 
 - 微软拼音：组字下划线、候选框贴着光标、空格 / 数字键上屏、Esc 取消、组字中点击别处、退格删组字；
 - 写信：打字、选择（鼠标拖选、双击、三击、Shift+方向键）、Ctrl+B/I/U、列表、退出列表、撤销重做、复制粘贴（Word、网页、截图）、发送；
@@ -169,15 +189,17 @@
 | 尚未实现的事件触发 `unimplemented!` 崩溃 | 运行时崩溃 | 阶段 0 逐个排查应用用到的事件；在上游修复前避开对应写法 |
 | 表单控件缺失（日期、时间、下拉） | 需自绘 | 阶段 0 确认；自绘控件集中在一个模块 |
 | GPU 不可用时的渲染 | 虚拟机、远程桌面上白屏 | 阶段 0 验证 CPU 回落；必要时默认 CPU 渲染（原型数据显示足够快） |
-| 拼写检查消失 | 功能回退 | 产品决定是否接 `ISpellChecker` |
-| 自动化测试依赖 WebKitGTK 的无障碍树 | Native 的名称、角色和动作需要重新验收 | Linux 已启用 AccessKit 的 AT-SPI 适配器，先用实际窗口检查主要控件的名称 |
+| 拼写检查消失 | 功能回退 | 已决定 Native 版暂不提供（`docs/PLAN.md` 第 6 节），以后按用户反馈再评估 |
+| 自动化测试依赖 WebKitGTK 的无障碍树 | Native 的名称、角色和动作需要重新验收 | Linux 已启用 AccessKit 的 AT-SPI 适配器；Blitz 无障碍树的缺口用 `vendor/blitz-dom` 的补丁补上，`desktop-compose-test.py` 在 Native 下通过 |
 | 安装包体积与内存 | 用户可感知 | 阶段 0 测量；Stylo 体积较大，WebView2 是系统组件不计入安装包 |
 
 **阶段 0 摸底记录（2026-12-08）**
 
+下面写“仍需在 Windows 确认”的输入法、托盘和窗口交互，已在第 6 节的 Windows 实机验收中检查。无硬件 GPU 环境下的渲染和 Windows 上的体积、内存对比不在清单内，仍待测量。
+
 - **版本。** crates.io 上的最新 0.8 是 `0.8.0-alpha.4`。两个前端锁定这一版本，默认启用 WebView。Linux 上默认 WebView 已通过编译检查。Native 的 Blitz 依赖声明要求 Rust 1.91，WebView 的新托盘依赖声明要求 Rust 1.90。本次用 Rust 1.100.1 验证。
 - **窗口。** Native 直接启动共用的主组件，已在 Linux Xvfb 和 Windows CI 验证。当前预览支持 HTML 阅读和富文本编辑，详细进度见阶段 3 和阶段 4。Native preview 工作流独立构建 Windows 和 Ubuntu 版，运行安全自检并验证实际绘制。现有发布流程继续以 WebView CI 为准。
-- **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。
+- **样例界面差异。** 两个前端的主窗口分栏、导航和按钮位置基本一致。Native 截图中搜索框缺少占位文字，联系人名称截断后没有省略号，邮件头中的发件人、地址和收件人之间缺少空白。逐页对照和修正结果见阶段 2。
 - **事件与控件。** 源码确认 Blitz 会切换 `<details>` 的 `open` 属性，并通过 `file-dialog` 调用文件选择器。没有找到 `<select>` 的菜单实现或日期、时间选择器。草稿删除使用 Rust 条件渲染遮罩。Clipboard、composition、toggle 等事件转换器仍会 panic，Native 编辑器通过窗口事件和 Blitz 子文档直接处理剪贴板和组字事件。上述控件仍需实机逐项检查。
 - **托盘和单实例。** Windows Native 与 WebView 共用托盘菜单和单实例进程逻辑。Native 在托盘创建成功后截获主窗口的 `WM_CLOSE`，隐藏窗口并继续处理托盘事件。已支持按 `--hidden` 启动，托盘初始化失败时主窗口保持可见。Windows CI 已验证关闭隐藏、单实例唤起和后台启动。任务栏菜单与通知点击仍需在安装版中实测。
 - **输入法。** Blitz 把 `Preedit` 和 `Commit` 转发给编辑器子文档。Native 编辑器绘制组字下划线，按布局后的光标位置提交候选窗矩形。Windows 仍需确认微软拼音在 100% 和 150% 系统缩放下的实际行为。
@@ -192,7 +214,9 @@ cargo run --locked -p letterdesk-desktop --no-default-features --features native
 
 Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。
 
-Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。同一工作流的 `parley-native-windows-screenshot` 和 `parley-native-linux-screenshot` 分别包含 Windows 和 Linux CI 捕获的样例邮件窗口截图。
+试用者可从 GitHub Releases 下载 `Parley-<版本>-x64-native-preview.zip`，解压后运行 `Parley-native-preview.exe`。它与安装版共用本地邮件和单实例锁：安装版正在运行时，要先从托盘退出。
+
+开发中的 Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。同一工作流的 `parley-native-windows-screenshot` 和 `parley-native-linux-screenshot` 分别包含 Windows 和 Linux CI 捕获的样例邮件窗口截图。
 
 ## 8. 可直接复用的原型代码
 

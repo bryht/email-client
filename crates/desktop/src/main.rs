@@ -1933,11 +1933,14 @@ fn MailboxView(
         content.set(draft.html.clone());
         persist.call(draft)
     });
-    let current_draft = move || LocalDraft {
-        sender: sender.peek().clone(),
-        to: to.peek().clone(),
-        cc: cc.peek().clone(),
-        html: content.peek().clone(),
+    let current_draft = move || {
+        composer::flush();
+        LocalDraft {
+            sender: sender.peek().clone(),
+            to: to.peek().clone(),
+            cc: cc.peek().clone(),
+            html: content.peek().clone(),
+        }
     };
     // 先保存右栏（回信或新邮件）中尚未送达 Rust 的文字。`only_idle` 时光标在输入控件中则不保存。
     let save_editors = move |only_idle: bool| async move {
@@ -2408,7 +2411,7 @@ fn MailboxView(
                         ..platform::initial_field(&search_query.peek()),
                     }
                     if !platform::WEBVIEW && search_query().is_empty() {
-                        span { class: "native-search-placeholder", aria_hidden: "true", {tr("搜索邮件", "Search mail")} }
+                        span { class: "native-search-placeholder", aria_hidden: "true", {tr("搜索邮件  /", "Search mail  /")} }
                     }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }

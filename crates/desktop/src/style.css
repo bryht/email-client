@@ -140,7 +140,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .search-bar input { flex: 1; min-width: 0; height: 32px; border: 1px solid transparent; border-radius: var(--radius); padding: 0 10px 0 32px; background: var(--hover); }
 .search-bar input:hover { border-color: var(--line); }
 .search-bar input:focus { outline: none; background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.native-search-placeholder { position: absolute; left: 45px; top: 16px; color: var(--faint); pointer-events: none; }
+.native-search-placeholder { position: absolute; left: 45px; top: 16px; color: var(--faint); pointer-events: none; white-space: pre; }
 .search-bar input:focus + .native-search-placeholder { display: none; }
 .search-bar .ghost.small { align-self: center; }
 
@@ -373,6 +373,8 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .editor img { max-width: 100%; height: auto; vertical-align: bottom; }
 .editor:empty::before { content: attr(data-placeholder); color: var(--faint); }
 .native-rich-editor { display: block; flex: 1; width: 100%; min-height: 180px; outline: none; }
+.native-editor-wrap { position: relative; display: flex; flex: 1; min-height: 0; }
+.native-editor-placeholder { position: absolute; left: 16px; top: 14px; font-size: 14.5px; line-height: 1.6; color: var(--faint); pointer-events: none; }
 .plain { padding: 0 14px 6px; background: var(--panel); }
 .plain summary { cursor: pointer; color: var(--faint); font-size: 12px; padding: 4px 0; list-style-position: inside; }
 .plain summary:hover { color: var(--muted); }
