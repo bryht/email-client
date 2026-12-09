@@ -199,6 +199,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             let live = if crate::platform::WEBVIEW {
                 read_draft().await
             } else {
+                crate::composer::flush();
                 None
             };
             let snapshot = live.unwrap_or_else(|| LocalDraft {

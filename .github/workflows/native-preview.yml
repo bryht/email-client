@@ -49,6 +49,10 @@ jobs:
           path: target/parley-native-windows.png
           if-no-files-found: ignore
           retention-days: 7
+      # 写信验收要用模拟邮件服务和命令行同步；分开构建，不与 Native 的特性混在一起。
+      - name: Build mail mocks (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --locked -p mock-servers -p letterdesk-cli
       - name: Start preview under Xvfb (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -57,6 +61,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/desktop-native-reader-test.py
           GSETTINGS_BACKEND=memory xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- /usr/bin/python3 scripts/desktop-native-compose-test.py --atspi
           GSETTINGS_BACKEND=memory xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- /usr/bin/python3 scripts/desktop-keys-test.py
+          GSETTINGS_BACKEND=memory xvfb-run -a -s '-screen 0 1280x820x24' dbus-run-session -- /usr/bin/python3 scripts/desktop-compose-test.py
           xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/desktop-link-test.sh
       - name: Save Linux preview screenshot
         if: runner.os == 'Linux'

@@ -604,6 +604,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         spawn(async move {
             // 读取屏幕上的内容，最后几个字可能还没有同步到 Rust。
             if !crate::platform::WEBVIEW {
+                crate::composer::flush();
                 update(&|c| c.draft.html.clone_from(&content.peek()));
             } else if let Some(live) = read_panel(false).await {
                 update(&|c| c.apply(&live));

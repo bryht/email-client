@@ -83,6 +83,8 @@ struct EditorDocument {
     preferred_x: Option<f32>,
     input: UnboundedReceiver<Command>,
     snapshots: UnboundedSender<String>,
+    /// 最新的正文 HTML，尚未写回 `content` 时为 `Some`。见 [`flush`]。
+    latest: Latest,
 }
 
 impl EditorDocument {
@@ -90,6 +92,7 @@ impl EditorDocument {
         html: &str,
         input: UnboundedReceiver<Command>,
         snapshots: UnboundedSender<String>,
+        latest: Latest,
     ) -> Self {
         let document = HtmlDocument::from_html(
             PAGE,
@@ -117,6 +120,7 @@ impl EditorDocument {
             preferred_x: None,
             input,
             snapshots,
+            latest,
         };
         this.render();
         this
@@ -195,6 +199,7 @@ impl EditorDocument {
         apply(&mut self.editor);
         if self.editor.doc != old {
             let html = crate::mail_html::clean_composer_html(&self.editor.doc.to_html());
+            *self.latest.lock().unwrap() = Some(html.clone());
             let _ = self.snapshots.unbounded_send(html);
         }
         self.render();
@@ -747,19 +752,60 @@ fn use_rich_window_events(
     });
 }
 
+type Latest = Arc<std::sync::Mutex<Option<String>>>;
+/// 挂载中的一个编辑区：(标识, content, seen, 最新内容)。
+type MountedEditor = (usize, Signal<String>, Signal<String>, Latest);
+
+thread_local! {
+    static EDITORS: std::cell::RefCell<Vec<MountedEditor>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 把编辑区中还没写回 `content` 的最新内容立即写回。
+///
+/// 编辑区在 Blitz 子文档中处理按键，再经通道和协程更新 `content`。Ctrl+Enter 等快捷键的
+/// 处理函数可能先于协程运行，发信和保存前先调用这里，读到的才是屏幕上的内容。
+pub fn flush() {
+    let editors = EDITORS.with_borrow(|editors| editors.clone());
+    for (_, mut content, mut seen, latest) in editors {
+        let html = latest.lock().unwrap().take();
+        if let Some(html) = html {
+            seen.set(html.clone());
+            content.set(html);
+        }
+    }
+}
+
 #[component]
 pub fn RichComposer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut seen = use_signal(|| content.peek().clone());
-    let snapshots = use_coroutine(move |mut snapshots: UnboundedReceiver<String>| async move {
-        while let Some(html) = snapshots.next().await {
-            seen.set(html.clone());
-            content.set(html);
+    let latest = use_hook(Latest::default);
+    let pending = latest.clone();
+    let snapshots = use_coroutine(move |mut snapshots: UnboundedReceiver<String>| {
+        let pending = pending.clone();
+        async move {
+            while snapshots.next().await.is_some() {
+                // 发信或保存前可能已由 `flush` 写回，这时什么也不做。
+                let html = pending.lock().unwrap().take();
+                if let Some(html) = html {
+                    seen.set(html.clone());
+                    content.set(html);
+                }
+            }
         }
     });
+    let registered = latest.clone();
+    let key = use_hook(move || {
+        let key = Arc::as_ptr(&registered) as usize;
+        EDITORS.with_borrow_mut(|editors| editors.push((key, content, seen, registered)));
+        key
+    });
+    use_drop(move || EDITORS.with_borrow_mut(|editors| editors.retain(|e| e.0 != key)));
     let (send, doc) = use_hook(|| {
         let (send, receive) = unbounded();
-        let document = EditorDocument::new(&content.peek(), receive, snapshots.tx());
+        let document =
+            EditorDocument::new(&content.peek(), receive, snapshots.tx(), latest.clone());
         (send, SubDocumentAttr::new(document))
     });
     let external = send.clone();
@@ -811,6 +857,9 @@ pub fn RichComposer(props: ComposerProps) -> Element {
             {icon}
         } }
     };
+    // 与 WebView 写信框一样：正文为空时显示提示，下方附发信时同时发送的纯文本版本。
+    let plain = crate::mail_html::html_to_text(&content.read());
+    let empty = plain.trim().is_empty() && !content.read().contains("<img");
     rsx! {
         div { class: "composer-pane",
             div { class: "toolbar", role: "toolbar", aria_label: tr("格式", "Formatting"),
@@ -856,6 +905,7 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                 button { class: "primary", r#type: "button", disabled: !link_open() || !can_link, onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }
                 button { class: "ghost", r#type: "button", disabled: !link_open(), onclick: move |_| close_link(), {tr("取消", "Cancel")} }
             }
+            div { class: "native-editor-wrap",
             web-view { id: EDITOR_ID, class: "native-rich-editor", role: "textbox", tabindex: if disabled { "-1" } else { "0" },
                 "aria-label": tr("邮件正文", "Message body"), "aria-multiline": "true", "aria-disabled": "{disabled}",
                 "__webview_document": doc,
@@ -877,6 +927,14 @@ pub fn RichComposer(props: ComposerProps) -> Element {
                     editor_host.set(Some(event.data()));
                     if let Some(mount) = props.on_mount { mount.call(event.data()); }
                 },
+            }
+            if empty {
+                span { class: "native-editor-placeholder", aria_hidden: "true", {tr("在这里写信…", "Write your message…")} }
+            }
+            }
+            details { class: "plain",
+                summary { title: tr("发信时同时附上的纯文本版本", "The plain-text version sent along with the message"), {t!("纯文本预览 · {} 字", "Plain-text preview · {} characters", plain.chars().count())} }
+                pre { "{plain}" }
             }
         }
     }

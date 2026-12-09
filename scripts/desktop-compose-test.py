@@ -126,6 +126,10 @@ def reply_drafts(directory):
 def run(root):
     os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
                       LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
+    # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树；WebKitGTK 不需要，没有会话总线时跳过。
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                    "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
     import gi
     gi.require_version("Atspi", "2.0")
@@ -231,6 +235,8 @@ def run(root):
                 return int(result) > 12
             try:
                 wait_for("窗口首帧", painted, 60)
+                # Xvfb 没有窗口管理器：把键盘焦点交给窗口，Native 才会在无障碍树中报告焦点。
+                subprocess.run(["xdotool", "windowfocus", "--sync", wid], stderr=subprocess.DEVNULL, timeout=10)
                 yield
             except Exception:
                 artifact = os.getenv("ARTIFACT_DIR")
