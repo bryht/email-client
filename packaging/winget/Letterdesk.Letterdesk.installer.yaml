@@ -12,9 +12,6 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 ProductCode: '{6279795B-95D0-421E-A8DF-DBCD5819449A}_is1'
-Dependencies:
-  PackageDependencies:
-    - PackageIdentifier: Microsoft.EdgeWebView2Runtime
 Installers:
   - Architecture: x64
     InstallerUrl: {{INSTALLER_URL}}

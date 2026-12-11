@@ -1,6 +1,6 @@
 # 整个桌面应用迁移到 Dioxus Native：实施计划
 
-*双前端已接入。Linux 和 Windows CI 均已打开原生窗口，Windows 实机验收已完成。Native 版作为预览附件随每个 Release 发布。*
+*迁移已完成（2026-12-10）：Native 是默认且唯一发布的前端，Windows 安装包和 winget 不再依赖 WebView2。WebView 前端保留为 `--features webview` 构建选项，用于对照和回退，不再发布。全部桌面验收在 Native 下通过。*
 
 ## 1. 结论与依据
 
@@ -105,7 +105,7 @@
 
 ### 阶段 2：Native 外壳与基础界面
 
-**当前进度。** Native 的设置页可以勾选是否加载远程图片，发件地址、发件邮箱、界面语言和写入日历使用按钮选择。日程表单用 `YYYY-MM-DD` 和 `HH:MM` 文本输入日期和时间，并沿用已有的时区、全天和日期范围校验。已在 Linux 的 Native 窗口通过模拟 Outlook 新建日程，并在日历里看到保存的时间。Blitz alpha 在切换语言时重排整棵界面树会崩溃，Native 先保存语言偏好，在下次启动时应用。
+**当前进度。** Native 的设置页可以勾选是否加载远程图片。发件地址、发件邮箱、界面语言和写入日历用自绘下拉框（`platform/native_select.rs`）：读屏看到组合框和选项列表，键盘用法与系统下拉框相同，点别处收起。日程表单的日期和时间用自绘控件（`platform/native_date.rs`）：可宽松输入（`2027/1/4`、`930`），离开时改成标准写法，↑↓ 按天或 15 分钟调整，日期旁的按钮（或 Alt+↓）打开月历，方向键选日。`scripts/desktop-calendar-test.py` 在模拟 Outlook 上验收。界面语言切换后立即生效，与 WebView 相同（早先切换时重排整棵界面树的崩溃在当前版本中不再出现，已在 Xvfb 中实测）。
 
 - 窗口：标题、图标、尺寸、最小尺寸、系统缩放（winit `scale_factor`，原型已验证 150%）。
 - 托盘与关闭行为（`tray.rs`）、单实例（`instance.rs`）、通知点击后激活窗口。
@@ -120,11 +120,14 @@
 - Native 写信区补上了“在这里写信…”提示，正文下方也有“纯文本预览”，与 WebView 相同；
 - 邮件头中发件人、地址和收件人之间的空白已与 WebView 一致。
 
-仍有的差异：
+后来补上的（2026-12-10，改动见 `vendor/README.md`）：
 
-- **省略号。** Blitz 不支持 `text-overflow: ellipsis`，联系人列表和邮件头中过长的文字直接截断，没有“…”。需要上游实现，先接受；
-- **设置页。** Native 打开设置时隐藏主界面，设置显示在整页背景上，不像 WebView 那样盖在变暗的主界面上。这是有意为之：Blitz 没有实现 `inert`，隐藏主界面后，键盘焦点不会移到设置后面的控件；
-- **未加载的图片。** 远程图片未加载时，WebView 显示带替代文字的破图框，Native 不显示任何内容。
+- **省略号。** `text-overflow: ellipsis` 和 `line-clamp` 在 Blitz 中生效，联系人列表、邮件头和搜索摘要的过长文字以“…”结尾；
+- **设置页。** Blitz 补上了 `inert`，设置和其他弹窗像 WebView 一样盖在变暗的主界面上，背后的界面不能点击、Tab 也到不了；
+- **未加载的图片。** 外部图片被关闭或下载失败时，带替代文字的图片显示为虚线框中的替代文字（WebView 显示破图框和替代文字）；
+- **提示与占位文字。** `title` 提示和输入框的 `placeholder` 都能显示；焦点框按 `outline-offset` 画在控件外；未勾选的复选框是灰色边框。
+
+仍有的差异：拼写检查（见第 7 节）。
 
 **完成标准：** Native 版本能完成除写信、看来信正文外的所有操作；各页面与 WebView 截图逐页对照无明显差异。
 
@@ -162,13 +165,13 @@
 - 焦点在按钮或链接上时，Enter 和空格像浏览器一样触发点击；
 - 修正两处会让应用崩溃的上游问题：焦点所在节点不在树中时 AccessKit panic，以及表单控件在同一批 DOM 更新中创建又删除时 panic。
 
-补丁之后，WebView 的整套写信验收 `scripts/desktop-compose-test.py` 不改步骤就能跑 Native 前端。辅助技术发出的操作（例如读屏的“点击”）仍未转发，富文本正文能否由读屏连续朗读仍需验证。
+补丁之后，WebView 的整套写信验收 `scripts/desktop-compose-test.py` 不改步骤就能跑 Native 前端。辅助技术发出的操作（读屏的“激活”“聚焦”“滚动到可见处”）经 `vendor/blitz-shell` 转发给 blitz-dom 执行。表单的 `submit` 事件、`required` 校验、密码框、点击时的焦点、子文档滚动和已读判断用的元素位置也已补上。现在全部桌面验收（`.github/workflows/ci.yml` 的 Desktop 任务）都跑 Native 前端。富文本正文能否由读屏连续朗读仍需在 Windows 讲述人中验证。
 
 - 让 `scripts/desktop-*-test.*` 和 `--selftest` 跑 Native 前端：确认 AccessKit 提供的无障碍树（名称、角色）能被现有 AT-SPI 查询找到，必要时补 `aria-label`；`selftest.rs` 改用 Rust 直接驱动写信框模型。
 - CI 增加 Native 前端的 Ubuntu 与 Windows 任务，安装 Python 3；稳定后与 WebView 任务并行一段时间。
-- 发布：先作为预览版（GitHub Releases 单独附件）给少量用户试用一个版本周期（`release.yml` 已在每个 Release 附上 `Parley-<版本>-x64-native-preview.zip`：免安装、未签名、不自动更新），再改为默认；默认切换后保留 WebView 前端一个版本，作为回退。之后删除 `webview` feature、`webview2-com` 依赖和平台层中的 WebView 实现。
+- 发布：目前只有维护者自己使用，不再单独发预览版，直接切换。`release.yml` 构建 Native 安装包，在 Windows 上安装后运行原生窗口冒烟测试（`scripts/desktop-native-windows-smoke.ps1`），再卸载。安装包和 winget 清单去掉了 WebView2 依赖。`webview` feature 保留一段时间作为回退，CI 仍对它做 Clippy 检查；确认不再需要后删除它、`webview2-com` 依赖和平台层中的 WebView 实现。
 
-**完成标准：** Native 版本成为 winget 默认版本，WebView 代码已删除。
+**完成标准：** Native 版本成为 winget 默认版本（已完成），WebView 代码已删除（待定）。
 
 ## 6. Windows 手工验收清单
 
@@ -187,10 +190,10 @@
 | --- | --- | --- |
 | Dioxus Native / Blitz 是 alpha，API 会变 | 升级时返工 | 锁定版本；平台层隔离 Native 相关代码；阶段 0 评估是否等正式版 |
 | 尚未实现的事件触发 `unimplemented!` 崩溃 | 运行时崩溃 | 阶段 0 逐个排查应用用到的事件；在上游修复前避开对应写法 |
-| 表单控件缺失（日期、时间、下拉） | 需自绘 | 阶段 0 确认；自绘控件集中在一个模块 |
+| 表单控件缺失（日期、时间、下拉） | 需自绘 | 已自绘：`platform/native_select.rs`、`platform/native_date.rs` |
 | GPU 不可用时的渲染 | 虚拟机、远程桌面上白屏 | 阶段 0 验证 CPU 回落；必要时默认 CPU 渲染（原型数据显示足够快） |
 | 拼写检查消失 | 功能回退 | 已决定 Native 版暂不提供（`docs/PLAN.md` 第 6 节），以后按用户反馈再评估 |
-| 自动化测试依赖 WebKitGTK 的无障碍树 | Native 的名称、角色和动作需要重新验收 | Linux 已启用 AccessKit 的 AT-SPI 适配器；Blitz 无障碍树的缺口用 `vendor/blitz-dom` 的补丁补上，`desktop-compose-test.py` 在 Native 下通过 |
+| 自动化测试依赖 WebKitGTK 的无障碍树 | Native 的名称、角色和动作需要重新验收 | Linux 已启用 AccessKit 的 AT-SPI 适配器；Blitz 无障碍树和操作的缺口用 `vendor/` 的补丁补上，全部桌面验收在 Native 下通过 |
 | 安装包体积与内存 | 用户可感知 | 阶段 0 测量；Stylo 体积较大，WebView2 是系统组件不计入安装包 |
 
 **阶段 0 摸底记录（2026-12-08）**
@@ -206,17 +209,15 @@
 - **渲染。** 预览用 `vello-cpu-softbuffer`，Linux Xvfb 已绘制成功。Linux 和 Windows 目标的 Native 构建依赖图均只选用 CPU 后端，未引入 wry、WebKitGTK 或 WebView2。Windows 仍需在无硬件 GPU 的虚拟机或远程桌面中验证。
 - **性能与发布。** Linux 下各用同一封样例邮件测量一次，两份调试构建均去掉调试信息。Native 可执行文件为 183 MiB，约 1.0 秒捕获首帧，主进程 RSS 约 80 MiB。WebView 分别为 91 MiB、2.1 秒和 214 MiB。首帧时间含截图开销，RSS 只统计主进程。Windows 安装包体积、冷启动、内存对比，以及 Windows 10/11 的原生窗口与交互验收均待做。
 
-### 本地预览
+### 本地运行
 
 ```sh
-cargo run --locked -p letterdesk-desktop --no-default-features --features native -- --email samples/html-newsletter.eml
+cargo run --locked -p letterdesk-desktop -- --email samples/html-newsletter.eml
+# 对照 WebView 前端：
+cargo run --locked -p letterdesk-desktop --features webview -- --email samples/html-newsletter.eml
 ```
 
-Native 构建需要 Python 3。Linux 的依赖列在 CI 的 Native preview 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。
-
-试用者可从 GitHub Releases 下载 `Parley-<版本>-x64-native-preview.zip`，解压后运行 `Parley-native-preview.exe`。它与安装版共用本地邮件和单实例锁：安装版正在运行时，要先从托盘退出。
-
-开发中的 Windows 验收可从 GitHub Actions 的 Native preview 工作流下载 `parley-native-windows`，解压后运行 `letterdesk-desktop.exe`。同一工作流的 `parley-native-windows-screenshot` 和 `parley-native-linux-screenshot` 分别包含 Windows 和 Linux CI 捕获的样例邮件窗口截图。
+Native 构建需要 Python 3 和 Rust 1.91 以上。Linux 的依赖列在 CI 的 Desktop 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。CI 的 Windows app 任务上传 `parley-windows-screenshot`，是 Windows 上捕获的样例邮件窗口截图。
 
 ## 8. 可直接复用的原型代码
 
