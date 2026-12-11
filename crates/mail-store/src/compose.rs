@@ -27,14 +27,14 @@ pub struct NewDraft {
     pub forward: Option<String>,
 }
 
-/// 邮箱草稿箱中一封可在 Letterdesk 编辑的新邮件草稿。
+/// 邮箱草稿箱中一封可在 Parley 编辑的新邮件草稿。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteNew {
     pub message_id: Option<String>,
     pub location: DraftLocation,
     /// 在本地邮箱数据库中的键（不含 `.eml`）；Outlook 为 Graph ID。
     pub key: String,
-    /// 草稿信头中的 Letterdesk 草稿标识。Gmail 每次修改草稿键都会变，靠它认出同一份草稿。
+    /// 草稿信头中的 Parley 草稿标识。Gmail 每次修改草稿键都会变，靠它认出同一份草稿。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
     pub content: NewDraft,

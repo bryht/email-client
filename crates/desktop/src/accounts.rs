@@ -297,9 +297,9 @@ impl Profile {
 
 pub const ALL_MAILBOXES: &str = "all";
 
-/// 各账号默认缓存目录的上一级（`%LOCALAPPDATA%\Letterdesk\mailboxes`）。
+/// 各账号默认缓存目录的上一级（`%LOCALAPPDATA%\Parley\mailboxes`）。
 fn mailboxes_root() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("Letterdesk").join("mailboxes"))
+    dirs::data_local_dir().map(|d| d.join("Parley").join("mailboxes"))
 }
 
 /// `dir` 是 `root` 下面的目录（不含 `root` 本身，也不含 `..`）。
@@ -490,6 +490,30 @@ impl Accounts {
         })
     }
 
+    /// 把位于 `from` 下面的缓存目录改为 `to` 下面的同一位置（数据目录整体改名后调用）。
+    pub fn relocate(from: &Path, to: &Path) -> Result<(), String> {
+        Self::relocate_at(&Self::path()?, from, to)
+    }
+
+    fn relocate_at(list: &Path, from: &Path, to: &Path) -> Result<(), String> {
+        if !Self::read(list)?
+            .profiles
+            .iter()
+            .any(|p| p.dir.starts_with(from))
+        {
+            return Ok(());
+        }
+        Self::edit(list, |all| {
+            for profile in &mut all.profiles {
+                if let Ok(rest) = profile.dir.strip_prefix(from) {
+                    profile.dir = to.join(rest);
+                }
+            }
+            Ok(())
+        })
+        .map(drop)
+    }
+
     fn edit(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<(), String>,
@@ -565,6 +589,29 @@ mod tests {
         std::fs::write(&path, b"{").unwrap();
         assert!(Accounts::update(&path, &first.key(), None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn relocate_moves_only_dirs_under_the_old_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("accounts.json");
+        let (old, new) = (tmp.path().join("Letterdesk"), tmp.path().join("Parley"));
+        let custom = tmp.path().join("Documents/mail");
+        let inside = old.join("mailboxes/gmail-a");
+        for (address, dir) in [("a@example.com", &inside), ("b@example.com", &custom)] {
+            let p = Profile::form(false, address, "", dir.to_str().unwrap()).unwrap();
+            Accounts::update(&path, &p.key(), Some(&p)).unwrap();
+        }
+        Accounts::relocate_at(&path, &old, &new).unwrap();
+        let dirs: Vec<PathBuf> = Accounts::read(&path)
+            .unwrap()
+            .profiles
+            .into_iter()
+            .map(|p| p.dir)
+            .collect();
+        assert_eq!(dirs, [new.join("mailboxes/gmail-a"), custom]);
+        // 没有账号清单时不报错。
+        Accounts::relocate_at(&tmp.path().join("none.json"), &old, &new).unwrap();
     }
 
     fn registry(addresses: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Profile>) {

@@ -204,7 +204,7 @@ fn uid(p: &EventProposal, email: &Email) -> String {
         .as_bytes(),
     );
     let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{hex}@letterdesk")
+    format!("{hex}@parley")
 }
 
 /// 日程备注：来自哪封邮件，以及来信原句。
@@ -219,7 +219,7 @@ fn description(p: &EventProposal, email: &Email, w: &Words) -> String {
     text
 }
 
-/// 把日程写成 `.ics` 文件（放在临时目录的 `letterdesk` 子目录），返回文件路径。
+/// 把日程写成 `.ics` 文件（放在临时目录的 `parley` 子目录），返回文件路径。
 pub fn write_ics(event: &NewEvent, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| t!("无法创建目录：{e}", "Could not create the folder: {e}"))?;
@@ -238,12 +238,12 @@ pub fn write_ics(event: &NewEvent, dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn ics_dir() -> PathBuf {
-    std::env::temp_dir().join("letterdesk")
+    std::env::temp_dir().join("parley")
 }
 
-/// 用系统默认应用打开文件。设置了 `LETTERDESK_OPEN_WITH` 时改用该程序（桌面验收脚本用来记录打开的文件）。
+/// 用系统默认应用打开文件。设置了 `PARLEY_OPEN_WITH` 时改用该程序（桌面验收脚本用来记录打开的文件）。
 pub fn open_with_default_app(path: &Path) -> Result<(), String> {
-    let mut command = if let Some(program) = std::env::var_os("LETTERDESK_OPEN_WITH") {
+    let mut command = if let Some(program) = std::env::var_os("PARLEY_OPEN_WITH") {
         std::process::Command::new(program)
     } else if cfg!(windows) {
         // explorer 按文件类型的默认程序打开，且不会弹出控制台窗口。
@@ -427,7 +427,7 @@ Could we meet this Thursday at 3 pm?\r\n";
         let a = plan(&p, &email, &beijing(), today()).unwrap();
         let b = plan(&p, &email, &beijing(), today()).unwrap();
         assert_eq!(a.event.uid, b.event.uid);
-        assert!(a.event.uid.ends_with("@letterdesk"));
+        assert!(a.event.uid.ends_with("@parley"));
         let other = plan(
             &proposal("2026-03-06T15:00", None, false, None),
             &email,

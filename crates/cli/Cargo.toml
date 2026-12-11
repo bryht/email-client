@@ -1,5 +1,5 @@
 [package]
-name = "letterdesk-cli"
+name = "parley-cli"
 description = "Parley AI 命令行原型：分析来信、按选择生成和改写回信草稿"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "letterdesk"
+name = "parley"
 path = "src/main.rs"
 
 [dependencies]

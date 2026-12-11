@@ -6,7 +6,7 @@
 2. 点附件后，附件内容存到临时目录，并用默认应用打开（文件名去掉了路径）；
 3. 可能运行程序的附件（.exe）不直接打开，只打开它所在的文件夹，并说明原因。
 
-用 `LETTERDESK_OPEN_WITH` 换成一个只记录参数的小脚本，代替系统默认应用。
+用 `PARLEY_OPEN_WITH` 换成一个只记录参数的小脚本，代替系统默认应用。
 
 需要 Xvfb、xdotool 和 AT-SPI：
   xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-attachments-test.py
@@ -84,8 +84,8 @@ def write_recorder(root):
 
 def run(root):
     recorder, opened_log = write_recorder(root)
-    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
-                      LETTERDESK_OPEN_WITH=str(recorder))
+    os.environ.update(PARLEY_CONFIG_DIR=str(root / "config"), PARLEY_SYNC_INTERVAL_SECONDS="0",
+                      PARLEY_OPEN_WITH=str(recorder))
 
     # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
@@ -164,7 +164,7 @@ def run(root):
         wait_for("说明没有直接打开", lambda: find_text("could run a program, so it was not opened"))
         print("通过：可能运行程序的附件只打开所在文件夹")
 
-    with process([BIN / "letterdesk-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
+    with process([BIN / "parley-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
                  root / "desktop.log"):
         command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$")
         control("heading", "Maya Patel", 60)

@@ -62,7 +62,7 @@ def deliver(port, marker, address, sender="maya@example.com", subject="Pilot", l
 
 
 def contains(directory, marker):
-    path = directory / "letterdesk.sqlite3"
+    path = directory / "parley.sqlite3"
     if not path.exists():
         return False
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -90,14 +90,14 @@ def draft_sender(directory, text):
 
 def run(root):
     os.environ.update(XDG_RUNTIME_DIR=str(root / "runtime"), XDG_DATA_HOME=str(root / "data"),
-                      LETTERDESK_CONFIG_DIR=str(root / "config"))
-    os.environ.pop("LETTERDESK_GMAIL_APP_PASSWORD", None)
+                      PARLEY_CONFIG_DIR=str(root / "config"))
+    os.environ.pop("PARLEY_GMAIL_APP_PASSWORD", None)
     (root / "runtime").mkdir(mode=0o700)
     control = root / "runtime/keyring"
     control.mkdir(mode=0o700)
     os.environ["GNOME_KEYRING_CONTROL"] = str(control)
     subprocess.run(["gnome-keyring-daemon", "--unlock", "--components=secrets",
-                    "--control-directory", str(control)], input=b"letterdesk-test", check=True)
+                    "--control-directory", str(control)], input=b"parley-test", check=True)
 
     registry = root / "config/accounts.json"
 
@@ -112,10 +112,10 @@ def run(root):
 
     @contextlib.contextmanager
     def desktop(*args, interval=0):
-        env = dict(os.environ, LETTERDESK_SYNC_INTERVAL_SECONDS=str(interval))
+        env = dict(os.environ, PARLEY_SYNC_INTERVAL_SECONDS=str(interval))
         if not args:
-            env["LETTERDESK_GMAIL_APP_PASSWORD"] = "unused-command-line-override"
-        with process([BIN / "letterdesk-desktop", *args], root / "desktop.log", env) as app:
+            env["PARLEY_GMAIL_APP_PASSWORD"] = "unused-command-line-override"
+        with process([BIN / "parley-desktop", *args], root / "desktop.log", env) as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
             def painted():
                 if app.poll() is not None:
@@ -275,7 +275,7 @@ def run(root):
     with contextlib.ExitStack() as stack:
         for i, (address, directory) in enumerate(zip(addresses, directories)):
             graph, imap, smtp = 29410+i, 21410+i, 20410+i
-            stack.enter_context(process([BIN / "letterdesk-mock", "--me", address,
+            stack.enter_context(process([BIN / "parley-mock", "--me", address,
                                          "--graph-port", str(graph), "--imap-port", str(imap),
                                          "--smtp-port", str(smtp)], root / f"mock-{i}.log"))
             wait_for("模拟邮箱启动", lambda: "IMAP" in (root / f"mock-{i}.log").read_text())
@@ -283,9 +283,9 @@ def run(root):
             config = root / f"{i}.json"
             config.write_text(json.dumps(dict(kind="gmail", address=address,
                                               mock=f"127.0.0.1:{imap}:{smtp}", days=0)))
-            subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", address, "--mock",
+            subprocess.run([BIN / "parley", "sync", "gmail", "--user", address, "--mock",
                             f"127.0.0.1:{imap}:{smtp}", "--all", "--out", directory],
-                           env=dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD), check=True)
+                           env=dict(os.environ, PARLEY_GMAIL_APP_PASSWORD=PASSWORD), check=True)
             with desktop("--account", config, "--mailbox", directory):
                 open_panel()
                 focus_entry("password text", "App password")

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
-PackageIdentifier: Letterdesk.Letterdesk
+PackageIdentifier: Parley.Parley
 PackageVersion: {{VERSION}}
 PackageLocale: en-US
 Publisher: Parley contributors
@@ -11,7 +11,7 @@ License: GPL-3.0-or-later
 LicenseUrl: https://github.com/bryht/email-client/blob/main/LICENSE
 ShortDescription: Open-source desktop email client that groups mail by person and helps you read and reply with AI.
 Description: |-
-  Parley (formerly Letterdesk) is a free, open-source desktop email client written in Rust. It connects Gmail and Outlook.com / Microsoft 365 accounts,
+  Parley is a free, open-source desktop email client written in Rust. It connects Gmail and Outlook.com / Microsoft 365 accounts,
   shows your mail as conversations with people, searches the local cache, and uses the AI command-line tool you already have
   installed to explain incoming mail and draft replies. Mail is cached on your computer.
 Tags:

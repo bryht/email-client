@@ -74,7 +74,7 @@ def write_mailbox(directory):
 
 
 def run(root):
-    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0")
+    os.environ.update(PARLEY_CONFIG_DIR=str(root / "config"), PARLEY_SYNC_INTERVAL_SECONDS="0")
 
     # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
@@ -237,7 +237,7 @@ def run(root):
         assert find(TOGGLE, "Show original formatting"), "Msg 1 应仍可切回原格式"
         print("通过：纯文本设置在点击其他邮件后保留")
 
-    with process([BIN / "letterdesk-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
+    with process([BIN / "parley-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
                  root / "desktop.log") as app:
         command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$")
         control("heading", "Maya Patel", 60)

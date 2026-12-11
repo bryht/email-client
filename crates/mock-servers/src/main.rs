@@ -1,6 +1,6 @@
-//! `letterdesk-mock`：在本机启动模拟的微软登录 + Graph 与 Gmail IMAP/SMTP。
+//! `parley-mock`：在本机启动模拟的微软登录 + Graph 与 Gmail IMAP/SMTP。
 //!
-//!   letterdesk-mock --mailbox samples --me lin@example.com --name "Lin Chen"
+//!   parley-mock --mailbox samples --me lin@example.com --name "Lin Chen"
 
 use mock_servers::{APP_PASSWORD, CLIENT_ID, Mailbox, MockServers};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ fn main() {
             "--smtp-port" => smtp_port = value().parse().unwrap_or_else(|_| fail("端口无效")),
             "-h" | "--help" => {
                 println!(
-                    "用法：letterdesk-mock [--mailbox 目录] [--me 地址] [--name 名字] [--host 127.0.0.1] [--graph-port 8901] [--imap-port 1143] [--smtp-port 1025]"
+                    "用法：parley-mock [--mailbox 目录] [--me 地址] [--name 名字] [--host 127.0.0.1] [--graph-port 8901] [--imap-port 1143] [--smtp-port 1025]"
                 );
                 return;
             }

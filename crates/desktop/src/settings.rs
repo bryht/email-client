@@ -1,4 +1,4 @@
-//! 本地设置：保存在系统的配置目录中（可用环境变量 `LETTERDESK_CONFIG_DIR` 覆盖）。
+//! 本地设置：保存在系统的配置目录中（可用环境变量 `PARLEY_CONFIG_DIR` 覆盖）。
 //!
 //! 保存“自动分析”的选择（按 AI 连接分别记录，没有记录时为手动分析，在“设置 › AI 设置”中开启）、
 //! AI 连接与当前选择（API 密钥不在这里，存入系统凭据管理器），是否显示新邮件通知、是否自动加载外部图片、是否自动更新，
@@ -54,10 +54,10 @@ pub fn set_remote_images(on: bool) -> std::io::Result<()> {
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LETTERDESK_CONFIG_DIR") {
+    if let Some(dir) = std::env::var_os("PARLEY_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }
-    dirs::config_dir().map(|d| d.join("Letterdesk"))
+    dirs::config_dir().map(|d| d.join("Parley"))
 }
 
 fn settings_path() -> Option<PathBuf> {

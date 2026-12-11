@@ -164,7 +164,7 @@ fn account(base: &str) -> AccountConfig {
 
 fn meeting(start: i64) -> NewEvent {
     NewEvent {
-        uid: "pilot-call@letterdesk".into(),
+        uid: "pilot-call@parley".into(),
         subject: "Pilot call".into(),
         start,
         end: start + 1800,
@@ -217,7 +217,7 @@ fn adds_an_event_from_mail_and_updates_the_cache() {
 
     // 全天日程。
     let mut trip = meeting(today + 10 * DAY);
-    trip.uid = "trip@letterdesk".into();
+    trip.uid = "trip@parley".into();
     trip.all_day = true;
     trip.end = today + 12 * DAY;
     let trip = connection
@@ -451,7 +451,7 @@ fn several_calendars_can_be_listed_chosen_and_written_to() {
             .any(|e| e.id == created.id && e.calendar == team)
     );
     let mut other = meeting(today + 6 * DAY);
-    other.uid = "other@letterdesk".into();
+    other.uid = "other@parley".into();
     assert!(
         connection
             .add_event(dir.path(), Some(&holidays), &other)

@@ -212,9 +212,9 @@
 ### 本地运行
 
 ```sh
-cargo run --locked -p letterdesk-desktop -- --email samples/html-newsletter.eml
+cargo run --locked -p parley-desktop -- --email samples/html-newsletter.eml
 # 对照 WebView 前端：
-cargo run --locked -p letterdesk-desktop --features webview -- --email samples/html-newsletter.eml
+cargo run --locked -p parley-desktop --features webview -- --email samples/html-newsletter.eml
 ```
 
 Native 构建需要 Python 3 和 Rust 1.91 以上。Linux 的依赖列在 CI 的 Desktop 任务中。可用 `xvfb-run -a -s '-screen 0 1600x1000x24' sh scripts/desktop-native-smoke.sh` 测试桌面窗口。CI 的 Windows app 任务上传 `parley-windows-screenshot`，是 Windows 上捕获的样例邮件窗口截图。

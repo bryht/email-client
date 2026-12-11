@@ -342,7 +342,7 @@ pub fn to_ics(event: &NewEvent, stamp: i64) -> String {
     let mut lines = vec![
         "BEGIN:VCALENDAR".to_owned(),
         "VERSION:2.0".to_owned(),
-        "PRODID:-//Letterdesk//Letterdesk//ZH".to_owned(),
+        "PRODID:-//Parley//Parley//ZH".to_owned(),
         "CALSCALE:GREGORIAN".to_owned(),
         "METHOD:PUBLISH".to_owned(),
         "BEGIN:VEVENT".to_owned(),
@@ -480,7 +480,7 @@ mod tests {
         let start =
             parse_utc(&json!({"dateTime": "2026-03-05T15:00:00", "timeZone": "UTC"})).unwrap();
         let mut event = NewEvent {
-            uid: "abc@letterdesk".into(),
+            uid: "abc@parley".into(),
             subject: "Pilot call; rollout, plan".into(),
             start,
             end: start + 1800,

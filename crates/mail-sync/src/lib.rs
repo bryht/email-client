@@ -1,4 +1,4 @@
-//! Letterdesk 收信同步。
+//! Parley 收信同步。
 //!
 //! - [`oauth`]：微软登录（授权码 + PKCE，本机回调）；
 //! - [`outlook`]：Microsoft Graph 按文件夹增量同步、下载原文；

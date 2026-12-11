@@ -1,4 +1,4 @@
-//! Letterdesk 的 AI 层。
+//! Parley 的 AI 层。
 //!
 //! 流程：[`Assistant::analyze`] 找出来信里需要用户决定的问题和选项，以及可以加入日历的日程；
 //! 用户给出决定后，[`Assistant::draft`] 生成回信草稿；

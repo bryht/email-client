@@ -124,8 +124,8 @@ def reply_drafts(directory):
 
 
 def run(root):
-    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
-                      LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
+    os.environ.update(PARLEY_CONFIG_DIR=str(root / "config"), PARLEY_SYNC_INTERVAL_SECONDS="0",
+                      PARLEY_GMAIL_APP_PASSWORD=PASSWORD)
     # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树；WebKitGTK 不需要，没有会话总线时跳过。
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
                     "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
@@ -206,7 +206,7 @@ def run(root):
 
     @contextlib.contextmanager
     def desktop(mailbox=None, sample=False):
-        args = [BIN / "letterdesk-desktop", "--my-name", "Lin Chen"]
+        args = [BIN / "parley-desktop", "--my-name", "Lin Chen"]
         if sample:
             args.extend(["--email", SAMPLES / "maya-meeting.eml"])
         else:
@@ -257,12 +257,12 @@ def run(root):
     account = root / "account.json"
     account.write_text(json.dumps(dict(kind="gmail", address="lin@example.com",
                                        mock=f"127.0.0.1:{IMAP}:{SMTP}", days=0)))
-    with process([BIN / "letterdesk-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
+    with process([BIN / "parley-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
                   "--imap-port", str(IMAP), "--smtp-port", str(SMTP)], root / "mock.log"):
         wait_for("模拟邮箱启动", lambda: "IMAP" in (root / "mock.log").read_text())
         with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/deliver", LINK_MAIL.encode(), timeout=3):
             pass
-        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+        subprocess.run([BIN / "parley", "sync", "gmail", "--user", "lin@example.com", "--mock",
                         f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail], check=True)
 
         with desktop():
@@ -390,7 +390,7 @@ def run(root):
             wait_for("草稿写入邮箱草稿箱", lambda: "Roadmap" in drafts_folder())
 
         laptop = root / "laptop"
-        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+        subprocess.run([BIN / "parley", "sync", "gmail", "--user", "lin@example.com", "--mock",
                         f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", laptop], check=True)
         with desktop(laptop):
             press("Sync")
@@ -404,7 +404,7 @@ def run(root):
             wait_for("另一台设备发出草稿", lambda: sent("Roadmap") is not None)
             body = sent("Roadmap").get_body(preferencelist=("plain",)).get_content()
             assert "Drafted on the desktop. Sent from the laptop." in body, body
-            assert sent("Roadmap")["X-Letterdesk-Draft"] is None
+            assert sent("Roadmap")["X-Parley-Draft"] is None
             wait_for("发出后清理邮箱草稿箱", lambda: "Roadmap" not in drafts_folder())
 
         empty = root / "empty"

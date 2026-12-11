@@ -1,8 +1,8 @@
 //! 应用图标：深绿圆角方块上一前一后两个对话气泡，前面的白色气泡里是信封的折线——
 //! “Parley”（交谈）的邮件客户端。托盘、窗口和安装包共用同一个图形。
 //!
-//! `assets/letterdesk.ico`（程序文件图标和安装包图标）由这里生成并提交到仓库；
-//! 修改图形后运行 `LETTERDESK_WRITE_ICON=1 cargo test -p letterdesk-desktop icon` 重新生成。
+//! `assets/parley.ico`（程序文件图标和安装包图标）由这里生成并提交到仓库；
+//! 修改图形后运行 `PARLEY_WRITE_ICON=1 cargo test -p parley-desktop icon` 重新生成。
 //! 文件名沿用旧名称，安装包和 Windows 资源的引用不变。
 
 /// 背景自上而下的渐变（与界面的强调色 `--accent` 同一色系）。
@@ -202,17 +202,17 @@ mod tests {
 
     #[test]
     fn ico_file_is_up_to_date() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/letterdesk.ico");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/parley.ico");
         let expected = ico();
-        if std::env::var_os("LETTERDESK_WRITE_ICON").is_some() {
+        if std::env::var_os("PARLEY_WRITE_ICON").is_some() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &expected).unwrap();
         }
         let actual = std::fs::read(&path)
-            .expect("缺少 assets/letterdesk.ico，请设置 LETTERDESK_WRITE_ICON=1 后运行测试生成");
+            .expect("缺少 assets/parley.ico，请设置 PARLEY_WRITE_ICON=1 后运行测试生成");
         assert!(
             actual == expected,
-            "assets/letterdesk.ico 与图形不一致，请设置 LETTERDESK_WRITE_ICON=1 后运行测试重新生成"
+            "assets/parley.ico 与图形不一致，请设置 PARLEY_WRITE_ICON=1 后运行测试重新生成"
         );
         // 目录项数量与第一项尺寸。
         assert_eq!(

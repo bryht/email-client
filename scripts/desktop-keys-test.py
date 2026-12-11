@@ -47,8 +47,8 @@ def desktop(binary, profile, *extra, managed=False):
     with (profile / "app.log").open("w+") as log:
         app = subprocess.Popen(
             [binary, *args, "--ui-lang", "en", *extra],
-            env=dict(os.environ, LETTERDESK_CONFIG_DIR=str(profile / "config"),
-                     LETTERDESK_SYNC_INTERVAL_SECONDS="0"),
+            env=dict(os.environ, PARLEY_CONFIG_DIR=str(profile / "config"),
+                     PARLEY_SYNC_INTERVAL_SECONDS="0"),
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -162,7 +162,7 @@ def mailbox_keys(binary, profile):
 
 
 def main():
-    binary = Path(os.environ.get("BIN", "target/debug")) / "letterdesk-desktop"
+    binary = Path(os.environ.get("BIN", "target/debug")) / "parley-desktop"
     subprocess.run(
         ["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
          "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",

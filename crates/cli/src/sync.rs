@@ -1,4 +1,4 @@
-//! `letterdesk sync`：把邮箱同步到本地 SQLite 邮箱。
+//! `parley sync`：把邮箱同步到本地 SQLite 邮箱。
 
 use crate::SyncAccount;
 use anyhow::{Context, Result, bail};
@@ -97,7 +97,7 @@ pub fn run(account: SyncAccount) -> Result<()> {
                 Err(e) => eprintln!("提示：{e}，登录未保存，下次需要重新登录。"),
             }
             eprintln!(
-                "查看：cargo run -p letterdesk-desktop -- --mailbox {} --me {mail}",
+                "查看：cargo run -p parley-desktop -- --mailbox {} --me {mail}",
                 out.display()
             );
             Ok(())
@@ -118,7 +118,7 @@ pub fn run(account: SyncAccount) -> Result<()> {
             }
             // 应用专用密码：环境变量 → 系统凭据管理器 → 提示输入。
             let mut typed = false;
-            let password = match std::env::var("LETTERDESK_GMAIL_APP_PASSWORD") {
+            let password = match std::env::var("PARLEY_GMAIL_APP_PASSWORD") {
                 Ok(p) if !p.trim().is_empty() => p,
                 _ => match load_gmail_password(&store, &user) {
                     Ok(Some(p)) => {
@@ -170,7 +170,7 @@ pub fn run(account: SyncAccount) -> Result<()> {
                 }
             }
             eprintln!(
-                "查看：cargo run -p letterdesk-desktop -- --mailbox {} --me {user}",
+                "查看：cargo run -p parley-desktop -- --mailbox {} --me {user}",
                 out.display()
             );
             Ok(())

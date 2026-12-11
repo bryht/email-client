@@ -1,5 +1,5 @@
 //! 自检：加载恶意来信和恶意粘贴内容，自动检查隔离与清洗是否生效。
-//! 运行 `letterdesk-desktop --selftest`，结果以 JSON 输出到标准输出，全部通过时退出码为 0。
+//! 运行 `parley-desktop --selftest`，结果以 JSON 输出到标准输出，全部通过时退出码为 0。
 
 use crate::composer::{EDITOR_ID, js_string, read_dom, read_editor_html, set_editor_html};
 use crate::mail_html::{clean_composer_html, html_to_text, text_to_html};

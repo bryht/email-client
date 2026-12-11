@@ -139,7 +139,7 @@ const RISKY: &[&str] = &[
 
 /// 临时目录中存放打开过的附件的位置；每次打开用一个新的子目录，避免同名文件互相覆盖。
 fn root() -> PathBuf {
-    std::env::temp_dir().join("letterdesk").join("attachments")
+    std::env::temp_dir().join("parley").join("attachments")
 }
 
 /// 可读的文件大小：`512 B`、`12 KB`、`3.4 MB`。

@@ -79,7 +79,7 @@ mod tests {
         assert!(!is_web_link("dioxus://index.html/"));
         assert!(!is_web_link("about:srcdoc"));
         assert!(!is_web_link("about:blank"));
-        assert!(!is_web_link("letterdesk-mailto:maya@example.com"));
+        assert!(!is_web_link("parley-mailto:maya@example.com"));
         assert!(!is_web_link("javascript:alert(1)"));
     }
 

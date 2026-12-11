@@ -1,9 +1,9 @@
-﻿; Parley（原名 Letterdesk）的 Windows 安装包（Inno Setup 6.1 及以上）。
+﻿; Parley 的 Windows 安装包（Inno Setup 6.1 及以上）。
 ;
-; 按当前用户安装，不需要管理员权限，装在 %LOCALAPPDATA%\Programs\Letterdesk。
-; 开始菜单快捷方式登记 AppUserModelID（Letterdesk.Letterdesk），通知因此显示为 Parley。
-; 改名后以下标识仍沿用 Letterdesk，已安装的版本照常自动更新：AppId、安装目录、AppUserModelID、互斥量、
-; 开机启动项名称。发布流程另以 Letterdesk-<版本>-x64-setup.exe 发布同一安装包，供旧版自动更新使用。
+; 按当前用户安装，不需要管理员权限，装在 %LOCALAPPDATA%\Programs\Parley。
+; 开始菜单快捷方式登记 AppUserModelID（Parley.Parley），通知因此显示为 Parley。
+; 升级改名前（Letterdesk）的安装时沿用原来的安装目录，删除旧程序文件，并把桌面快捷方式和
+; 开机启动项改为指向新程序（见 MigrateLegacyInstall）；配置、缓存和凭据由程序首次启动时迁移。
 ; 界面由程序自己绘制（Dioxus Native），不依赖 WebView2；卸载时询问是否同时删除本地数据。
 ;
 ; 自动更新（crates/desktop/src/update.rs）以 /LDUPDATE 运行安装包后立即退出程序：安装包先等它退出，
@@ -11,8 +11,8 @@
 ; 重新打开 Parley（带 /LDHIDDEN 时只在托盘中运行）。
 ;
 ; 构建（仓库根目录）：
-;   cargo build --release -p letterdesk-desktop -p letterdesk-cli
-;   iscc /DAppVersion=0.1.0 packaging\windows\letterdesk.iss
+;   cargo build --release -p parley-desktop -p parley-cli
+;   iscc /DAppVersion=0.1.0 packaging\windows\parley.iss
 ; 可选：/DFileVersion=0.1.0（纯数字版本，预发布版本号需要）、/DSourceDir=…、/DOutputDir=…
 
 #ifndef AppVersion
@@ -28,10 +28,14 @@
   #define OutputDir "..\..\target\installer"
 #endif
 
-#define AppExe "letterdesk-desktop.exe"
-#define AppUserModelId "Letterdesk.Letterdesk"
+#define AppExe "parley-desktop.exe"
+#define AppUserModelId "Parley.Parley"
 ; 与 crates/desktop/src/identity.rs 的 RUNNING_MUTEX 相同。
-#define AppMutex "Letterdesk.Running"
+#define AppMutex "Parley.Running"
+; 改名前的版本持有的互斥量：从旧版本自动更新时也要等它退出。
+#define LegacyAppMutex "Letterdesk.Running"
+#define LegacyAppExe "letterdesk-desktop.exe"
+#define LegacyRunName "Letterdesk"
 
 [Setup]
 ; 不要修改 AppId：升级和卸载靠它识别同一个程序（winget 的 ProductCode 为 {AppId}_is1）。
@@ -47,7 +51,7 @@ AppCopyright=GPL-3.0-or-later
 VersionInfoVersion={#FileVersion}
 VersionInfoProductName=Parley
 VersionInfoDescription=Parley Setup
-DefaultDirName={autopf}\Letterdesk
+DefaultDirName={autopf}\Parley
 DefaultGroupName=Parley
 DisableProgramGroupPage=yes
 DisableDirPage=auto
@@ -58,15 +62,15 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045
 OutputDir={#OutputDir}
 OutputBaseFilename=Parley-{#AppVersion}-x64-setup
-SetupIconFile=..\..\crates\desktop\assets\letterdesk.ico
+SetupIconFile=..\..\crates\desktop\assets\parley.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName=Parley
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Letterdesk 运行时持有这个互斥量（见 crates/desktop/src/identity.rs）。安装、升级和卸载前提示用户先从托盘退出，
+; Parley 运行时持有这个互斥量（见 crates/desktop/src/identity.rs）。安装、升级和卸载前提示用户先从托盘退出，
 ; 不用重启管理器关闭：关闭窗口只会缩到托盘。
-AppMutex={#AppMutex}
+AppMutex={#AppMutex},{#LegacyAppMutex}
 CloseApplications=no
 
 [Languages]
@@ -82,11 +86,13 @@ Name: "autostart"; Description: "{cm:AutoStart}"; Flags: unchecked; Check: not I
 
 [Files]
 Source: "{#SourceDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\letterdesk.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\parley.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [InstallDelete]
-; 改名前的开始菜单快捷方式（通知按开始菜单快捷方式的名称显示程序名）。
+; 改名前的程序文件和开始菜单快捷方式。
+Type: files; Name: "{app}\{#LegacyAppExe}"
+Type: files; Name: "{app}\letterdesk.exe"
 Type: files; Name: "{autoprograms}\Letterdesk.lnk"
 
 [Icons]
@@ -94,12 +100,12 @@ Name: "{autoprograms}\Parley"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#A
 Name: "{autodesktop}\Parley"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"; Tasks: desktopicon
 
 [UninstallDelete]
-; 升级时由改名前的桌面快捷方式改名而来（见 RenameOldDesktopIcon），不在本次安装的记录中。
+; 升级改名前的安装时重建的桌面快捷方式（见 MigrateLegacyInstall），不在本次安装的记录中。
 Type: files; Name: "{autodesktop}\Parley.lnk"
 
 [Registry]
 ; 与程序中“开机时启动”写入的值相同（crates/desktop/src/tray.rs），托盘菜单可以照常开关。
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Letterdesk"; ValueData: """{app}\{#AppExe}"" --hidden"; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Parley"; ValueData: """{app}\{#AppExe}"" --hidden"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,Parley}"; Flags: nowait postinstall skipifsilent
@@ -107,6 +113,10 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,Parley}"; Flags: no
 [Code]
 var
   Updating: Boolean;
+  { 升级的是改名前的安装（安装目录中有旧程序）。 }
+  LegacyInstall: Boolean;
+  { 删掉了指向旧程序的桌面快捷方式，装完后重建。 }
+  LegacyDesktopIcon: Boolean;
 
 function HasParam(const Name: String): Boolean;
 var
@@ -135,7 +145,7 @@ begin
   if Updating then
   begin
     Waited := 0;
-    while CheckForMutexes('{#AppMutex}') and (Waited < 60000) do
+    while CheckForMutexes('{#AppMutex},{#LegacyAppMutex}') and (Waited < 60000) do
     begin
       Sleep(250);
       Waited := Waited + 250;
@@ -144,21 +154,50 @@ begin
   Result := True;
 end;
 
-{ 升级时把改名前的桌面快捷方式改成新名称（更新时不重新选择“创建桌面快捷方式”任务）。 }
-procedure RenameOldDesktopIcon;
+{ 升级改名前的安装时，旧的桌面快捷方式指向将被删除的旧程序：先删掉，装完后重建。 }
+procedure RemoveLegacyDesktopIcons;
 var
-  Old, New: String;
+  I: Integer;
+  Name: String;
 begin
-  Old := ExpandConstant('{autodesktop}\Letterdesk.lnk');
-  New := ExpandConstant('{autodesktop}\Parley.lnk');
-  if FileExists(Old) and not FileExists(New) then
-    RenameFile(Old, New);
+  for I := 0 to 1 do
+  begin
+    if I = 0 then
+      Name := ExpandConstant('{autodesktop}\Letterdesk.lnk')
+    else
+      Name := ExpandConstant('{autodesktop}\Parley.lnk');
+    if FileExists(Name) and DeleteFile(Name) then
+      LegacyDesktopIcon := True;
+  end;
+end;
+
+{ 装完后把桌面快捷方式和开机启动项改为指向新程序。更新时不重新选择任务，不能靠 [Icons] 和 [Registry]。 }
+procedure MigrateLegacyInstall;
+var
+  Run, Exe, Value: String;
+begin
+  Exe := ExpandConstant('{app}\{#AppExe}');
+  if LegacyDesktopIcon and not FileExists(ExpandConstant('{autodesktop}\Parley.lnk')) then
+    CreateShellLink(ExpandConstant('{autodesktop}\Parley.lnk'), 'Parley', Exe, '', ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
+  Run := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegQueryStringValue(HKCU, Run, '{#LegacyRunName}', Value) then
+  begin
+    RegDeleteValue(HKCU, Run, '{#LegacyRunName}');
+    RegWriteStringValue(HKCU, Run, 'Parley', '"' + Exe + '" --hidden');
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
-    RenameOldDesktopIcon;
+  { ssInstall 在 [InstallDelete] 删除旧程序、[Icons] 创建快捷方式之前。 }
+  if CurStep = ssInstall then
+  begin
+    LegacyInstall := FileExists(ExpandConstant('{app}\{#LegacyAppExe}'));
+    if LegacyInstall then
+      RemoveLegacyDesktopIcons;
+  end;
+  if (CurStep = ssPostInstall) and LegacyInstall then
+    MigrateLegacyInstall;
 end;
 
 { 自动更新结束（成功或失败）后重新打开 Parley。 }
@@ -170,6 +209,9 @@ begin
   if not Updating then
     Exit;
   Exe := ExpandConstant('{param:LDRELAUNCH|}');
+  { 从改名前的版本更新时，传入的旧程序已被删除，改为打开新程序。 }
+  if (Exe <> '') and not FileExists(Exe) and LegacyInstall then
+    Exe := ExpandConstant('{app}\{#AppExe}');
   if (Exe = '') or not FileExists(Exe) then
     Exit;
   Params := '';

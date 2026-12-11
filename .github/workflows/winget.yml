@@ -37,7 +37,6 @@ jobs:
           $assets = gh release view "v$version" --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw "无法读取 v$version 的发布文件" }
           $name = "Parley-$version-x64-setup.exe"
-          if ($name -notin $assets) { $name = "Letterdesk-$version-x64-setup.exe" }
           gh release download "v$version" --pattern $name --dir dist
           if ($LASTEXITCODE -ne 0) { throw "无法下载安装包 $name" }
           $setup = Get-Item (Join-Path dist $name)

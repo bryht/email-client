@@ -14,8 +14,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-/// Letterdesk 的公共客户端 ID；使用其他应用注册的发行版可在构建时覆盖。
-pub const DEFAULT_OUTLOOK_CLIENT_ID: &str = match option_env!("LETTERDESK_OUTLOOK_CLIENT_ID") {
+/// Parley 的公共客户端 ID；使用其他应用注册的发行版可在构建时覆盖。
+pub const DEFAULT_OUTLOOK_CLIENT_ID: &str = match option_env!("PARLEY_OUTLOOK_CLIENT_ID") {
     Some(id) if !id.is_empty() => id,
     _ => "a0aea515-155b-4205-8918-e6c2ac24301d",
 };

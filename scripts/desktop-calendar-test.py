@@ -60,14 +60,14 @@ def process(args, log, env=None):
 
 def run(root):
     os.environ.update(XDG_RUNTIME_DIR=str(root / "runtime"), XDG_DATA_HOME=str(root / "data"),
-                      LETTERDESK_CONFIG_DIR=str(root / "config"), TZ="UTC",
-                      LETTERDESK_SYNC_INTERVAL_SECONDS="0")
+                      PARLEY_CONFIG_DIR=str(root / "config"), TZ="UTC",
+                      PARLEY_SYNC_INTERVAL_SECONDS="0")
     (root / "runtime").mkdir(mode=0o700)
     keyring = root / "runtime/keyring"
     keyring.mkdir(mode=0o700)
     os.environ["GNOME_KEYRING_CONTROL"] = str(keyring)
     subprocess.run(["gnome-keyring-daemon", "--unlock", "--components=secrets",
-                    "--control-directory", str(keyring)], input=b"letterdesk-test", check=True)
+                    "--control-directory", str(keyring)], input=b"parley-test", check=True)
     # 模拟系统浏览器完成本机 PKCE 回调。
     browser = root / "browser.py"
     browser.write_text("#!/usr/bin/python3\nimport sys, urllib.request\n"
@@ -153,7 +153,7 @@ def run(root):
 
     @contextlib.contextmanager
     def desktop(*args):
-        with process([BIN / "letterdesk-desktop", *args], root / "desktop.log") as app:
+        with process([BIN / "parley-desktop", *args], root / "desktop.log") as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
             def painted():
                 if app.poll() is not None:
@@ -180,7 +180,7 @@ def run(root):
     config = root / "outlook.json"
     config.write_text(json.dumps(dict(kind="outlook", address=ADDRESS, base=f"http://127.0.0.1:{GRAPH}",
                                       client_id="00000000-1e77-4de5-8000-000000000001")))
-    with process([BIN / "letterdesk-mock", "--me", ADDRESS, "--graph-port", GRAPH,
+    with process([BIN / "parley-mock", "--me", ADDRESS, "--graph-port", GRAPH,
                   "--imap-port", GRAPH + 1, "--smtp-port", GRAPH + 2], root / "mock.log"):
         wait_for("模拟邮箱启动", lambda: "IMAP" in (root / "mock.log").read_text())
         with desktop("--account", config, "--mailbox", mailbox, "--email", "samples/maya-meeting.eml") as wid:

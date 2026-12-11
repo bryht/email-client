@@ -6,9 +6,11 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const DATABASE: &str = "letterdesk.sqlite3";
+const DATABASE: &str = "parley.sqlite3";
+/// 改名前（Letterdesk）的数据库文件名。打开邮箱时改为 `DATABASE`。
+const LEGACY_DATABASE: &str = "letterdesk.sqlite3";
 const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -132,7 +134,7 @@ pub struct Store(Connection);
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, Error> {
         fs::create_dir_all(dir)?;
-        let mut conn = Connection::open(dir.join(DATABASE))?;
+        let mut conn = Connection::open(database(dir))?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == 0 {
@@ -269,9 +271,26 @@ pub fn visit_placed(
     Ok(true)
 }
 
+/// 邮箱数据库的路径。目录中只有改名前的数据库时先把它改名；无法改名时（例如目录只读，
+/// 或上次异常退出留下了回滚日志，要先由 SQLite 恢复）这次仍使用旧文件。
+fn database(dir: &Path) -> PathBuf {
+    let path = dir.join(DATABASE);
+    let legacy = dir.join(LEGACY_DATABASE);
+    if path.exists() || !legacy.exists() {
+        return path;
+    }
+    if dir.join(format!("{LEGACY_DATABASE}-journal")).exists() {
+        return legacy;
+    }
+    match fs::rename(&legacy, &path) {
+        Ok(()) => path,
+        Err(_) => legacy,
+    }
+}
+
 /// 返回只读连接和数据库版本；版本 1 的邮箱可以浏览，但要等下次同步升级后才有全文索引。
 fn read_connection(dir: &Path) -> Result<Option<(Connection, i64)>, Error> {
-    let path = dir.join(DATABASE);
+    let path = database(dir);
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -471,6 +490,28 @@ mod tests {
                 ("a_b.eml".into(), b"underscore".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn renames_the_database_written_before_the_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        {
+            let mut store = Store::open(dir).unwrap();
+            let update = store.begin_folder().unwrap();
+            update.insert("a.eml", &mail("Hi", "body")).unwrap();
+            update.commit().unwrap();
+        }
+        fs::rename(dir.join(DATABASE), dir.join(LEGACY_DATABASE)).unwrap();
+        // 回滚日志还在时先用旧文件，交给 SQLite 恢复。
+        fs::write(dir.join(format!("{LEGACY_DATABASE}-journal")), b"").unwrap();
+        assert_eq!(database(dir), dir.join(LEGACY_DATABASE));
+        fs::remove_file(dir.join(format!("{LEGACY_DATABASE}-journal"))).unwrap();
+        assert_eq!(
+            read_message(dir, "a.eml").unwrap(),
+            Some(mail("Hi", "body"))
+        );
+        assert!(dir.join(DATABASE).is_file() && !dir.join(LEGACY_DATABASE).exists());
     }
 
     fn mail(subject: &str, body: &str) -> Vec<u8> {

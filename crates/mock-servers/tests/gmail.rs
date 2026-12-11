@@ -187,7 +187,7 @@ fn gmail_smtp_sends_and_saves_to_sent() {
         s.trim_end().to_string()
     };
     assert!(line().starts_with("220"));
-    write!(w, "EHLO letterdesk\r\n").unwrap();
+    write!(w, "EHLO parley\r\n").unwrap();
     loop {
         let l = line();
         if l.starts_with("250 ") {
