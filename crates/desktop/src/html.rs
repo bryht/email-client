@@ -135,7 +135,9 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
         ""
     } else {
         r#":where(table[border]:not([border="0"])) { border:1px solid #8a928c; border-collapse:separate !important; border-spacing:0 }
-        :where(table[border]:not([border="0"]) > :is(thead,tbody,tfoot) > tr > :is(td,th)) { border:1px solid #8a928c }"#
+        :where(table[border]:not([border="0"]) > :is(thead,tbody,tfoot) > tr > :is(td,th)) { border:1px solid #8a928c }
+        .letterdesk-image-alt { display:inline-block; max-width:100%; padding:1px 6px; border:1px dashed #b7bdb8;
+          border-radius:3px; color:#5f6661; font-size:.9em; line-height:1.4; vertical-align:middle }"#
     };
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\

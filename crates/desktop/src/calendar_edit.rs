@@ -318,31 +318,22 @@ fn DateTimeField(
     #[props(default)] revision: u64,
     on_value: EventHandler<String>,
 ) -> Element {
-    let (input_type, format) = match kind {
-        FieldKind::Date => ("date", "YYYY-MM-DD"),
-        FieldKind::Time => ("time", "HH:MM"),
-    };
-    if crate::platform::WEBVIEW {
+    #[cfg(feature = "webview")]
+    {
+        let _ = revision;
+        let input_type = match kind {
+            FieldKind::Date => "date",
+            FieldKind::Time => "time",
+        };
         return rsx! {
             input { r#type: input_type, required: true, disabled, aria_label: label, value,
                 oninput: move |event| on_value.call(event.value()), }
         };
     }
-    // Rust 保留表单的输入值。只有程序主动改值时才同步回 Blitz，避免重绘吞掉输入。
-    let mut applied = use_signal(|| revision);
-    let mut rendered = use_signal(|| value.clone());
-    use_effect(use_reactive!(|(value, revision)| {
-        if revision != *applied.peek() {
-            applied.set(revision);
-            rendered.set(value);
-        }
-    }));
+    // Blitz 没有日期、时间输入框，用带月历和方向键调整的文本框代替。
+    #[cfg(not(feature = "webview"))]
     rsx! {
-        input { r#type: "text", class: "native-event-date-time", disabled,
-            aria_label: "{label} ({format})", placeholder: format,
-            oninput: move |event| on_value.call(event.value()),
-            ..crate::platform::initial_field(&rendered()),
-        }
+        crate::platform::NativeDateTime { value, label, time: kind == FieldKind::Time, disabled, revision, on_value }
     }
 }
 

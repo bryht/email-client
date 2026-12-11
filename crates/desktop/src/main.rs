@@ -385,7 +385,7 @@ fn main() {
         }
         None => None,
     };
-    if _instance.is_some() && platform::WEBVIEW {
+    if _instance.is_some() {
         // 上次下载好的更新：先安装，装完由安装程序按原来的方式重新启动 Letterdesk。
         if let Some(ready) = update::ready_at_startup() {
             match update::launch(&ready, update::How::Startup { hidden }) {
@@ -558,7 +558,7 @@ fn App() -> Element {
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),initial_shown:all.peek().shown(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
       div { class: "desktop-root",
-        div { inert:panel.then_some(""), hidden: !platform::WEBVIEW && panel, style:"display:contents",
+        div { inert:panel.then_some(""), style:"display:contents",
             {view}
             if let Some(ready) = update_ready().filter(|_| !update_later()) {
                 div { class:"update-bar", role:"status",
@@ -2409,9 +2409,6 @@ fn MailboxView(
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
                         onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { search_query.set(String::new()); search_input += 1; },
                         ..platform::initial_field(&search_query.peek()),
-                    }
-                    if !platform::WEBVIEW && search_query().is_empty() {
-                        span { class: "native-search-placeholder", aria_hidden: "true", {tr("搜索邮件  /", "Search mail  /")} }
                     }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }

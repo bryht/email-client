@@ -6,6 +6,8 @@ compile_error!("Enable the webview or native feature to build letterdesk-desktop
 #[cfg(all(feature = "native", not(feature = "webview")))]
 mod native;
 #[cfg(all(feature = "native", not(feature = "webview")))]
+mod native_date;
+#[cfg(all(feature = "native", not(feature = "webview")))]
 pub mod native_editor;
 #[cfg(all(feature = "native", not(feature = "webview")))]
 mod native_mail;
@@ -15,6 +17,8 @@ mod webview;
 
 #[cfg(all(feature = "native", not(feature = "webview")))]
 pub use native::*;
+#[cfg(all(feature = "native", not(feature = "webview")))]
+pub use native_date::NativeDateTime;
 #[cfg(all(feature = "native", not(feature = "webview")))]
 pub use native_mail::{MessageBody, native_selftest};
 pub use native_select::NativeSelect;

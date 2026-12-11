@@ -152,7 +152,8 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
             // 网页中的脚本还没装好时（第一次显示）的后备；位置已经对了就什么也不做。
             onmounted: move |event| async move {
                 let top = *scroll_top.peek();
-                if top > 0.0 {
+                // Native 在排版前写入滚动位置，排版后按新内容校正，第一帧就画在原处。
+                if top > 0.0 && !crate::platform::restore_scroll_top(&event.data(), top) {
                     let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
                 }
             },
@@ -544,7 +545,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let top = place.write().enter(conversation.clone());
                     let conversation = conversation.clone();
                     async move {
-                        if top > 0.0 {
+                        if top > 0.0 && !crate::platform::restore_scroll_top(&event.data(), top) {
                             let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
                         }
                         if props.can_mark_read {
