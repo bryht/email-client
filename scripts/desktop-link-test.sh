@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # 桌面原型：在来信 iframe 中真实点击一个链接，检查它在系统浏览器中打开、而不是在应用内打开。
 # 需要 Linux、Xvfb 和 xdotool。用法：
-#   xvfb-run -a scripts/desktop-link-test.sh [letterdesk-desktop 可执行文件]
+#   xvfb-run -a scripts/desktop-link-test.sh [parley-desktop 可执行文件]
 set -euo pipefail
 
-BIN="${1:-target/debug/letterdesk-desktop}"
+BIN="${1:-target/debug/parley-desktop}"
 WORK="$(mktemp -d)"
 trap 'if [[ -n ${PID:-} ]]; then kill "$PID" 2>/dev/null || true; fi; rm -rf "$WORK"' EXIT
-export LETTERDESK_CONFIG_DIR="$WORK/config"
+export PARLEY_CONFIG_DIR="$WORK/config"
 
 cat > "$WORK/link.eml" <<'EML'
 From: Maya Patel <maya@example.com>

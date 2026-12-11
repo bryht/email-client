@@ -17,7 +17,7 @@ use mail_sync::send::{SendReport, SendStatus};
 use std::sync::{Mutex, OnceLock};
 
 /// 清洗后的来信里 `mailto:` 链接使用的协议。
-pub const MAILTO_SCHEME: &str = "letterdesk-mailto:";
+pub const MAILTO_SCHEME: &str = "parley-mailto:";
 
 type Channel = (
     UnboundedSender<String>,
@@ -987,7 +987,7 @@ mod tests {
         assert!(take_mailto_receiver().is_none());
         assert!(intercept_navigation("about:srcdoc"));
         assert!(!intercept_navigation(
-            "letterdesk-mailto:maya@example.com?subject=Hi"
+            "parley-mailto:maya@example.com?subject=Hi"
         ));
         assert_eq!(rx.try_recv().unwrap(), "mailto:maya@example.com?subject=Hi");
     }

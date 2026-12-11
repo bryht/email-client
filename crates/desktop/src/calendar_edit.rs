@@ -175,7 +175,7 @@ impl Draft {
             (start, end)
         };
         Ok(NewEvent {
-            uid: format!("{}@letterdesk", uuid::Uuid::new_v4().simple()),
+            uid: format!("{}@parley", uuid::Uuid::new_v4().simple()),
             subject: subject.to_owned(),
             start,
             end,
@@ -590,7 +590,7 @@ mod tests {
             (event.start, event.end),
             (start.as_second(), start.as_second() + 3600)
         );
-        assert!(event.uid.ends_with("@letterdesk"));
+        assert!(event.uid.ends_with("@parley"));
         assert_ne!(
             event.uid,
             d.to_event(&beijing()).unwrap().uid,

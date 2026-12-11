@@ -136,7 +136,7 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
     } else {
         r#":where(table[border]:not([border="0"])) { border:1px solid #8a928c; border-collapse:separate !important; border-spacing:0 }
         :where(table[border]:not([border="0"]) > :is(thead,tbody,tfoot) > tr > :is(td,th)) { border:1px solid #8a928c }
-        .letterdesk-image-alt { display:inline-block; max-width:100%; padding:1px 6px; border:1px dashed #b7bdb8;
+        .parley-image-alt { display:inline-block; max-width:100%; padding:1px 6px; border:1px dashed #b7bdb8;
           border-radius:3px; color:#5f6661; font-size:.9em; line-height:1.4; vertical-align:middle }"#
     };
     format!(
@@ -198,7 +198,7 @@ pub fn clean_composer_html(html: &str) -> String {
         "img",
     ])
     .add_clean_content_tags(&["script", "style"])
-    .add_allowed_classes("p", &["letterdesk-signature"])
+    .add_allowed_classes("p", &["parley-signature", "letterdesk-signature"])
     .add_tag_attributes("a", &["href"])
     .add_tag_attributes("img", &["src", "alt"])
     .url_schemes(HashSet::from(["http", "https", "mailto", "data"]))
@@ -273,7 +273,9 @@ pub fn text_to_html(text: &str) -> String {
 }
 
 /// 签名是可编辑的普通段落。只保留这个类名，方便改写时原样留下落款。
-const SIGNATURE_START: &str = "<p class=\"letterdesk-signature\">";
+const SIGNATURE_START: &str = "<p class=\"parley-signature\">";
+/// 改名前（Letterdesk）保存的草稿中签名段的写法。
+const LEGACY_SIGNATURE_START: &str = "<p class=\"letterdesk-signature\">";
 
 pub fn signature_html(value: &str) -> String {
     let value = value.trim();
@@ -286,15 +288,16 @@ pub fn signature_html(value: &str) -> String {
 
 /// 返回正文与末尾的签名段。用户删除签名后不会在发送或恢复时再次补上。
 pub fn split_signature(html: &str) -> (&str, &str) {
-    if let Some((body, tail)) = html.rsplit_once(SIGNATURE_START)
-        && tail
-            .strip_suffix("</p>")
-            .is_some_and(|inside| !inside.contains("</p>"))
-    {
-        (body, &html[body.len()..])
-    } else {
-        (html, "")
+    for start in [SIGNATURE_START, LEGACY_SIGNATURE_START] {
+        if let Some((body, tail)) = html.rsplit_once(start)
+            && tail
+                .strip_suffix("</p>")
+                .is_some_and(|inside| !inside.contains("</p>"))
+        {
+            return (body, &html[body.len()..]);
+        }
     }
+    (html, "")
 }
 
 pub fn signed_body(body: &str, signature: &str) -> String {
@@ -627,6 +630,10 @@ mod tests {
         );
         assert!(!sig.contains("<市场部>"));
         assert_eq!(super::split_signature("<p>手动删除了签名</p>").1, "");
+        // 改名前保存的草稿：签名段的类名保留，照样认出。
+        let legacy =
+            super::clean_composer_html("<p>Hi</p><p class=\"letterdesk-signature\">— Lin</p>");
+        assert_eq!(super::split_signature(&legacy).0, "<p>Hi</p>");
     }
 
     use super::*;
@@ -672,10 +679,10 @@ mod tests {
     #[test]
     fn mailto_links_are_routed_to_the_app_and_cannot_be_forged() {
         let clean = sanitize_email(
-            "<a href=\"MAILTO:maya@example.com?subject=Hi\">a</a><a href=\"letterdesk-mailto:x@y.z\">b</a><a href=\"https://e.com\">c</a>",
+            "<a href=\"MAILTO:maya@example.com?subject=Hi\">a</a><a href=\"parley-mailto:x@y.z\">b</a><a href=\"https://e.com\">c</a>",
         );
         assert!(
-            clean.contains("href=\"letterdesk-mailto:maya@example.com?subject=Hi\""),
+            clean.contains("href=\"parley-mailto:maya@example.com?subject=Hi\""),
             "{clean}"
         );
         assert!(!clean.contains("x@y.z"), "{clean}");

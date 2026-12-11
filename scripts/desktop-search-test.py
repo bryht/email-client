@@ -53,7 +53,7 @@ def process(args, log, env=None):
 
 
 def run(root):
-    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0")
+    os.environ.update(PARLEY_CONFIG_DIR=str(root / "config"), PARLEY_SYNC_INTERVAL_SECONDS="0")
 
     # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
@@ -134,7 +134,7 @@ def run(root):
 
     @contextlib.contextmanager
     def desktop(*args):
-        with process([BIN / "letterdesk-desktop", *args], root / "desktop.log") as app:
+        with process([BIN / "parley-desktop", *args], root / "desktop.log") as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--onlyvisible",
                           "--pid", str(app.pid), "--name", "^Parley$").splitlines()[0]
             # Xvfb 没有窗口管理器：主动给窗口焦点，AccessKit 才报告控件的焦点状态。
@@ -200,11 +200,11 @@ def run(root):
     account = root / "account.json"
     account.write_text(json.dumps(dict(kind="gmail", address="lin@example.com",
                                        mock=f"127.0.0.1:{IMAP}:{SMTP}", days=90)))
-    env = dict(os.environ, LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
-    with process([BIN / "letterdesk-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
+    env = dict(os.environ, PARLEY_GMAIL_APP_PASSWORD=PASSWORD)
+    with process([BIN / "parley-mock", "--mailbox", SAMPLES, "--graph-port", str(GRAPH),
                   "--imap-port", str(IMAP), "--smtp-port", str(SMTP)], root / "mock.log"):
         wait_for("模拟邮箱启动", lambda: "IMAP" in (root / "mock.log").read_text())
-        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+        subprocess.run([BIN / "parley", "sync", "gmail", "--user", "lin@example.com", "--mock",
                         f"127.0.0.1:{IMAP}:{SMTP}", "--all", "--out", mail], env=env, check=True)
         with desktop("--mailbox", mail, "--me", "lin@example.com"):
             scenario()
@@ -218,9 +218,9 @@ def run(root):
         with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/deliver", recent_mail.encode(),
                                     timeout=3):
             pass
-        subprocess.run([BIN / "letterdesk", "sync", "gmail", "--user", "lin@example.com", "--mock",
+        subprocess.run([BIN / "parley", "sync", "gmail", "--user", "lin@example.com", "--mock",
                         f"127.0.0.1:{IMAP}:{SMTP}", "--days", "90", "--out", recent], env=env, check=True)
-        os.environ["LETTERDESK_GMAIL_APP_PASSWORD"] = PASSWORD
+        os.environ["PARLEY_GMAIL_APP_PASSWORD"] = PASSWORD
         with desktop("--mailbox", recent, "--account", account):
             search("合同")
             control("landmark|section", "Search results · 0")

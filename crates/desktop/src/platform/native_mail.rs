@@ -200,7 +200,7 @@ impl MailDocument {
         for (node, text) in blocked {
             let class = Attribute {
                 name: QualName::new(None, ns!(), LocalName::from("class")),
-                value: "letterdesk-image-alt".into(),
+                value: "parley-image-alt".into(),
             };
             let span = document.create_element(
                 QualName::new(None, ns!(html), LocalName::from("span")),
@@ -233,7 +233,7 @@ impl MailDocument {
         let mut document = self.html.mutate();
         let attr = QualName::new(None, ns!(), source);
         for (node, url) in remotes {
-            let alias = format!("letterdesk-image:{}", uuid::Uuid::new_v4());
+            let alias = format!("parley-image:{}", uuid::Uuid::new_v4());
             self.resources
                 .remote
                 .write()

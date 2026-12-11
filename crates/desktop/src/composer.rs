@@ -72,7 +72,7 @@ fn write_js(html: &str) -> String {
          if ({only_signature} && document.activeElement !== el) return el.innerHTML;
          el.focus();
          const r = document.createRange();
-         const sig = el.querySelector(':scope > p.letterdesk-signature');
+         const sig = el.querySelector(':scope > p.parley-signature');
          if (sig?.previousElementSibling) {{
              r.selectNodeContents(sig.previousElementSibling);
          }} else {{
@@ -94,7 +94,7 @@ pub fn focus_editor() {
              if (!el || el.offsetParent === null) return;
              el.focus();
              const r = document.createRange();
-             const sig = el.querySelector(':scope > p.letterdesk-signature');
+             const sig = el.querySelector(':scope > p.parley-signature');
              r.selectNodeContents(sig?.previousElementSibling ?? el);
              r.collapse(false);
              const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);

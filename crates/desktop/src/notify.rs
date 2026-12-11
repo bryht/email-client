@@ -1,4 +1,4 @@
-//! 新邮件的系统通知（PLAN 第 3 节）。Windows 上显示系统 Toast，点通知回到 Letterdesk 并打开这封邮件；
+//! 新邮件的系统通知（PLAN 第 3 节）。Windows 上显示系统 Toast，点通知回到 Parley 并打开这封邮件；
 //! 其他平台暂不显示。窗口在前台时不打扰。
 use crate::collection::Batch;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -117,7 +117,7 @@ mod platform {
 
     pub fn show(title: &str, text: &str, target: Activation) {
         let sender = super::channel().0.clone();
-        // 安装版使用开始菜单快捷方式登记的 Letterdesk 身份；直接运行的开发版没有登记，借用 PowerShell 的身份。
+        // 安装版使用开始菜单快捷方式登记的 Parley 身份；直接运行的开发版没有登记，借用 PowerShell 的身份。
         let app_id = if crate::identity::installed() {
             crate::identity::APP_ID
         } else {

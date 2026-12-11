@@ -960,7 +960,7 @@ mod tests {
         });
         let start = 1_796_000_000 / 86_400 * 86_400 + 9 * 3600;
         let mut event = NewEvent {
-            uid: "abc@letterdesk".into(),
+            uid: "abc@parley".into(),
             subject: "Pilot call".into(),
             start,
             end: start + 1800,
@@ -971,7 +971,7 @@ mod tests {
         let timed = create_event_at(&endpoint, &tokens(), None, &event).unwrap();
         assert_eq!(timed.calendar, "primary");
         assert_eq!((timed.start, timed.end), (start, start + 1800));
-        assert_eq!(timed.id, event_id("abc@letterdesk"));
+        assert_eq!(timed.id, event_id("abc@parley"));
         assert!(
             timed
                 .id

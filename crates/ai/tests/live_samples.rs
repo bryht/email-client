@@ -1,7 +1,7 @@
 //! 提示词回归检查：用真实 CLI 分析 `samples/` 中的每封邮件，与 `samples/expectations.json` 对照。
 //! 默认不运行；修改提示词后在有已登录 CLI 的环境中运行：
 //!
-//!   LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocapture
+//!   PARLEY_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocapture
 
 use ai::Assistant;
 use ai::cli::{CliBackend, CliConfig, CliKind};
@@ -11,18 +11,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[test]
-#[ignore = "需要本机已安装并登录的 CLI，设置 LETTERDESK_LIVE 后运行"]
+#[ignore = "需要本机已安装并登录的 CLI，设置 PARLEY_LIVE 后运行"]
 fn samples_match_expectations() {
-    let kind = match std::env::var("LETTERDESK_LIVE").as_deref() {
+    let kind = match std::env::var("PARLEY_LIVE").as_deref() {
         Ok("claude") => CliKind::ClaudeCode,
         Ok("ollama") => CliKind::Ollama,
         _ => {
-            eprintln!("未设置 LETTERDESK_LIVE，跳过");
+            eprintln!("未设置 PARLEY_LIVE，跳过");
             return;
         }
     };
     let mut config = CliConfig::new(kind);
-    config.model = std::env::var("LETTERDESK_LIVE_MODEL").ok();
+    config.model = std::env::var("PARLEY_LIVE_MODEL").ok();
     config.timeout = Duration::from_secs(300);
     let assistant = Assistant::new(CliBackend::new(config).unwrap(), "zh-CN");
 

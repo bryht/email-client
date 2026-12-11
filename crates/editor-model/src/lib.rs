@@ -245,7 +245,7 @@ impl Doc {
                 BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li>{inner}</li>"),
                 BlockKind::Quote => out += &format!("<blockquote>{inner}</blockquote>"),
                 BlockKind::Signature => {
-                    out += &format!("<p class=\"letterdesk-signature\">{inner}</p>")
+                    out += &format!("<p class=\"parley-signature\">{inner}</p>")
                 }
                 BlockKind::Image { image } => {
                     out += &format!("<p><img src=\"{}\" alt=\"\"></p>", image.data_url())
@@ -388,9 +388,10 @@ fn walk_blocks(node: &Handle, doc: &mut Doc, list: Option<(&str, &mut u32)>) {
                         let mut runs = vec![];
                         let mut images = vec![];
                         walk_inline(child, Style::default(), &mut runs, &mut images);
-                        let kind = if attr(child, "class")
-                            .is_some_and(|c| c.contains("letterdesk-signature"))
-                        {
+                        let kind = if attr(child, "class").is_some_and(|c| {
+                            // 后者是改名前（Letterdesk）保存的草稿。
+                            c.contains("parley-signature") || c.contains("letterdesk-signature")
+                        }) {
                             BlockKind::Signature
                         } else if tag == "div" {
                             BlockKind::Div
@@ -604,7 +605,7 @@ pub fn view_to_html(view: &View) -> String {
             BlockKind::Bullet | BlockKind::Numbered(_) => out += &format!("<li{data}>{inner}</li>"),
             BlockKind::Quote => out += &format!("<blockquote{data}>{inner}</blockquote>"),
             BlockKind::Signature => {
-                out += &format!("<p class=\"letterdesk-signature\"{data}>{inner}</p>")
+                out += &format!("<p class=\"parley-signature\"{data}>{inner}</p>")
             }
             BlockKind::Image { image } => {
                 let c = if caret.is_some() { CARET } else { "" };
@@ -627,7 +628,7 @@ mod tests {
 
     #[test]
     fn parses_and_round_trips() {
-        let html = "<p>Hi <b>Maya</b>,</p><ul><li>one</li><li>two</li></ul><ol><li>a</li></ol><blockquote>q</blockquote><p class=\"letterdesk-signature\">— Lin</p>";
+        let html = "<p>Hi <b>Maya</b>,</p><ul><li>one</li><li>two</li></ul><ol><li>a</li></ol><blockquote>q</blockquote><p class=\"parley-signature\">— Lin</p>";
         let doc = Doc::parse_html(html);
         assert_eq!(doc.blocks.len(), 6);
         assert_eq!(doc.blocks[3].kind, BlockKind::Numbered(1));

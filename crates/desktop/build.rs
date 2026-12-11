@@ -1,19 +1,19 @@
-//! Windows：把图标和版本信息嵌入 letterdesk-desktop.exe（资源管理器、任务栏和 SmartScreen 显示）。
+//! Windows：把图标和版本信息嵌入 parley-desktop.exe（资源管理器、任务栏和 SmartScreen 显示）。
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/letterdesk.ico");
+    println!("cargo:rerun-if-changed=assets/parley.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     let mut resource = winresource::WindowsResource::new();
     resource
-        .set_icon("assets/letterdesk.ico")
+        .set_icon("assets/parley.ico")
         .set("ProductName", "Parley")
         .set("FileDescription", "Parley")
         .set("CompanyName", "Parley contributors")
         .set("LegalCopyright", "GPL-3.0-or-later")
-        .set("OriginalFilename", "letterdesk-desktop.exe")
+        .set("OriginalFilename", "parley-desktop.exe")
         .set("ProductVersion", &version)
         .set("FileVersion", &version);
     if let Err(e) = resource.compile() {

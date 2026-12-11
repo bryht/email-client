@@ -1,7 +1,7 @@
 //! 桌面渲染器与窗口事件的适配层。
 
 #[cfg(not(any(feature = "webview", feature = "native")))]
-compile_error!("Enable the webview or native feature to build letterdesk-desktop");
+compile_error!("Enable the webview or native feature to build parley-desktop");
 
 #[cfg(all(feature = "native", not(feature = "webview")))]
 mod native;

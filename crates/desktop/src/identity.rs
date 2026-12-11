@@ -1,14 +1,14 @@
 //! 安装版的应用身份（Windows）。安装包在开始菜单快捷方式上登记 AppUserModelID，
-//! 程序启动时声明同一个 ID，通知和任务栏就显示为 Letterdesk；同时创建命名互斥量，
-//! 安装和卸载程序据此提示用户先退出 Letterdesk。开发时直接运行的程序不做这些。
+//! 程序启动时声明同一个 ID，通知和任务栏就显示为 Parley；同时创建命名互斥量，
+//! 安装和卸载程序据此提示用户先退出 Parley。开发时直接运行的程序不做这些。
 
 /// 开始菜单快捷方式和通知使用的 AppUserModelID，也是 winget 的包标识。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const APP_ID: &str = "Letterdesk.Letterdesk";
+pub const APP_ID: &str = "Parley.Parley";
 
 /// 安装包 `AppMutex` 检查的互斥量名称。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const RUNNING_MUTEX: &str = "Letterdesk.Running";
+pub const RUNNING_MUTEX: &str = "Parley.Running";
 
 /// 由安装包安装：程序目录中有 Inno Setup 的卸载程序。
 pub fn installed() -> bool {

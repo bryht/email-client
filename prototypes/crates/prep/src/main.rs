@@ -8,7 +8,7 @@ mod html;
 
 #[allow(dead_code)]
 mod newmsg {
-    pub const MAILTO_SCHEME: &str = "letterdesk-mailto:";
+    pub const MAILTO_SCHEME: &str = "parley-mailto:";
 }
 
 use std::path::Path;

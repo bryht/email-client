@@ -1,5 +1,5 @@
 //! 卸载时的清理。安装包的卸载程序在删除文件前运行
-//! `letterdesk-desktop --uninstall-cleanup [--remove-data]`。
+//! `parley-desktop --uninstall-cleanup [--remove-data]`。
 //!
 //! - 总是取消“开机时启动”；
 //! - 用户选择删除本地数据时，再删除各账号保存在系统凭据管理器中的登录凭据、默认位置的邮件缓存
@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 pub const FLAG: &str = "--uninstall-cleanup";
 pub const REMOVE_DATA: &str = "--remove-data";
 
-/// 默认缓存根目录（`%LOCALAPPDATA%\Letterdesk`）。
+/// 默认缓存根目录（`%LOCALAPPDATA%\Parley`）。
 fn data_root() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("Letterdesk"))
+    dirs::data_local_dir().map(|d| d.join("Parley"))
 }
 
 pub fn run(remove_data: bool) -> Result<(), String> {
@@ -82,8 +82,8 @@ mod tests {
     #[test]
     fn removes_credentials_and_default_folders_but_keeps_custom_caches() {
         let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("local/Letterdesk");
-        let config = root.path().join("roaming/Letterdesk");
+        let data = root.path().join("local/Parley");
+        let config = root.path().join("roaming/Parley");
         let custom = root.path().join("Documents/mail");
         for dir in [&data.join("mailboxes/gmail-a"), &config, &custom] {
             std::fs::create_dir_all(dir).unwrap();

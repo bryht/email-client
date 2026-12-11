@@ -2,7 +2,7 @@
 //!
 //! 启动 1 分钟后及之后每小时查询 GitHub 上最新的正式 Release（草稿和预发布不算），托盘菜单的
 //! “检查更新”可以立即检查。有更高版本时下载安装包，用同一 Release 中的 `SHA256SUMS.txt` 核对后
-//! 放进 `%LOCALAPPDATA%\Letterdesk\updates`，然后通知界面：窗口左下角和托盘菜单出现“重启并更新”。
+//! 放进 `%LOCALAPPDATA%\Parley\updates`，然后通知界面：窗口左下角和托盘菜单出现“重启并更新”。
 //! 下载好的更新在以下时机安装：
 //!
 //! - 用户点“重启并更新”：显示安装进度，装完重新打开窗口；
@@ -15,7 +15,7 @@
 //! 联网使用系统的证书库（企业网络、杀毒软件的 HTTPS 检查常装有自己的根证书），并在没有设置
 //! `HTTPS_PROXY` 等环境变量时使用 Windows 的系统代理（“设置 → 网络 → 代理”中的手动代理）。
 //!
-//! 安装包以 `/LDUPDATE` 运行，先等 Letterdesk 退出（见 packaging/windows/letterdesk.iss），
+//! 安装包以 `/LDUPDATE` 运行，先等 Parley 退出（见 packaging/windows/parley.iss），
 //! 用 `/LDRELAUNCH` 指定装完（或安装失败）后重新打开的程序。每个下载好的安装包只自动尝试一次：
 //! 启动前留下标记，再次启动时仍是旧版本就删掉它，等下一次检查重新下载。
 //!
@@ -39,7 +39,6 @@ const DOWNLOAD_PREFIXES: [&str; 2] = [
     "https://github.com/bryht/parley/releases/download/",
 ];
 const INSTALLER_PREFIX: &str = "Parley-";
-const LEGACY_INSTALLER_PREFIX: &str = "Letterdesk-";
 const INSTALLER_SUFFIX: &str = "-x64-setup.exe";
 const SUMS: &str = "SHA256SUMS.txt";
 /// 启动后多久第一次检查，之后每隔多久检查一次。
@@ -88,17 +87,16 @@ pub fn available() -> bool {
 
 /// 下载的安装包放在这里（卸载时选择删除本地数据会一并删除）。
 fn dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("Letterdesk").join("updates"))
+    dirs::data_local_dir().map(|d| d.join("Parley").join("updates"))
 }
 
-fn installer_name(prefix: &str, version: &Version) -> String {
-    format!("{prefix}{version}{INSTALLER_SUFFIX}")
+fn installer_name(version: &Version) -> String {
+    format!("{INSTALLER_PREFIX}{version}{INSTALLER_SUFFIX}")
 }
 
 fn installer_version(name: &str) -> Option<Version> {
     let version = name
-        .strip_prefix(INSTALLER_PREFIX)
-        .or_else(|| name.strip_prefix(LEGACY_INSTALLER_PREFIX))?
+        .strip_prefix(INSTALLER_PREFIX)?
         .strip_suffix(INSTALLER_SUFFIX)?;
     Version::parse(version).ok()
 }
@@ -382,11 +380,8 @@ fn offer(release: &Release, current: &Version) -> Result<Option<Offer>, String> 
         }
         Ok(asset.clone())
     };
-    let name = installer_name(INSTALLER_PREFIX, &version);
-    let installer = checked_asset(
-        find(&name).or_else(|| find(&installer_name(LEGACY_INSTALLER_PREFIX, &version))),
-        &name,
-    )?;
+    let name = installer_name(&version);
+    let installer = checked_asset(find(&name), &name)?;
     if installer.size > MAX_INSTALLER {
         return Err(t!(
             "安装包过大：{} 字节",
@@ -438,7 +433,7 @@ fn agent() -> ureq::Agent {
     config
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(10 * 60)))
-        .user_agent(format!("Letterdesk/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Parley/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -640,11 +635,11 @@ mod tests {
 
     #[test]
     fn offers_only_newer_stable_releases_with_installer_and_checksums() {
-        let assets = vec![asset("Letterdesk-0.2.0-x64-setup.exe"), asset(SUMS)];
+        let assets = vec![asset("Parley-0.2.0-x64-setup.exe"), asset(SUMS)];
         let r = release("v0.2.0", assets.clone());
         let o = offer(&r, &v("0.1.0")).unwrap().unwrap();
         assert_eq!(o.version, v("0.2.0"));
-        assert_eq!(o.installer.name, "Letterdesk-0.2.0-x64-setup.exe");
+        assert_eq!(o.installer.name, "Parley-0.2.0-x64-setup.exe");
         assert_eq!(o.sums.name, SUMS);
         // 同一版本或更旧的版本不更新。
         assert!(offer(&r, &v("0.2.0")).unwrap().is_none());
@@ -655,7 +650,7 @@ mod tests {
         assert!(offer(&draft, &v("0.1.0")).unwrap().is_none());
         let pre = release(
             "v0.3.0-beta.1",
-            vec![asset("Letterdesk-0.3.0-beta.1-x64-setup.exe"), asset(SUMS)],
+            vec![asset("Parley-0.3.0-beta.1-x64-setup.exe"), asset(SUMS)],
         );
         assert!(offer(&pre, &v("0.1.0")).unwrap().is_none());
         // 缺少文件或下载地址不在本仓库时报错。
@@ -667,7 +662,7 @@ mod tests {
 
     #[test]
     fn offers_releases_after_the_repository_rename() {
-        let mut assets = vec![asset("Letterdesk-0.2.0-x64-setup.exe"), asset(SUMS)];
+        let mut assets = vec![asset("Parley-0.2.0-x64-setup.exe"), asset(SUMS)];
         for asset in &mut assets {
             asset.browser_download_url = format!(
                 "https://github.com/bryht/parley/releases/download/v0.2.0/{}",
@@ -679,29 +674,10 @@ mod tests {
     }
 
     #[test]
-    fn prefers_parley_when_both_installer_names_are_published() {
-        let r = release(
-            "v0.2.0",
-            vec![
-                asset("Letterdesk-0.2.0-x64-setup.exe"),
-                asset("Parley-0.2.0-x64-setup.exe"),
-                asset(SUMS),
-            ],
-        );
-        let o = offer(&r, &v("0.1.0")).unwrap().unwrap();
-        assert_eq!(o.installer.name, "Parley-0.2.0-x64-setup.exe");
-    }
-
-    #[test]
     fn reads_checksums_written_by_the_release_workflow() {
         let hash = "ab".repeat(32);
-        let sums = format!(
-            "{hash}  Parley-0.2.0-x64-setup.exe\r\n{hash}  Letterdesk-0.2.0-x64-setup.exe\r\n"
-        );
-        for name in [
-            "Parley-0.2.0-x64-setup.exe",
-            "Letterdesk-0.2.0-x64-setup.exe",
-        ] {
+        let sums = format!("{hash}  Parley-0.2.0-x64-setup.exe\r\n{hash}  Other-0.2.0.zip\r\n");
+        for name in ["Parley-0.2.0-x64-setup.exe", "Other-0.2.0.zip"] {
             assert_eq!(expected_sha256(&sums, name), Some([0xab; 32]));
         }
         assert_eq!(expected_sha256(&sums, "other.exe"), None);
@@ -727,13 +703,13 @@ mod tests {
     fn startup_picks_the_newest_untried_installer_and_cleans_up() {
         let dir = tempfile::tempdir().unwrap();
         let touch = |name: &str| std::fs::write(dir.path().join(name), b"x").unwrap();
-        touch("Letterdesk-0.1.0-x64-setup.exe"); // 当前版本：删除
-        touch("Letterdesk-0.2.0-x64-setup.exe");
+        touch("Parley-0.1.0-x64-setup.exe"); // 当前版本：删除
+        touch("Parley-0.2.0-x64-setup.exe");
         touch("Parley-0.3.0-x64-setup.exe");
-        touch("Letterdesk-0.4.0-x64-setup.exe"); // 已尝试过：删除
-        touch("Letterdesk-0.4.0-x64-setup.tried");
-        touch("Letterdesk-0.5.0-x64-setup.part"); // 中断的下载：删除
-        touch("Letterdesk-0.6.0-x64-setup.tried"); // 没有安装包的标记：删除
+        touch("Parley-0.4.0-x64-setup.exe"); // 已尝试过：删除
+        touch("Parley-0.4.0-x64-setup.tried");
+        touch("Parley-0.5.0-x64-setup.part"); // 中断的下载：删除
+        touch("Parley-0.6.0-x64-setup.tried"); // 没有安装包的标记：删除
         let ready = scan(dir.path(), &v("0.1.0")).unwrap();
         assert_eq!(ready.version, v("0.3.0"));
         assert_eq!(
@@ -747,10 +723,7 @@ mod tests {
         left.sort();
         assert_eq!(
             left,
-            [
-                "Letterdesk-0.2.0-x64-setup.exe",
-                "Parley-0.3.0-x64-setup.exe"
-            ]
+            ["Parley-0.2.0-x64-setup.exe", "Parley-0.3.0-x64-setup.exe"]
         );
         // 下载 0.3.0 后只保留它；装上之后也删掉。
         remove_others(dir.path(), &ready.installer);
@@ -780,7 +753,7 @@ mod tests {
 
     #[test]
     fn installer_arguments_match_the_setup_script() {
-        let exe = Path::new(r"C:\Users\a b\Letterdesk\letterdesk-desktop.exe");
+        let exe = Path::new(r"C:\Users\a b\Parley\parley-desktop.exe");
         let log = Path::new(r"C:\tmp\setup.log");
         let args = installer_args(How::Restart, exe, log);
         assert_eq!(args[0], "/SILENT");
@@ -803,7 +776,7 @@ mod tests {
 #[cfg(test)]
 mod live {
     /// 对真实的 GitHub Release 走一遍查询、下载和核对。需要网络，手动运行：
-    /// `cargo test -p letterdesk-desktop update::live -- --ignored`
+    /// `cargo test -p parley-desktop update::live -- --ignored`
     #[test]
     #[ignore]
     fn downloads_the_latest_release() {

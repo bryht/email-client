@@ -3774,67 +3774,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
-name = "letterdesk-cli"
-version = "0.1.0"
-dependencies = [
- "ai",
- "anyhow",
- "clap",
- "mail-core",
- "mail-store",
- "mail-sync",
- "serde_json",
- "ureq",
- "webbrowser",
-]
-
-[[package]]
-name = "letterdesk-desktop"
-version = "0.1.0"
-dependencies = [
- "accesskit_xplat",
- "ai",
- "ammonia",
- "blitz-dom",
- "blitz-html",
- "blitz-traits",
- "conversation",
- "data-url",
- "dioxus",
- "dioxus-native",
- "dirs",
- "editor-model",
- "email_address",
- "futures-channel",
- "futures-util",
- "image",
- "jiff",
- "keyboard-types",
- "mail-core",
- "mail-parser",
- "mail-store",
- "mail-sync",
- "mock-servers",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tauri-winrt-notification",
- "tempfile",
- "tokio",
- "tray-icon",
- "ureq",
- "uuid",
- "webbrowser",
- "webview2-com",
- "windows-core 0.62.2",
- "windows-registry",
- "windows-sys 0.61.2",
- "winresource",
-]
-
-[[package]]
 name = "lettre"
 version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5102,6 +5041,67 @@ dependencies = [
  "parlance",
  "parley_engine",
  "smallvec",
+]
+
+[[package]]
+name = "parley-cli"
+version = "0.1.0"
+dependencies = [
+ "ai",
+ "anyhow",
+ "clap",
+ "mail-core",
+ "mail-store",
+ "mail-sync",
+ "serde_json",
+ "ureq",
+ "webbrowser",
+]
+
+[[package]]
+name = "parley-desktop"
+version = "0.1.0"
+dependencies = [
+ "accesskit_xplat",
+ "ai",
+ "ammonia",
+ "blitz-dom",
+ "blitz-html",
+ "blitz-traits",
+ "conversation",
+ "data-url",
+ "dioxus",
+ "dioxus-native",
+ "dirs",
+ "editor-model",
+ "email_address",
+ "futures-channel",
+ "futures-util",
+ "image",
+ "jiff",
+ "keyboard-types",
+ "mail-core",
+ "mail-parser",
+ "mail-store",
+ "mail-sync",
+ "mock-servers",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tauri-winrt-notification",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "ureq",
+ "uuid",
+ "webbrowser",
+ "webview2-com",
+ "windows-core 0.62.2",
+ "windows-registry",
+ "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]

@@ -88,7 +88,7 @@ def distance(a, b):
 
 
 def run(root):
-    os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0")
+    os.environ.update(PARLEY_CONFIG_DIR=str(root / "config"), PARLEY_SYNC_INTERVAL_SECONDS="0")
 
     # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
@@ -163,7 +163,7 @@ def run(root):
             assert after and abs(after[1] - ry) <= 2, f"点 {name} 后这一行的位置变了：{ry} → {after}"
             print(f"通过：第 {n + 1} 次点击（{name}），列表没有跳动")
 
-    with process([BIN / "letterdesk-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
+    with process([BIN / "parley-desktop", "--mailbox", root / "mail", "--me", "lin@example.com"],
                  root / "desktop.log"):
         command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$")
         try:

@@ -1,5 +1,5 @@
 param(
-    [string]$Binary = "target/debug/letterdesk-desktop.exe",
+    [string]$Binary = "target/debug/parley-desktop.exe",
     [string]$Screenshot
 )
 
@@ -64,10 +64,10 @@ function Wait-ForWindow($App, [bool]$Visible, [switch]$TrayReady) {
 
 $profile = Join-Path ([IO.Path]::GetTempPath()) "parley-native-$([Guid]::NewGuid().ToString('N'))"
 New-Item $profile -ItemType Directory | Out-Null
-$savedConfig = $env:LETTERDESK_CONFIG_DIR
-$savedInterval = $env:LETTERDESK_SYNC_INTERVAL_SECONDS
-$env:LETTERDESK_CONFIG_DIR = $profile
-$env:LETTERDESK_SYNC_INTERVAL_SECONDS = "0"
+$savedConfig = $env:PARLEY_CONFIG_DIR
+$savedInterval = $env:PARLEY_SYNC_INTERVAL_SECONDS
+$env:PARLEY_CONFIG_DIR = $profile
+$env:PARLEY_SYNC_INTERVAL_SECONDS = "0"
 $processes = @()
 
 function Start-Preview($Label, [string[]]$Arguments) {
@@ -185,7 +185,7 @@ try {
             $null = $process.WaitForExit(5000)
         }
     }
-    $env:LETTERDESK_CONFIG_DIR = $savedConfig
-    $env:LETTERDESK_SYNC_INTERVAL_SECONDS = $savedInterval
+    $env:PARLEY_CONFIG_DIR = $savedConfig
+    $env:PARLEY_SYNC_INTERVAL_SECONDS = $savedInterval
     Remove-Item -Recurse -Force $profile
 }

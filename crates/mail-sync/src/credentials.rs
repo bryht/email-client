@@ -9,12 +9,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// 凭据在系统凭据管理器中的服务名。
-pub const SERVICE: &str = "Letterdesk";
+pub const SERVICE: &str = "Parley";
+/// 改名前（Letterdesk）的服务名。读取时找不到新条目就读旧条目，并把它移到新服务名下。
+const LEGACY_SERVICE: &str = "Letterdesk";
 
 /// 保存机密字符串的地方。
 pub trait SecretStore {
     fn gmail_password(&self, address: &str) -> Result<Option<String>, SyncError> {
-        match std::env::var("LETTERDESK_GMAIL_APP_PASSWORD") {
+        match std::env::var("PARLEY_GMAIL_APP_PASSWORD") {
             Ok(p) if !p.trim().is_empty() => Ok(Some(p)),
             _ => self.get(&gmail_key(address)),
         }
@@ -36,16 +38,35 @@ pub struct KeyringStore;
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>, SyncError> {
-        chunked_get(&OsKeyring, key)
+        get_or_migrate(&OsKeyring(SERVICE), &OsKeyring(LEGACY_SERVICE), key)
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), SyncError> {
-        chunked_set(&OsKeyring, key, value)
+        chunked_set(&OsKeyring(SERVICE), key, value)
     }
 
     fn delete(&self, key: &str) -> Result<(), SyncError> {
-        chunked_delete(&OsKeyring, key)
+        chunked_delete(&OsKeyring(SERVICE), key)?;
+        chunked_delete(&OsKeyring(LEGACY_SERVICE), key)
     }
+}
+
+/// 读取 `current` 中的值；没有时读取 `legacy` 中的值，复制到 `current` 后删除旧条目。
+fn get_or_migrate(
+    current: &dyn RawStore,
+    legacy: &dyn RawStore,
+    key: &str,
+) -> Result<Option<String>, SyncError> {
+    if let Some(value) = chunked_get(current, key)? {
+        return Ok(Some(value));
+    }
+    let Some(value) = chunked_get(legacy, key)? else {
+        return Ok(None);
+    };
+    chunked_set(current, key, &value)?;
+    // 删除旧条目失败不影响使用：之后会先读到新条目。
+    let _ = chunked_delete(legacy, key);
+    Ok(Some(value))
 }
 
 /// 系统凭据管理器中的单个条目，不做分段。
@@ -56,11 +77,12 @@ trait RawStore {
     fn remove(&self, key: &str) -> Result<(), SyncError>;
 }
 
-struct OsKeyring;
+/// 系统凭据管理器中某个服务名下的条目。
+struct OsKeyring(&'static str);
 
 impl RawStore for OsKeyring {
     fn read(&self, key: &str) -> Result<Option<String>, SyncError> {
-        let entry = keyring::Entry::new(SERVICE, key).map_err(credential_err)?;
+        let entry = keyring::Entry::new(self.0, key).map_err(credential_err)?;
         match entry.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -69,13 +91,13 @@ impl RawStore for OsKeyring {
     }
 
     fn write(&self, key: &str, value: &str) -> Result<(), SyncError> {
-        keyring::Entry::new(SERVICE, key)
+        keyring::Entry::new(self.0, key)
             .and_then(|e| e.set_password(value))
             .map_err(credential_err)
     }
 
     fn remove(&self, key: &str) -> Result<(), SyncError> {
-        let entry = keyring::Entry::new(SERVICE, key).map_err(credential_err)?;
+        let entry = keyring::Entry::new(self.0, key).map_err(credential_err)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(credential_err(e)),
@@ -87,14 +109,19 @@ impl RawStore for OsKeyring {
 // 所以长的值分段保存：主条目记下段数，各段存在 `键#序号` 下。
 /// 每段的字符数：每个字符最多占 4 字节 UTF-16，600 个字符仍低于 2560 字节。
 const CHUNK_CHARS: usize = 600;
-const CHUNK_HEADER: &str = "letterdesk-chunks:";
+const CHUNK_HEADER: &str = "parley-chunks:";
+/// 改名前写入的分段条目的主条目前缀。
+const LEGACY_CHUNK_HEADER: &str = "letterdesk-chunks:";
 
 fn part_key(key: &str, index: usize) -> String {
     format!("{key}#{index}")
 }
 
 fn chunk_count(head: &str) -> Option<usize> {
-    head.strip_prefix(CHUNK_HEADER)?.parse().ok()
+    head.strip_prefix(CHUNK_HEADER)
+        .or_else(|| head.strip_prefix(LEGACY_CHUNK_HEADER))?
+        .parse()
+        .ok()
 }
 
 fn chunked_get(raw: &dyn RawStore, key: &str) -> Result<Option<String>, SyncError> {
@@ -117,7 +144,7 @@ fn chunked_get(raw: &dyn RawStore, key: &str) -> Result<Option<String>, SyncErro
 fn chunked_set(raw: &dyn RawStore, key: &str, value: &str) -> Result<(), SyncError> {
     let old = raw.read(key)?.as_deref().and_then(chunk_count).unwrap_or(0);
     let chars: Vec<char> = value.chars().collect();
-    let parts: Vec<String> = if chars.len() <= CHUNK_CHARS && !value.starts_with(CHUNK_HEADER) {
+    let parts: Vec<String> = if chars.len() <= CHUNK_CHARS && chunk_count(value).is_none() {
         Vec::new()
     } else {
         chars
@@ -386,6 +413,40 @@ mod tests {
         chunked_delete(&raw, "outlook:a").unwrap();
         assert!(raw.0.lock().unwrap().is_empty());
         assert_eq!(chunked_get(&raw, "outlook:a").unwrap(), None);
+    }
+
+    #[test]
+    fn credentials_saved_under_the_old_name_are_moved_on_first_read() {
+        let (current, legacy) = (LimitedStore::default(), LimitedStore::default());
+        let long = "t".repeat(2000);
+        // 改名前的版本写入的条目：一条短的，一条分段的。
+        legacy.write("gmail:a", "secret").unwrap();
+        legacy.write("outlook:a", "letterdesk-chunks:4").unwrap();
+        for (index, part) in long.as_bytes().chunks(CHUNK_CHARS).enumerate() {
+            legacy
+                .write(
+                    &part_key("outlook:a", index),
+                    std::str::from_utf8(part).unwrap(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            get_or_migrate(&current, &legacy, "gmail:a")
+                .unwrap()
+                .as_deref(),
+            Some("secret")
+        );
+        assert_eq!(
+            get_or_migrate(&current, &legacy, "outlook:a").unwrap(),
+            Some(long.clone())
+        );
+        assert!(legacy.0.lock().unwrap().is_empty(), "旧条目已删除");
+        assert_eq!(
+            chunked_get(&current, "gmail:a").unwrap().as_deref(),
+            Some("secret")
+        );
+        assert_eq!(chunked_get(&current, "outlook:a").unwrap(), Some(long));
+        assert_eq!(get_or_migrate(&current, &legacy, "none").unwrap(), None);
     }
 
     #[test]

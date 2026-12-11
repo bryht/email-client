@@ -1,7 +1,7 @@
 name: Release
 
 # 每次合并或推送到 main 时构建 Windows 安装包（与 CI 同时进行），等这次提交的 CI 通过后直接发布 GitHub Release；
-# CI 失败则不发布。已安装的 Letterdesk 会在后台下载新版本并自动更新（crates/desktop/src/update.rs）。
+# CI 失败则不发布。已安装的 Parley 会在后台下载新版本并自动更新（crates/desktop/src/update.rs）。
 # 也可手动运行，只构建并上传构件，用来检查安装包。
 #
 # 版本号：Cargo.toml 中工作区版本的“主.次”，加上 main 的提交数作为修订号（例如 0.1.123），随每次合并递增。
@@ -10,7 +10,7 @@ name: Release
 # 代码签名（SignPath Foundation）获批前，安装包未签名，发布说明中会注明。配置下列内容后自动签名：
 #   仓库机密 SIGNPATH_API_TOKEN；
 #   仓库变量 SIGNPATH_ORGANIZATION_ID、SIGNPATH_PROJECT_SLUG、SIGNPATH_SIGNING_POLICY_SLUG。
-# SignPath 项目中需要两个构件配置：exe（签名 letterdesk-desktop.exe 和 letterdesk.exe）与 installer（签名安装包）。
+# SignPath 项目中需要两个构件配置：exe（签名 parley-desktop.exe 和 parley.exe）与 installer（签名安装包）。
 # 用 GITHUB_TOKEN 发布的 Release 不会触发 winget.yml（避免每次合并都向 winget 提交）；需要时手动运行 winget.yml。
 
 on:
@@ -89,13 +89,13 @@ jobs:
           cargo update --workspace
           if ($LASTEXITCODE -ne 0) { throw "cargo update 失败" }
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $built = ($meta.packages | Where-Object name -eq 'letterdesk-desktop').version
+          $built = ($meta.packages | Where-Object name -eq 'parley-desktop').version
           if ($built -ne $version) { throw "版本号没有写入：$built" }
           "version=$version" >> $env:GITHUB_OUTPUT
           "numeric=$version" >> $env:GITHUB_OUTPUT
 
       - name: Build release binaries
-        run: cargo build --release --locked -p letterdesk-desktop -p letterdesk-cli
+        run: cargo build --release --locked -p parley-desktop -p parley-cli
 
       - name: Upload binaries for signing
         if: env.SIGNPATH_API_TOKEN != ''
@@ -104,8 +104,8 @@ jobs:
         with:
           name: unsigned-exe
           path: |
-            target/release/letterdesk-desktop.exe
-            target/release/letterdesk.exe
+            target/release/parley-desktop.exe
+            target/release/parley.exe
       - name: Sign binaries
         if: env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@v1
@@ -131,7 +131,7 @@ jobs:
         shell: pwsh
         run: |
           & $env:ISCC /Qp "/DAppVersion=${{ steps.version.outputs.version }}" "/DFileVersion=${{ steps.version.outputs.numeric }}" `
-            "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\dist" packaging\windows\letterdesk.iss
+            "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\dist" packaging\windows\parley.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC 失败：$LASTEXITCODE" }
 
       - name: Upload installer for signing
@@ -159,30 +159,30 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Item 'dist\Parley-${{ steps.version.outputs.version }}-x64-setup.exe'
-          $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk'
+          $dir = Join-Path $env:RUNNER_TEMP 'Parley'
           $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', "/DIR=$dir"
           if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
-          foreach ($f in 'letterdesk-desktop.exe', 'letterdesk.exe', 'LICENSE.txt', 'unins000.exe') {
+          foreach ($f in 'parley-desktop.exe', 'parley.exe', 'LICENSE.txt', 'unins000.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "缺少 $f" }
           }
           $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Parley.lnk'
           if (-not (Test-Path $lnk)) { throw "缺少开始菜单快捷方式" }
-          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk
-          if ($run -ne "`"$dir\letterdesk-desktop.exe`" --hidden") { throw "开机启动项不正确：$run" }
-          & "$dir\letterdesk.exe" --version
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Parley
+          if ($run -ne "`"$dir\parley-desktop.exe`" --hidden") { throw "开机启动项不正确：$run" }
+          & "$dir\parley.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "命令行无法运行" }
           # 自动更新模式（/LDUPDATE）覆盖安装到原目录，不重新登记用户关掉的开机启动。
-          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Letterdesk
+          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Parley
           $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LDUPDATE'
           if ($p.ExitCode -ne 0) { throw "更新模式安装失败：$($p.ExitCode)" }
-          if (-not (Test-Path "$dir\letterdesk-desktop.exe")) { throw "更新后原目录中缺少程序" }
-          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "更新时重新登记了开机启动" }
+          if (-not (Test-Path "$dir\parley-desktop.exe")) { throw "更新后原目录中缺少程序" }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Parley) { throw "更新时重新登记了开机启动" }
           $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
           Start-Sleep -Seconds 2
-          if (Test-Path "$dir\letterdesk-desktop.exe") { throw "卸载后仍有程序文件" }
+          if (Test-Path "$dir\parley-desktop.exe") { throw "卸载后仍有程序文件" }
           if (Test-Path $lnk) { throw "卸载后仍有快捷方式" }
-          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "卸载后仍有开机启动项" }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Parley) { throw "卸载后仍有开机启动项" }
 
       # 从安装目录运行程序：自检、打开窗口、关窗留在托盘、再次启动唤回原窗口、--hidden 只在托盘中运行
       # （scripts/desktop-native-windows-smoke.ps1）。
@@ -190,10 +190,10 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Item 'dist\Parley-${{ steps.version.outputs.version }}-x64-setup.exe'
-          $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk-app'
+          $dir = Join-Path $env:RUNNER_TEMP 'Parley-app'
           $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
           if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
-          ./scripts/desktop-native-windows-smoke.ps1 -Binary "$dir\letterdesk-desktop.exe"
+          ./scripts/desktop-native-windows-smoke.ps1 -Binary "$dir\parley-desktop.exe"
           $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
 
@@ -203,17 +203,11 @@ jobs:
         run: |
           $version = '${{ steps.version.outputs.version }}'
           $setup = Get-Item "dist\Parley-$version-x64-setup.exe"
-          # 旧版自动更新按 Letterdesk 文件名查找，使用同一个已构建并按配置签名的安装包。
-          $legacyName = "Letterdesk-$version-x64-setup.exe"
-          Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $setup.DirectoryName $legacyName)
           $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash
-          @(
-            "$($hash.ToLowerInvariant())  $($setup.Name)"
-            "$($hash.ToLowerInvariant())  $legacyName"
-          ) | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          "$($hash.ToLowerInvariant())  $($setup.Name)" | Out-File -Encoding ascii dist\SHA256SUMS.txt
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
           $manifests = & packaging\winget\render.ps1 -Version $version -InstallerUrl $url -InstallerSha256 $hash -OutDir target\winget
-          Compress-Archive -Path "$manifests\*" -DestinationPath "dist\Letterdesk.Letterdesk-$version-winget.zip"
+          Compress-Archive -Path "$manifests\*" -DestinationPath "dist\Parley.Parley-$version-winget.zip"
           $signature = (Get-AuthenticodeSignature $setup.FullName).Status
           "signed=$($signature -eq 'Valid')".ToLower() >> $env:GITHUB_OUTPUT
           "installer=$($setup.Name)" >> $env:GITHUB_OUTPUT
@@ -221,7 +215,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: letterdesk-${{ steps.version.outputs.version }}-windows
+          name: parley-${{ steps.version.outputs.version }}-windows
           path: dist/*
 
   # 与构建同时等待这次提交的 CI（.github/workflows/ci.yml）跑完；没有通过就不发布。
@@ -260,7 +254,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: letterdesk-${{ needs.version.outputs.version }}-windows
+          name: parley-${{ needs.version.outputs.version }}-windows
           path: dist
       - name: Publish
         env:
@@ -276,9 +270,9 @@ jobs:
             fi
             echo "安装：下载 \`$INSTALLER\` 并运行，按当前用户安装，不需要管理员权限。可用 \`SHA256SUMS.txt\` 核对文件。"
             echo
-            echo 'Installed copies of Parley (formerly Letterdesk) download this version in the background and install it on restart or next launch.'
+            echo 'Installed copies of Parley download this version in the background and install it on restart or next launch.'
             echo
-            echo '已安装的 Parley（原名 Letterdesk）会在后台下载此版本，重启时（或下次启动时）自动安装。'
+            echo '已安装的 Parley 会在后台下载此版本，重启时（或下次启动时）自动安装。'
           } > notes.md
           # 几次合并接连发布时可能乱序完成：只有比当前“最新”更高的版本才设为最新，客户端按它更新。
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || true

@@ -1,6 +1,6 @@
 //! 通过用户本机安装的命令行工具调用模型。
 //!
-//! 每次调用都遵守 Letterdesk 的 CLI 安全限制：
+//! 每次调用都遵守 Parley 的 CLI 安全限制：
 //! - 用工具自身的参数关闭全部工具（命令执行、文件读写、联网等）；
 //! - 在每次新建的空临时目录中运行，结束后删除；
 //! - 不加载 MCP 服务器、插件和用户自己的配置；
@@ -380,9 +380,7 @@ fn run_isolated(
     tool: &str,
     on_chunk: &mut dyn FnMut(&str),
 ) -> Result<String, AiError> {
-    let workdir = tempfile::Builder::new()
-        .prefix("letterdesk-ai-")
-        .tempdir()?;
+    let workdir = tempfile::Builder::new().prefix("parley-ai-").tempdir()?;
     let program = resolve_program(&inv.program);
     let args = batch_safe_args(&program, &inv.args);
 
@@ -833,7 +831,7 @@ mod tests {
     #[test]
     fn missing_program_is_reported() {
         let mut config = CliConfig::new(CliKind::ClaudeCode);
-        config.program = Some("letterdesk-no-such-cli".into());
+        config.program = Some("parley-no-such-cli".into());
         let backend = CliBackend::new(config).unwrap();
         assert!(matches!(
             backend.complete(&prompt()),

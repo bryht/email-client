@@ -1,7 +1,7 @@
 //! 账号配置（JSON 文件）与基于它的同步、回信操作，供命令行和桌面界面共用。
 //!
 //! 账号文件只保存“连到哪里”，不保存任何机密；令牌和应用专用密码来自系统凭据管理器
-//! （Gmail 也可用环境变量 `LETTERDESK_GMAIL_APP_PASSWORD`）。
+//! （Gmail 也可用环境变量 `PARLEY_GMAIL_APP_PASSWORD`）。
 //!
 //! ```json
 //! { "kind": "gmail", "address": "lin@example.com", "mock": "127.0.0.1:1143:1025" }
@@ -1199,7 +1199,7 @@ mod tests {
     #[test]
     fn gmail_password_comes_from_store_and_days_zero_means_all() {
         // SAFETY: 测试中只读取该环境变量；确保它未设置，以便从存储中取得密码。
-        unsafe { std::env::remove_var("LETTERDESK_GMAIL_APP_PASSWORD") };
+        unsafe { std::env::remove_var("PARLEY_GMAIL_APP_PASSWORD") };
         let account: AccountConfig = serde_json::from_str(
             r#"{"kind":"gmail","address":"lin@example.com","mock":"127.0.0.1:1:2","days":0}"#,
         )
