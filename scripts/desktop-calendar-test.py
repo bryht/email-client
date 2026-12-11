@@ -8,6 +8,9 @@
 - 点日历按钮打开月历，按 → 再按 Enter，开始日期变为下一天；
 - 新建后，日历缓存中的这项日程从那天 09:45（UTC）开始。
 
+再打开一次，模拟服务放慢邮件同步（`/mock/stall-delta`）：同步进行中打开日历、翻到下个月、填写新日程；
+同步结束后（邮件视图重建）月份和弹窗中填写的内容仍在，并能照常新建。
+
 需要 Xvfb、xdotool、ImageMagick、gnome-keyring 和 AT-SPI：
   xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- /usr/bin/python3 scripts/desktop-calendar-test.py
 """
@@ -20,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 BIN = pathlib.Path(os.environ.get("BIN", "target/debug")).resolve()
 ADDRESS = "lin@example.com"
@@ -265,7 +269,44 @@ def run(root):
                                           tzinfo=datetime.timezone.utc).timestamp())
             end = start + 4500 + int(span.total_seconds())
             assert (event["start"], event["end"], event["location"]) == (start, end, "Room 4"), event
-    print("通过：日历新建日程，日期和时间宽松输入、方向键调整、月历选日期；按钮停留后显示提示")
+
+        # 同步在后台进行时日历照常可用：打开时的同步放慢，同步途中打开日历、翻到下个月、开始填写新日程。
+        # 同步到一封新邮件后邮件视图会重建，日历页的月份和弹窗中填写的内容都要保留。
+        def mock(path, body):
+            with urllib.request.urlopen(f"http://127.0.0.1:{GRAPH}/mock/{path}", body.encode(), timeout=5):
+                pass
+        mock("deliver", "From: Maya <maya@example.com>\r\nTo: Lin <lin@example.com>\r\n"
+                        "Subject: Agenda\r\nMessage-ID: <agenda@example.com>\r\n"
+                        "Date: Fri, 11 Dec 2026 09:00:00 +0000\r\n\r\nSee you at the planning meeting.\r\n")
+        mock("stall-delta", "8000")
+        # 间隔为 0 时连打开时的那次同步也不做：这次打开照常同步。
+        os.environ["PARLEY_SYNC_INTERVAL_SECONDS"] = "3600"
+        with desktop():
+            press("Calendar")
+            # 同步还在进行：日历的“刷新”按钮显示为“正在同步”。
+            control("button|push button", "Syncing…", timeout=10)
+            press("Next month")
+            wait_for("翻到下个月", lambda: control("button|push button", "This month")
+                     .get_state_set().contains(Atspi.StateType.ENABLED))
+            press("New event")
+            control("dialog", "New event")
+            replace("Title", "Retro")
+            # 不受控的文字框在重绘前，无障碍树里读不到刚输入的字；同步结束后弹窗重建，按保存的表单显示。
+            time.sleep(0.5)
+            assert find("button|push button", "Syncing…") is not None, "填写完之前同步已经结束，没有覆盖同步途中的情形"
+            mock("stall-delta", "0")
+            control("button|push button", "Refresh", timeout=90)
+            # 同步结束后（邮件视图已重建）弹窗和填写的内容仍在，仍是下个月。
+            time.sleep(1)
+            control("dialog", "New event")
+            expect("Title", "Retro")
+            assert control("button|push button", "This month").get_state_set().contains(Atspi.StateType.ENABLED)
+            press("Create")
+            wait_for("同步后照常新建日程", lambda: any(
+                e["subject"] == "Retro" for cache in root.rglob("calendar.json")
+                for e in json.loads(cache.read_text())["events"]), 30)
+    print("通过：日历新建日程，日期和时间宽松输入、方向键调整、月历选日期；按钮停留后显示提示；"
+          "同步进行中可以打开日历，同步结束后月份和正在填写的日程保留")
 
 
 if __name__ == "__main__":

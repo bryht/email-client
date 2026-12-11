@@ -40,6 +40,7 @@
 //! `POST /mock/file/{id}/{archive|junkemail|deleteditems|inbox}`（原地移动，id 不变，模拟 Gmail 的标签）、
 //! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）、
 //! `POST /mock/stall-imap`（请求体为毫秒数，此后 IMAP 每次打开文件夹前等这么久，0 恢复）、
+//! `POST /mock/stall-delta`（请求体为毫秒数，此后每次返回邮件增量前等这么久，0 恢复）、
 //! `POST /mock/calendar/{writable|readonly}`（请求体为日历名称，新增一个日历，返回其 id）。
 
 use crate::store::{DEFAULT_CALENDAR, Folder, Mailbox, StoredMessage, iso8601};
@@ -270,11 +271,15 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                     .drop_next_send = true;
                 json_response(200, &json!({}))
             }
-            (Method::Post, ["stall-imap"]) => {
+            (Method::Post, [kind @ ("stall-imap" | "stall-delta")]) => {
                 let body = read_body(&mut request);
                 match String::from_utf8_lossy(&body).trim().parse() {
                     Ok(ms) => {
-                        mailbox.set_imap_stall(ms);
+                        if *kind == "stall-imap" {
+                            mailbox.set_imap_stall(ms);
+                        } else {
+                            mailbox.set_delta_stall(ms);
+                        }
                         json_response(200, &json!({}))
                     }
                     Err(_) => graph_error(400, "BadRequest", "milliseconds required"),
@@ -482,6 +487,7 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
             }
         }
         (Method::Get, ["v1.0", "me", "mailFolders", folder, "messages", "delta"]) => {
+            std::thread::sleep(mailbox.delta_stall());
             match Folder::from_graph_name(folder) {
                 Some(f) => delta(mailbox, f, folder, &params, page_size(&request), base),
                 None => graph_error(404, "ErrorItemNotFound", "folder not found"),

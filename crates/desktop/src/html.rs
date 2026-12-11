@@ -131,10 +131,13 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
     };
     let theme = email_theme_css(body_html);
     // Blitz 忽略表格的 HTML border 属性，也不绘制折叠边框。
+    // 原生阅读框的高度随正文内容变化：正文自己的高度不能跟着框走（`height:100%`、`min-height:100vh`），
+    // 否则量到的总是框当前的高度，框只会变高、不会变矮。
     let table_borders = if crate::platform::WEBVIEW {
         ""
     } else {
-        r#":where(table[border]:not([border="0"])) { border:1px solid #8a928c; border-collapse:separate !important; border-spacing:0 }
+        r#"html, body { height:auto !important; min-height:0 !important }
+        :where(table[border]:not([border="0"])) { border:1px solid #8a928c; border-collapse:separate !important; border-spacing:0 }
         :where(table[border]:not([border="0"]) > :is(thead,tbody,tfoot) > tr > :is(td,th)) { border:1px solid #8a928c }
         .parley-image-alt { display:inline-block; max-width:100%; padding:1px 6px; border:1px dashed #b7bdb8;
           border-radius:3px; color:#5f6661; font-size:.9em; line-height:1.4; vertical-align:middle }"#

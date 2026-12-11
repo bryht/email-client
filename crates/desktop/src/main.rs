@@ -645,7 +645,10 @@ fn MailboxSession(
         use_memo(move || Messages::grouped(&batches.read(), &shown.read(), &collection.read().me));
     let filed_items = use_memo(move || folders::collect(&filed.read(), &shown.read()));
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
+    // 同步、发送或 AI 分析进行中也能打开日历；同步结束后日历页重新读取。
     let mut calendar_open = use_signal(|| false);
+    // 日历页的状态放在会话中：同步结束后邮件视图会重建，日历页的月份、弹窗等不应随之丢失。
+    let calendar_state = calendar::use_calendar_state();
     let mut empty_shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut list_focus = use_signal(|| false);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
@@ -1530,7 +1533,7 @@ fn MailboxSession(
                         }
                     }
                 }
-                MailRail { calendar_open, busy, selftest: false,
+                MailRail { calendar_open, selftest: false,
                     on_settings: move |_| {
                         if busy { settings_window::open(dialog, None, false); return; }
                         spawn(async move {
@@ -1540,7 +1543,7 @@ fn MailboxSession(
                     }
                 }
                 if calendar_open() {
-                    calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: revision(), managed }
+                    calendar::CalendarView { sources: collection.peek().sources.clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: revision(), managed, state: calendar_state, syncing: syncing() }
                 }
                 aside { class:"conv-col", hidden: calendar_open(), aria_label: tr("邮箱", "Mailbox"),
                     SyncBar {
@@ -1631,7 +1634,7 @@ fn MailboxSession(
                 pinned.set(Some(key));
             },
             reply_open, parked,
-            filed_items: items, folder_view, folder_pick, folder_status: shown_status, calendar_open, calendar_revision: revision(),
+            filed_items: items, folder_view, folder_pick, folder_status: shown_status, calendar_open, calendar_revision: revision(), calendar_state,
             picked, picked_origin, can_restore, source_labels, view_shown, unread_counts, view_menu,
             on_view: move |next| change_view.call(next),
             on_restore: { let key = key.clone(); move |k| restore.call((k, Some(key.clone()))) },
@@ -1649,7 +1652,6 @@ fn MailboxSession(
 #[component]
 fn MailRail(
     mut calendar_open: Signal<bool>,
-    busy: bool,
     selftest: bool,
     on_settings: EventHandler<()>,
 ) -> Element {
@@ -1659,7 +1661,7 @@ fn MailRail(
                 aria_label: tr("邮件", "Mail"), aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
                 Glyph { icon: Icon::Mail } span { {tr("邮件", "Mail")} } }
             button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
-                aria_label: tr("日历", "Calendar"), aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
+                aria_label: tr("日历", "Calendar"), aria_pressed: "{calendar_open()}", onclick: move |_| calendar_open.set(true),
                 Glyph { icon: Icon::Calendar } span { {tr("日历", "Calendar")} } }
             if !selftest {
                 button { class:"rail-item settings-trigger", title: tr("邮箱账号、AI 与语言设置", "Mail accounts, AI and language settings"), onclick:move |_| on_settings.call(()),
@@ -1757,6 +1759,7 @@ fn MailboxView(
     on_restore: EventHandler<MessageKey>,
     mut calendar_open: Signal<bool>,
     calendar_revision: u64,
+    calendar_state: calendar::CalendarState,
 ) -> Element {
     let args = ARGS.get().expect("args");
     let session = use_signal(|| source);
@@ -2370,12 +2373,12 @@ fn MailboxView(
                     }
                 }
             }
-            MailRail { calendar_open, busy: syncing || sending() || ai_busy() || new_busy(),
+            MailRail { calendar_open,
                 selftest: args.selftest,
                 on_settings: move |_| open_settings(None),
             }
             if calendar_open() {
-                calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: calendar_revision, managed }
+                calendar::CalendarView { sources: all_sources.peek().clone(), labels: source_labels.clone(), shown: view_shown.clone(), revision: calendar_revision, managed, state: calendar_state, syncing }
             }
             div { class: "conv-col", hidden: calendar_open(),
                 if can_sync || !args.selftest {
