@@ -59,9 +59,9 @@ fn segments(view: &View) -> Vec<Result<Segment, Vec<u8>>> {
     let mut cur = Segment { text: String::new(), job: LayoutJob::default(), cursor: None };
     let blocks = &view.doc.blocks;
     for (bi, b) in blocks.iter().enumerate() {
-        if let BlockKind::Image { png } = &b.kind {
+        if let BlockKind::Image { image } = &b.kind {
             out.push(Ok(std::mem::replace(&mut cur, Segment { text: String::new(), job: LayoutJob::default(), cursor: None })));
-            out.push(Err(png.clone()));
+            out.push(Err(image.bytes.to_vec()));
             continue;
         }
         if !cur.text.is_empty() {

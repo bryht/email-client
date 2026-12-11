@@ -79,7 +79,12 @@ pub fn SettingsWindow(
     on_selected: EventHandler<Accounts>,
 ) -> Element {
     let busy = use_signal(|| false);
-    let Some(current) = state() else {
+    let current = state();
+    use_effect(use_reactive!(|current| {
+        let _ = current;
+        crate::platform::redraw();
+    }));
+    let Some(current) = current else {
         return rsx! {};
     };
     let mut close = move || {
@@ -108,7 +113,7 @@ pub fn SettingsWindow(
     rsx! {
         div { class: "account-backdrop",
             section { class: "settings-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "settings-title",
-                onkeydown: move |e| if e.key() == Key::Escape { close() },
+                onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { close() },
                 nav { class: "settings-nav", aria_label: tr("设置项", "Settings sections"),
                     h2 { id: "settings-title", {tr("设置", "Settings")} }
                     for tab in SettingsTab::ALL {
@@ -139,20 +144,46 @@ pub fn SettingsWindow(
 fn GeneralPanel() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut image_error = use_signal(|| None::<String>);
+    let mut saved_language = use_signal(|| crate::settings::Settings::load().language());
     let current = crate::lang::current();
     crate::lang::subscribe();
+    let mut change = move |value: String| {
+        let lang = Lang::from_code(&value);
+        match crate::lang::change(lang) {
+            Ok(()) => {
+                saved_language.set(lang);
+                error.set(None);
+            }
+            Err(e) => error.set(Some(e.to_string())),
+        }
+    };
+    let mut set_images = move |checked| {
+        image_error.set(
+            crate::settings::set_remote_images(checked)
+                .err()
+                .map(|e| e.to_string()),
+        );
+    };
     rsx! {
         fieldset {
             legend { {tr("语言", "Language")} }
-            label {
-                {tr("界面语言", "Display language")}
-                select {
-                    onchange: move |e| {
-                        let lang = Lang::from_code(&e.value());
-                        error.set(crate::lang::change(lang).err().map(|e| e.to_string()));
-                    },
-                    for lang in Lang::ALL {
-                        option { key: "{lang.code()}", value: lang.code(), selected: lang == current, "{lang.native_name()}" }
+            if crate::platform::WEBVIEW {
+                label {
+                    {tr("界面语言", "Display language")}
+                    select {
+                        onchange: move |e| change(e.value()),
+                        for lang in Lang::ALL {
+                            option { key: "{lang.code()}", value: lang.code(), selected: lang == current, "{lang.native_name()}" }
+                        }
+                    }
+                }
+            } else {
+                div { class: "settings-option",
+                    span { {tr("界面语言", "Display language")} }
+                    crate::platform::NativeSelect {
+                        label: tr("界面语言", "Display language"), selected: saved_language().code().to_owned(),
+                        options: Lang::ALL.iter().map(|lang| (lang.code().to_owned(), lang.native_name().to_owned())).collect(),
+                        on_select: change,
                     }
                 }
             }
@@ -163,7 +194,7 @@ fn GeneralPanel() -> Element {
                 )}
             }
             if let Some(e) = error() {
-                p { class: "send-status error", role: "alert", {crate::lang::tr("语言已切换，但未能保存：", "Language changed, but could not be saved: ")} "{e}" }
+                p { class: "send-status error", role: "alert", {tr("无法保存界面语言。", "Could not save the display language.")} " {e}" }
             }
         }
         fieldset {
@@ -173,9 +204,8 @@ fn GeneralPanel() -> Element {
                     input {
                         r#type: "checkbox",
                         checked: crate::settings::remote_images(),
-                        onchange: move |e| {
-                            image_error.set(crate::settings::set_remote_images(e.checked()).err().map(|e| e.to_string()));
-                        },
+                        oninput: move |e| if !crate::platform::WEBVIEW { set_images(e.checked()); },
+                        onchange: move |e| if crate::platform::WEBVIEW { set_images(e.checked()); },
                     }
                     {tr("自动加载外部图片", "Load remote images automatically")}
                 }

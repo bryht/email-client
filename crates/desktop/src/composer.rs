@@ -1,9 +1,13 @@
 //! 写信框：浏览器的 contenteditable 负责输入、光标和输入法；
 //! 格式命令、内容清洗、纯文本转换和草稿填入由 Rust 负责，不使用 JS 编辑器库。
 
-use crate::html::{clean_composer_html, html_to_text};
+#[cfg(feature = "webview")]
 use crate::icons::{Glyph, Icon};
+#[cfg(feature = "webview")]
 use crate::lang::tr;
+#[cfg(feature = "webview")]
+use crate::mail_html::clean_composer_html;
+use crate::mail_html::html_to_text;
 use dioxus::prelude::*;
 
 pub const EDITOR_ID: &str = "ld-composer";
@@ -50,10 +54,16 @@ pub async fn read_editor_html() -> Option<String> {
         .and_then(|v| v.as_str().map(String::from))
 }
 
+/// 发信或保存前把编辑区的最新内容写回 `content`。只有 Native 需要：WebView 发信时直接读取编辑区。
+pub fn flush() {
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    crate::platform::native_editor::flush();
+}
+
 /// 用（已清洗的）HTML 替换编辑区内容，并把光标放到末尾。
 fn write_js(html: &str) -> String {
     // 浏览时也会显示默认落款。此时抢焦点会让后台同步误以为用户正在输入。
-    let (body, footer) = crate::html::split_signature(html);
+    let (body, footer) = crate::mail_html::split_signature(html);
     let only_signature = !footer.is_empty() && html_to_text(body).trim().is_empty();
     format!(
         "const el = document.getElementById({id});
@@ -109,6 +119,7 @@ pub async fn set_editor_html(html: &str) -> Option<String> {
 }
 
 /// 格式命令。由浏览器在当前选区上执行。
+#[cfg(feature = "webview")]
 #[derive(Clone, Copy, PartialEq)]
 pub enum Format {
     Bold,
@@ -120,6 +131,7 @@ pub enum Format {
     Clear,
 }
 
+#[cfg(feature = "webview")]
 impl Format {
     fn command(self) -> &'static str {
         match self {
@@ -134,6 +146,7 @@ impl Format {
     }
 }
 
+#[cfg(feature = "webview")]
 fn apply_format(format: Format, value: Option<&str>) {
     let js = format!(
         "const el = document.getElementById({id});
@@ -160,6 +173,7 @@ fn apply_format(format: Format, value: Option<&str>) {
 /// 太大的图片先缩小、改用 JPEG 压缩，单张不超过 [`MAX_PASTED_IMAGE`]：Outlook 账号逐张上传图片，
 /// 每张须小于 3 MB。剪贴板同时有文字时（如从 Word 复制）照常粘贴文字。
 /// 在 `paste` 事件中执行，`el` 是编辑区，`snapshot` 把编辑区内容传回 Rust，`e` 是事件。
+#[cfg(feature = "webview")]
 const PASTE_IMAGES_JS: &str = r#"
 const data = e.clipboardData;
 if (!data) return;
@@ -222,16 +236,32 @@ const prepare = async (file) => {
 "#;
 
 /// 粘贴图片的大小上限（字节）。
-const MAX_PASTED_IMAGE: usize = 2_500_000;
+pub(crate) const MAX_PASTED_IMAGE: usize = 2_500_000;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct ComposerProps {
     /// Rust 一侧保存的内容：始终是清洗后的 HTML。与回复建议面板共用。
     pub content: Signal<String>,
+    #[props(default)]
+    pub disabled: bool,
+    #[props(default)]
+    pub on_mount: Option<EventHandler<std::rc::Rc<MountedData>>>,
 }
 
 #[component]
 pub fn Composer(props: ComposerProps) -> Element {
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    {
+        rsx! { crate::platform::native_editor::RichComposer { ..props } }
+    }
+    #[cfg(feature = "webview")]
+    {
+        web_composer(props)
+    }
+}
+
+#[cfg(feature = "webview")]
+fn web_composer(props: ComposerProps) -> Element {
     let mut content = props.content;
     let mut link_url = use_signal(|| String::from("https://"));
     // 链接地址栏只在需要时出现。打开时记下编辑区的选区，应用时恢复，链接加在选中的文字上。
@@ -337,8 +367,8 @@ pub fn Composer(props: ComposerProps) -> Element {
                         value: "{link_url}",
                         oninput: move |e| link_url.set(e.value()),
                         onkeydown: move |e| {
-                            if e.key() == Key::Enter { e.prevent_default(); apply_link(); }
-                            else if e.key() == Key::Escape { e.prevent_default(); close_link(); }
+                            if e.key() == Key::Named(NamedKey::Enter) { e.prevent_default(); apply_link(); }
+                            else if e.key() == Key::Named(NamedKey::Escape) { e.prevent_default(); close_link(); }
                         },
                     }
                     button { class: "primary", onmousedown: move |e| e.prevent_default(), onclick: move |_| apply_link(), {tr("添加链接", "Add link")} }

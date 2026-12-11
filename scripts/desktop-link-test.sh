@@ -6,7 +6,8 @@ set -euo pipefail
 
 BIN="${1:-target/debug/letterdesk-desktop}"
 WORK="$(mktemp -d)"
-trap 'kill "${PID:-0}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+trap 'if [[ -n ${PID:-} ]]; then kill "$PID" 2>/dev/null || true; fi; rm -rf "$WORK"' EXIT
+export LETTERDESK_CONFIG_DIR="$WORK/config"
 
 cat > "$WORK/link.eml" <<'EML'
 From: Maya Patel <maya@example.com>

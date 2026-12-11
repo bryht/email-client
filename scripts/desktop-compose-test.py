@@ -126,6 +126,10 @@ def reply_drafts(directory):
 def run(root):
     os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0",
                       LETTERDESK_GMAIL_APP_PASSWORD=PASSWORD)
+    # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树；WebKitGTK 不需要，没有会话总线时跳过。
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                    "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
     import gi
     gi.require_version("Atspi", "2.0")
@@ -207,22 +211,42 @@ def run(root):
             args.extend(["--email", SAMPLES / "maya-meeting.eml"])
         else:
             args.extend(["--mailbox", mailbox or mail, "--account", account])
-        with process(args, root / "desktop.log") as app:
-            wid = command("timeout", "60", "xdotool", "search", "--sync", "--name", "^Parley$").splitlines()[-1]
+        log = root / "desktop.log"
+        with process(args, log) as app:
+            wid = None
             def painted():
+                nonlocal wid
                 if app.poll() is not None:
-                    raise RuntimeError((root / "desktop.log").read_text())
-                return int(command("import", "-window", wid, "-crop", "75x50+0+0",
-                                   "+repage", "-format", "%k", "info:")) > 12
-            wait_for("窗口首帧", painted, 60)
+                    raise RuntimeError(f"应用在首帧前退出（{app.returncode}）")
+                try:
+                    windows = subprocess.check_output(
+                        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(app.pid), "--name", "^Parley$"],
+                        stderr=subprocess.DEVNULL, text=True, timeout=3,
+                    ).splitlines()
+                    if not windows:
+                        return False
+                    wid = windows[0]
+                    result = subprocess.check_output(
+                        ["import", "-window", wid, "-crop", "75x50+0+0", "+repage", "-format", "%k", "info:"],
+                        stderr=subprocess.DEVNULL, text=True, timeout=3,
+                    )
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    return False
+                return int(result) > 12
             try:
+                wait_for("窗口首帧", painted, 60)
+                # Xvfb 没有窗口管理器：把键盘焦点交给窗口，Native 才会在无障碍树中报告焦点。
+                subprocess.run(["xdotool", "windowfocus", "--sync", wid], stderr=subprocess.DEVNULL, timeout=10)
                 yield
             except Exception:
                 artifact = os.getenv("ARTIFACT_DIR")
                 if artifact:
-                    pathlib.Path(artifact).mkdir(parents=True, exist_ok=True)
-                    subprocess.run(["import", "-window", wid, str(pathlib.Path(artifact) / "compose.png")])
-                print((root / "desktop.log").read_text(), file=sys.stderr)
+                    path = pathlib.Path(artifact)
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / "compose.log").write_bytes(log.read_bytes())
+                    if wid is not None:
+                        subprocess.run(["import", "-window", wid, str(path / "compose.png")])
+                print(log.read_text(), file=sys.stderr)
                 raise
 
     def stall_imap(ms):
@@ -283,7 +307,8 @@ def run(root):
             type_into("entry", "To", "erin@example.com")
             type_into("entry", "Subject", "Kickoff")
             type_into("entry|text", "Message body", "See you Monday.")
-            press("Send")
+            # 焦点在正文中时 Ctrl+Enter 发送新邮件。
+            command("xdotool", "key", "ctrl+Return")
             wait_for("第二封新邮件发出", lambda: sent("Kickoff") is not None)
             assert "See you Monday." in sent("Kickoff").get_body(preferencelist=("plain",)).get_content()
             wait_for("草稿全部清理", lambda: not new_drafts(mail))
@@ -343,11 +368,14 @@ def run(root):
             press("Open conversation with Maya Patel")
             control("heading|static", "Reply to Maya Patel")
             wait_for("回来时写到一半的回信还在", lambda: "Replying to the earlier note." in editor_text())
-            press("Send")
+            # 在回信正文中补一句，用 Ctrl+Enter 发送。
+            type_into("entry|text", "Message body", " Thanks.")
+            command("xdotool", "key", "ctrl+Return")
             wait_for("回复较早的邮件", lambda: sent("Re: Pilot meeting") is not None)
             message = sent("Re: Pilot meeting")
             assert message["In-Reply-To"] == "<maya-2@example.com>", message["In-Reply-To"]
             assert [a.addr_spec for a in message["To"].addresses] == ["maya@example.com"], message["To"]
+            assert "Replying to the earlier note. Thanks." in message.get_body(preferencelist=("plain",)).get_content()
             assert [a.addr_spec for a in message["Cc"].addresses] == ["alex@example.com"], message["Cc"]
             assert "Replying to the earlier note." in message.get_body(preferencelist=("plain",)).get_content()
 
@@ -392,6 +420,9 @@ def run(root):
             press("Delete draft")
             control("dialog", "Delete this draft?")
             command("xdotool", "key", "Escape")
+            # 等对话框真正关闭再点：遮罩还在时，下一次点击会落在遮罩上。
+            wait_for("Esc 关闭删除对话框",
+                     lambda: not any(r == "dialog" and n == "Delete this draft?" for _, r, n in nodes()))
             field_value("Subject", "First letter")
             press("Delete draft")
             press("Continue editing")
@@ -426,7 +457,13 @@ def run(root):
             type_into("entry", "Subject", "Sample draft")
             press("Close")
             control("dialog", "Delete this draft?")
+            wait_for("继续编辑按钮获得焦点", lambda: any(
+                name == "Continue editing" and node.get_state_set().contains(Atspi.StateType.FOCUSED)
+                for node, _, name in nodes()
+            ))
             command("xdotool", "key", "Return")
+            wait_for("继续编辑后关闭对话框",
+                     lambda: not any(r == "dialog" and n == "Delete this draft?" for _, r, n in nodes()))
             field_value("Subject", "Sample draft")
             press("Close")
             press("Delete")

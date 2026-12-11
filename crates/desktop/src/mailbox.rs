@@ -1,6 +1,6 @@
 //! 将邮箱草稿与原信关联，在用户同步邮箱时交换本地和远端版本。
 use crate::lang::tr;
-use crate::{html, reply};
+use crate::{mail_html, reply};
 use mail_core::Email;
 use mail_store::compose::{self as new_drafts, NewDraft, PublishedNew, RemoteNew};
 use mail_store::drafts::{self, LocalDraft, Published, RemoteDraft};
@@ -183,12 +183,12 @@ fn draft_html(email: &Email, raw: &[u8]) -> String {
     } else {
         Vec::new()
     };
-    html::clean_composer_html(&mail_core::inline::embed_inline_images(body, &images))
+    mail_html::clean_composer_html(&mail_core::inline::embed_inline_images(body, &images))
 }
 
 /// 新邮件草稿的发信内容。没有收件人的草稿只保存在本机，返回 None。
 fn outgoing_new(value: &NewDraft) -> Result<Option<ReplyDraft>, String> {
-    let html = html::clean_composer_html(&value.html);
+    let html = mail_html::clean_composer_html(&value.html);
     let to = reply::parse_list(&value.to)?;
     let cc = reply::parse_list(&value.cc)?;
     if to.is_empty() && cc.is_empty() {
@@ -198,7 +198,7 @@ fn outgoing_new(value: &NewDraft) -> Result<Option<ReplyDraft>, String> {
         sender: value.sender.clone(),
         to,
         cc,
-        text: html::html_to_text(&html),
+        text: mail_html::html_to_text(&html),
         html,
     }))
 }
@@ -274,7 +274,7 @@ pub struct SyncResult {
 }
 
 fn outgoing(value: &LocalDraft) -> Result<ReplyDraft, String> {
-    let html = html::clean_composer_html(&value.html);
+    let html = mail_html::clean_composer_html(&value.html);
     let to = reply::parse_list(&value.to)?;
     let cc = reply::parse_list(&value.cc)?;
     if to.is_empty() && cc.is_empty() {
@@ -284,7 +284,7 @@ fn outgoing(value: &LocalDraft) -> Result<ReplyDraft, String> {
         sender: value.sender.clone(),
         to,
         cc,
-        text: html::html_to_text(&html),
+        text: mail_html::html_to_text(&html),
         html,
     })
 }
@@ -521,9 +521,9 @@ mod tests {
             sender: Some(ALIAS.into()),
             to: "maya@example.com".into(),
             cc: "copy@example.com".into(),
-            html: html::signed_body(
+            html: mail_html::signed_body(
                 &format!("<p>{body}</p>"),
-                &html::signature_html("Lin & Co."),
+                &mail_html::signature_html("Lin & Co."),
             ),
         };
         let draft = edit("First revision");
@@ -619,7 +619,7 @@ mod tests {
             .unwrap();
         assert_eq!(sent.email.from.address, ALIAS);
         assert_eq!(
-            html::html_to_text(&sent.email.html)
+            mail_html::html_to_text(&sent.email.html)
                 .matches("Lin & Co.")
                 .count(),
             1

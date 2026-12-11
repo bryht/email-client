@@ -2,8 +2,8 @@
 //! 发送在后台线程执行；结果按 PLAN 第 1 节“发送中断”显示。
 
 use crate::composer::{EDITOR_ID, js_string, read_dom};
-use crate::html::{clean_composer_html, html_to_text};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, html_to_text};
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use mail_core::{Email, Mailbox};
@@ -33,14 +33,6 @@ async fn snapshot(only_idle: bool) -> Option<LocalDraft> {
         cc,
         html: clean_composer_html(&raw),
     })
-}
-
-pub fn reset_recipients(to: &str, cc: &str) {
-    document::eval(&format!(
-        "document.getElementById('reply-to').value = {}; document.getElementById('reply-cc').value = {};",
-        js_string(to),
-        js_string(cc)
-    ));
 }
 
 /// `Maya Patel <maya@example.com>, alex@example.com` → 地址列表。
@@ -101,6 +93,36 @@ pub fn SenderField(
     let unavailable = selected
         .as_ref()
         .filter(|s| !aliases.iter().any(|a| a.eq_ignore_ascii_case(s)));
+    if !crate::platform::WEBVIEW {
+        let mut options = vec![(String::new(), primary.to_owned())];
+        options.extend(aliases.iter().map(|alias| (alias.clone(), alias.clone())));
+        if let Some(address) = unavailable {
+            options.push((
+                address.clone(),
+                t!(
+                    "{address}（此账号尚未配置）",
+                    "{address} (account not set up)"
+                ),
+            ));
+        }
+        let selected = selected
+            .as_ref()
+            .and_then(|current| {
+                options
+                    .iter()
+                    .find(|(value, _)| value.eq_ignore_ascii_case(current))
+            })
+            .map_or_else(String::new, |(value, _)| value.clone());
+        return rsx! {
+            div { class: "field",
+                span { {tr("发件地址", "From")} }
+                crate::platform::NativeSelect { id, label: tr("发件地址", "From"), options, selected,
+                    disabled: busy || account.is_none(),
+                    on_select: move |value: String| onchange.call((!value.is_empty()).then_some(value)),
+                }
+            }
+        };
+    }
     rsx! {
         label { class: "field",
             span { {tr("发件地址", "From")} }
@@ -132,6 +154,8 @@ pub struct ReplyBarProps {
     pub sender: Signal<Option<String>>,
     pub to: Signal<String>,
     pub cc: Signal<String>,
+    /// 恢复另一份草稿或发出后，按新的收件人重新创建输入框。
+    pub recipients_revision: u64,
     pub busy: Signal<bool>,
     pub syncing: bool,
     pub managed: bool,
@@ -146,8 +170,6 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
     let mut sender = props.sender;
     let mut to = props.to;
     let mut cc = props.cc;
-    let initial_to = use_hook(|| to.peek().clone());
-    let initial_cc = use_hook(|| cc.peek().clone());
     // (样式, 文字, 是否可重试)
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut busy = props.busy;
@@ -174,7 +196,13 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         busy.set(true);
         spawn(async move {
             // 发送时直接读取编辑区，保证发出的就是屏幕上看到的内容（最后几个字可能还没同步）。
-            let snapshot = read_draft().await.unwrap_or_else(|| LocalDraft {
+            let live = if crate::platform::WEBVIEW {
+                read_draft().await
+            } else {
+                crate::composer::flush();
+                None
+            };
+            let snapshot = live.unwrap_or_else(|| LocalDraft {
                 sender: sender(),
                 to: to(),
                 cc: cc(),
@@ -187,7 +215,7 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
             cc.set(snapshot.cc.clone());
             let text = html_to_text(&html);
             let fail = |msg: String| (Some(("error", msg, false)), None);
-            let checked = if !crate::html::has_body(&html) {
+            let checked = if !crate::mail_html::has_body(&html) {
                 fail(tr("写信框是空的。", "The message is empty.").into())
             } else {
                 match (parse_list(&to.read()), parse_list(&cc.read())) {
@@ -288,25 +316,48 @@ pub fn ReplyBar(props: ReplyBarProps) -> Element {
         .account
         .as_ref()
         .is_some_and(|a| a.sender(sender().as_deref()).is_ok());
+    let recipients_revision = props.recipients_revision;
+    let disabled = busy() || props.syncing || !sender_available;
+    let on_send = use_callback(move |()| send());
+    let send_key = move |event: KeyboardEvent| {
+        if !disabled && crate::shortcuts::send_shortcut(&event) {
+            event.prevent_default();
+            event.stop_propagation();
+            on_send.call(());
+        }
+    };
     rsx! {
         div { class: "reply-bar",
+            onkeydown: send_key,
             SenderField { id: "reply-sender", account: props.account.clone(), selected: sender(), busy: busy(), onchange: move |v| sender.set(v) }
-            label { class: "field",
-                span { {tr("收件人", "To")} }
-                input { id: "reply-to", disabled: busy(), initial_value: "{initial_to}", oninput: move |e| to.set(e.value()) }
-            }
-            label { class: "field",
-                span { {tr("抄送", "Cc")} }
-                input { id: "reply-cc", disabled: busy(), initial_value: "{initial_cc}", oninput: move |e| cc.set(e.value()) }
-            }
+            RecipientFields { key: "{recipients_revision}", to, cc, disabled: busy() }
         }
-        {props.children}
+        div { style: "display:contents", onkeydown: send_key, {props.children} }
         SendRow {
-            disabled: busy() || props.syncing || !sender_available,
+            disabled,
             busy: busy(),
             has_account,
             status: status.read().clone(),
-            on_send: move |_| send(),
+            on_send,
+        }
+    }
+}
+
+#[component]
+fn RecipientFields(mut to: Signal<String>, mut cc: Signal<String>, disabled: bool) -> Element {
+    // Rust 记录每次输入；渲染器保留正在输入的值和选区，避免异步重绘覆盖新字符。
+    let initial_to = use_hook(|| to.peek().clone());
+    let initial_cc = use_hook(|| cc.peek().clone());
+    rsx! {
+        label { class: "field",
+            span { {tr("收件人", "To")} }
+            input { id: "reply-to", disabled, aria_label: tr("收件人", "To"), oninput: move |e| to.set(e.value()),
+                ..crate::platform::initial_field(&initial_to), }
+        }
+        label { class: "field",
+            span { {tr("抄送", "Cc")} }
+            input { id: "reply-cc", disabled, aria_label: tr("抄送", "Cc"), oninput: move |e| cc.set(e.value()),
+                ..crate::platform::initial_field(&initial_cc), }
         }
     }
 }
@@ -326,9 +377,10 @@ pub fn SendRow(
         div { class: "send-row",
             button {
                 class: "primary",
-                "data-send": "",
                 disabled,
-                title: if has_account { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") } else { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() },
+                aria_label: if busy { tr("发送中…", "Sending…") } else { tr("发送", "Send") },
+                title: if !has_account { tr("未连接邮箱账号，无法发送", "No mail account connected, so this can't be sent").to_owned() }
+                    else { t!("发送（{SEND_SHORTCUT}）", "Send ({SEND_SHORTCUT})") },
                 onclick: move |_| on_send.call(()),
                 Glyph { icon: Icon::Send }
                 if busy { {tr("发送中…", "Sending…")} } else { {tr("发送", "Send")} }
@@ -342,7 +394,7 @@ pub fn SendRow(
                     button { class: "ghost", onclick: move |_| on_send.call(()), {tr("重试", "Retry")} }
                 }
             }
-            if has_account && !busy {
+            if crate::platform::WEBVIEW && has_account && !busy {
                 span { class: "send-hint", kbd { "{SEND_SHORTCUT}" } {tr(" 发送", " to send")} }
             }
         }

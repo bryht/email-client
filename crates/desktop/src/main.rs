@@ -37,7 +37,6 @@ mod composer;
 mod dates;
 mod event;
 mod folders;
-mod html;
 mod icon;
 mod icons;
 mod identity;
@@ -46,9 +45,12 @@ mod inline_images;
 mod instance;
 mod lang;
 mod links;
+#[path = "html.rs"]
+mod mail_html;
 mod mailbox;
 mod newmsg;
 mod notify;
+mod platform;
 mod reply;
 mod search;
 mod selftest;
@@ -66,7 +68,6 @@ use ai_panel::{AiPanel, AiSettings};
 use ai_settings::{AiConnection, ConnKind};
 use collection::{Batch, Collection, FiledBatch, MessageKey, Messages, Source};
 use composer::{Composer, focus_editor, write_editor_html};
-use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use icons::{Glyph, Icon};
 use inbox::{ConversationList, Timeline};
@@ -84,55 +85,6 @@ use sync_bar::{SyncBar, SyncStatus};
 
 const STYLE: &str = include_str!("style.css");
 const DEFAULT_EMAIL: &[u8] = include_bytes!("../../../samples/html-newsletter.eml");
-/// 键盘快捷键（清单显示在“设置 › 快捷键”中，见 `shortcuts.rs`）。都转成点击界面上已有的按钮，切换前保存草稿等逻辑与鼠标操作完全相同。
-/// - Ctrl/⌘+Enter：发送正在写的邮件；
-/// - /：搜索；j / k：下一个、上一个对话（或搜索结果）；c：写信；r / f：回复、转发当前邮件。
-///
-/// 光标在输入框、写信框中或有对话框打开时，单键快捷键不生效。
-const SHORTCUTS_JS: &str = r#"
-if (!window.__ldShortcuts) {
-  window.__ldShortcuts = true;
-  const visible = el => el && !el.disabled && el.offsetParent !== null && !el.closest('[inert]');
-  document.addEventListener('keydown', e => {
-    if (e.isComposing) return;
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      const send = [...document.querySelectorAll('[data-send]')].find(visible);
-      if (send) { e.preventDefault(); send.click(); }
-      return;
-    }
-    // Ctrl+0 显示全部邮箱，Ctrl+1…9 只看对应的邮箱（按钮在邮箱切换器中，菜单关着也在）。
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
-      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
-      const view = document.querySelector(`[data-view="${e.key}"]`);
-      if (view && !view.closest('[inert]')) { e.preventDefault(); view.click(); }
-      return;
-    }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target;
-    if (t.closest?.('input, textarea, select, [contenteditable="true"], dialog, [role="dialog"]')) return;
-    if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
-    if (e.key === '/') {
-      const search = document.getElementById('ld-search');
-      if (visible(search)) { e.preventDefault(); search.focus(); search.select(); }
-    } else if (e.key === 'j' || e.key === 'k') {
-      const rows = [...document.querySelectorAll('.conv-list .conv-row, .conv-list .search-row')].filter(visible);
-      if (!rows.length) return;
-      const at = rows.findIndex(r => r.classList.contains('selected'));
-      const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === 'j' ? 1 : -1)));
-      if (next === at) return;
-      e.preventDefault();
-      rows[next].focus();
-      rows[next].click();
-    } else if (e.key === 'c') {
-      const compose = document.querySelector('.compose-button');
-      if (visible(compose)) { e.preventDefault(); compose.click(); }
-    } else if (e.key === 'r' || e.key === 'f') {
-      const button = document.querySelector(`.msg[data-current="true"] .msg-${e.key === 'r' ? 'reply' : 'forward'}`);
-      if (visible(button)) { e.preventDefault(); button.click(); }
-    }
-  });
-}
-"#;
 const USAGE: &str = "Usage: letterdesk-desktop [--mailbox DIR] [--account ACCOUNT.json] [--email MESSAGE.eml ...] [--me MY_ADDRESS ...] \
 [--draft DRAFT.txt] [--backend claude|ollama|codex] [--model MODEL] [--login api-key|subscription] \
 [--allow-unverified] [--my-name NAME] [--ui-lang en|zh-CN] [--autopilot] [--hidden] [--selftest]";
@@ -410,6 +362,10 @@ fn main() {
     };
     let selftest = args.selftest;
     let hidden = args.hidden;
+    #[cfg(all(feature = "native", not(feature = "webview")))]
+    if selftest {
+        std::process::exit(platform::native_selftest());
+    }
     // 正常启动（不带开发用参数）时只运行一份：已在托盘中运行时唤出已有窗口后退出。
     let _instance = match settings::config_dir()
         .filter(|_| args.restore_account)
@@ -448,28 +404,7 @@ fn main() {
     }
     ARGS.set(args).expect("args set once");
 
-    let window = WindowBuilder::new()
-        .with_title(APP_NAME)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        // 开机自启时只在托盘中运行，点托盘图标再显示窗口。
-        .with_visible(!(hidden && tray::SUPPORTED))
-        .with_window_icon(
-            dioxus::desktop::tao::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok(),
-        );
-    let mut config = Config::new()
-        .with_window(window)
-        .with_menu(None)
-        .with_disable_context_menu(false)
-        .with_navigation_handler(links::route);
-    if selftest {
-        config = config.with_custom_head(selftest::HEAD_PROBE.to_string());
-    } else if tray::SUPPORTED {
-        // 关闭窗口时缩到托盘，继续定时收信；从托盘菜单退出。
-        config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
-    }
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(config)
-        .launch(App);
+    platform::launch(App, selftest, hidden);
 }
 
 #[component]
@@ -487,7 +422,7 @@ fn App() -> Element {
     let mut generation = use_signal(|| 0u64);
     let mut dialog = use_signal(|| None::<OpenSettings>);
     // 来信 iframe 中点击的链接在系统浏览器中打开（Windows 需要单独接管 iframe 的导航）。
-    use_hook(|| links::watch_frames(&dioxus::desktop::window().webview));
+    platform::watch_message_links();
     // 来信中被点击的 mailto: 链接，由当前邮箱界面打开新邮件。
     let mut mailto = use_signal(|| None::<mail_store::compose::NewDraft>);
     use_future(move || async move {
@@ -509,7 +444,7 @@ fn App() -> Element {
             return;
         };
         while let Some(target) = clicks.next().await {
-            tray::show_window();
+            platform::show_window();
             activated.set(Some(target));
         }
     });
@@ -520,12 +455,13 @@ fn App() -> Element {
             return;
         };
         while starts.next().await.is_some() {
-            tray::show_window();
+            platform::show_window();
         }
     });
     use_effect(|| {
-        document::eval(SHORTCUTS_JS);
-        document::eval(inbox::KEEP_SCROLL_JS);
+        if platform::WEBVIEW {
+            document::eval(inbox::KEEP_SCROLL_JS);
+        }
     });
     // 后台下载好的更新：在窗口左下角和托盘菜单中提示重启更新。托盘菜单“检查更新”的结果
     // （已是最新、检查失败）也显示在这里。
@@ -547,7 +483,7 @@ fn App() -> Element {
                     }
                     if checked.manual {
                         update_later.set(false);
-                        tray::show_window();
+                        platform::show_window();
                     }
                     None
                 }
@@ -562,7 +498,7 @@ fn App() -> Element {
             };
             if let Some(note) = note.filter(|_| checked.manual) {
                 update_note.set(Some(note));
-                tray::show_window();
+                platform::show_window();
             }
         }
     });
@@ -575,7 +511,7 @@ fn App() -> Element {
         let mut hidden_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            if dioxus::desktop::window().is_visible() {
+            if platform::window_visible() {
                 hidden_since = None;
                 continue;
             }
@@ -596,10 +532,15 @@ fn App() -> Element {
     let mut sync_request = use_signal(|| 0u64);
     tray::use_tray(
         tray::SUPPORTED && !boot.selftest,
+        boot.hidden,
         move || sync_request += 1,
         update_ready.into(),
     );
     let panel = dialog().is_some();
+    use_effect(use_reactive!(|panel| {
+        let _ = panel;
+        platform::redraw();
+    }));
     let current = selected();
     let suggested = current
         .is_empty()
@@ -616,6 +557,7 @@ fn App() -> Element {
     // 所有账号都在同一个界面中同步；邮件栏顶部的切换器只决定显示哪些账号。
     let view = rsx! { MailboxSession {key:"{generation}",profiles:current.clone(),initial_shown:all.peek().shown(),dialog,mailto,activated,sync_request:sync_request()} };
     rsx! {
+      div { class: "desktop-root",
         div { inert:panel.then_some(""), style:"display:contents",
             {view}
             if let Some(ready) = update_ready().filter(|_| !update_later()) {
@@ -648,6 +590,7 @@ fn App() -> Element {
                 },
             }
         }
+      }
     }
 }
 
@@ -682,7 +625,7 @@ fn MailboxSession(
     let marks = use_signal(|| Mark::for_profiles(&profiles));
     // 邮件列表、搜索、文件夹区和日历显示哪些账号。隐藏的账号照常同步和通知新邮件。
     let mut shown = use_signal(|| initial_shown);
-    let view_menu = use_signal(|| false);
+    let mut view_menu = use_signal(|| false);
     let mut sync_status = use_signal(|| None::<String>);
     // 各邮箱的邮件用 `Arc` 共享：同步线程拿到的是当前邮件的快照（复制指针），在后台比较有没有变化。
     let mut filed = use_signal(Vec::<Arc<FiledBatch>>::new);
@@ -701,6 +644,8 @@ fn MailboxSession(
     let filed_items = use_memo(move || folders::collect(&filed.read(), &shown.read()));
     // 左侧 Calendar 入口：显示日历时隐藏邮件各栏，但保留编辑器和草稿。
     let mut calendar_open = use_signal(|| false);
+    let mut empty_shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut list_focus = use_signal(|| false);
     // 左栏显示的文件夹，以及在阅读区打开的文件夹区邮件（也可来自搜索结果中的归档邮件）。
     let mut folder_view = use_signal(|| None::<mail_store::SpecialFolder>);
     let mut folder_pick = use_signal(|| None::<MessageKey>);
@@ -1210,8 +1155,7 @@ fn MailboxSession(
                             filed.write()[i] = Arc::new(now_filed);
                         }
                         // 窗口在前台时不打扰；关闭到托盘或在其他窗口工作时弹出系统通知。
-                        let window = dioxus::desktop::window();
-                        let watching = window.is_visible() && window.is_focused();
+                        let watching = platform::window_visible() && platform::window_focused();
                         if !arrived.is_empty()
                             && !watching
                             && !settings::Settings::load().mute_notifications
@@ -1536,9 +1480,54 @@ fn MailboxSession(
             .as_ref()
             .map(|a| a.address().to_owned());
         let busy = syncing() || new_busy();
+        let next_view = move |next: Vec<bool>| {
+            if new_busy() {
+                return;
+            }
+            if syncing() {
+                change_view.call(next);
+                return;
+            }
+            spawn(async move {
+                if save_empty_editor(false).await {
+                    change_view.call(next);
+                }
+            });
+        };
+        let mut compose_new = move |()| {
+            if !busy && compose.peek().is_none() {
+                empty_compose(Default::default());
+            }
+        };
+        let count = source_labels.len();
         return rsx! {
             style { {STYLE} }
             div { class: "app empty-mailbox",
+                onmounted: move |event| empty_shortcut_root.set(Some(event.data())),
+                shortcuts::RowFocus { root: empty_shortcut_root, request: list_focus }
+                shortcuts::MailBindings {
+                    root: empty_shortcut_root,
+                    on_action: move |action| {
+                        if calendar_open() || dialog.peek().is_some() { return; }
+                        match action {
+                            shortcuts::MailAction::Compose => compose_new(()),
+                            shortcuts::MailAction::Previous | shortcuts::MailAction::Next => {
+                                let Some(folder) = *folder_view.peek() else { return };
+                                let next = matches!(action, shortcuts::MailAction::Next);
+                                let key = shortcuts::adjacent_filed(filed_items.peek().iter(), folder, folder_pick.peek().as_ref(), next);
+                                if let Some(key) = key {
+                                    folder_pick.set(Some(key));
+                                    list_focus.set(true);
+                                }
+                            }
+                            shortcuts::MailAction::Mailbox(index) if count > 1 && index <= count => {
+                                view_menu.set(false);
+                                next_view(if index == 0 { vec![true; count] } else { account_view::only(count, index - 1) });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 MailRail { calendar_open, busy, selftest: false,
                     on_settings: move |_| {
                         if busy { settings_window::open(dialog, None, false); return; }
@@ -1556,20 +1545,14 @@ fn MailboxSession(
                         account: account_label.clone(),
                         marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
                         view_disabled: new_busy(),
-                        on_view: move |next| {
-                            // 同步中写信框已保存并锁定，直接切换。
-                            if syncing() { change_view.call(next); return; }
-                            spawn(async move {
-                                if save_empty_editor(false).await { change_view.call(next); }
-                            });
-                        },
+                        on_view: next_view,
                         syncing: syncing(),
                         can_sync,
                         sync_disabled: busy,
                         on_sync: move |_| empty_sync.call(LoginMode::Interactive),
                         show_compose: true,
                         compose_disabled: busy || panel.is_some(),
-                        on_compose: move |_| if compose.peek().is_none() { empty_compose(Default::default()); },
+                        on_compose: compose_new,
                     }
                     if let Some(folder) = folder_view() {
                         folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: collection.peek().me.clone(),
@@ -1624,7 +1607,8 @@ fn MailboxSession(
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
-            selected: selected(), contact_scroll_top, timeline_place, plain_view, on_select: move |i| { initial.set(None); reply_open.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
+            selected: selected(), contact_scroll_top, timeline_place, plain_view, list_focus,
+            on_select: move |i| { initial.set(None); reply_open.set(None); pinned.set(None); focus.set(None); folder_pick.set(None); selected.set(i); },
             search_query, search_outcome: search_outcome(), focus: focus(),
             on_found: move |index: usize| {
                 let key = mail.peek().keys[index].clone();
@@ -1670,13 +1654,14 @@ fn MailRail(
     rsx! {
         nav { class: "rail", aria_label: tr("主导航", "Main navigation"),
             button { class: if calendar_open() { "rail-item" } else { "rail-item active" },
-                aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
+                aria_label: tr("邮件", "Mail"), aria_pressed: "{!calendar_open()}", onclick: move |_| calendar_open.set(false),
                 Glyph { icon: Icon::Mail } span { {tr("邮件", "Mail")} } }
             button { class: if calendar_open() { "rail-item active" } else { "rail-item" },
-                aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
+                aria_label: tr("日历", "Calendar"), aria_pressed: "{calendar_open()}", disabled: busy, onclick: move |_| calendar_open.set(true),
                 Glyph { icon: Icon::Calendar } span { {tr("日历", "Calendar")} } }
             if !selftest {
                 button { class:"rail-item settings-trigger", title: tr("邮箱账号、AI 与语言设置", "Mail accounts, AI and language settings"), onclick:move |_| on_settings.call(()),
+                    aria_label: tr("设置", "Settings"),
                     Glyph { icon: Icon::Settings } span { {tr("设置", "Settings")} } }
             }
         }
@@ -1695,9 +1680,13 @@ struct ReplyPanel {
 /// 切换前先保存写信框，然后打开的目标。
 #[derive(Clone, Copy)]
 enum Navigate {
-    Conversation,
+    Conversation {
+        keyboard: bool,
+    },
     Message,
-    Found,
+    Found {
+        keyboard: bool,
+    },
     /// 回复另一封邮件：它成为当前邮件，并展开回信面板。
     Reply,
 }
@@ -1727,6 +1716,7 @@ fn MailboxView(
     selected: usize,
     contact_scroll_top: Signal<f64>,
     timeline_place: Signal<inbox::TimelinePlace>,
+    mut list_focus: Signal<bool>,
     plain_view: Signal<std::collections::HashSet<MessageKey>>,
     on_select: EventHandler<usize>,
     syncing: bool,
@@ -1761,7 +1751,7 @@ fn MailboxView(
     unread_counts: Vec<usize>,
     /// 切换显示的邮箱；调用前先保存写信框。
     on_view: EventHandler<Vec<bool>>,
-    view_menu: Signal<bool>,
+    mut view_menu: Signal<bool>,
     on_restore: EventHandler<MessageKey>,
     mut calendar_open: Signal<bool>,
     calendar_revision: u64,
@@ -1770,6 +1760,8 @@ fn MailboxView(
     let session = use_signal(|| source);
     let all_sources = use_signal(|| sources);
     let mut search_input = use_signal(|| 0u64);
+    let mut search_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut shortcut_root = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let focus_index = focus
         .as_ref()
         .and_then(|key| keys.iter().position(|k| k == key));
@@ -1791,17 +1783,18 @@ fn MailboxView(
             .as_ref()
             .map_or_else(|| default_cc.clone(), |d| d.cc.clone())
     });
-    let signature = use_signal(|| html::signature_html(&session.peek().signature));
+    let mut recipients_revision = use_signal(|| 0u64);
+    let signature = use_signal(|| mail_html::signature_html(&session.peek().signature));
     let mut content = use_signal(|| {
         saved
             .as_ref()
-            .map(|d| html::clean_composer_html(&d.html))
+            .map(|d| mail_html::clean_composer_html(&d.html))
             .unwrap_or_else(|| {
                 let body = cli_draft
                     .as_deref()
-                    .map(html::text_to_html)
+                    .map(mail_html::text_to_html)
                     .unwrap_or_default();
-                html::signed_body(&body, &signature.peek())
+                mail_html::signed_body(&body, &signature.peek())
             })
     });
     let sending = use_signal(|| false);
@@ -1822,7 +1815,7 @@ fn MailboxView(
         let changed = draft.sender.is_some()
             || draft.to != default_to
             || draft.cc != default_cc
-            || !html::empty_signed_body(&draft.html, &signature.peek());
+            || !mail_html::empty_signed_body(&draft.html, &signature.peek());
         if load_error.is_some() {
             return !changed;
         }
@@ -1878,9 +1871,17 @@ fn MailboxView(
             .is_some_and(|p| p.focus && p.open && p.key == current);
         u32::from(requested)
     });
+    let mut editor_target = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut editor_focused = use_signal(|| false);
     use_effect(move || {
         if focus_request() > 0 {
-            focus_editor();
+            if platform::WEBVIEW {
+                focus_editor();
+            } else if let Some(target) = editor_target.read().clone() {
+                spawn(async move {
+                    let _ = target.set_focus(true).await;
+                });
+            }
         }
     });
     use_effect(move || {
@@ -1932,8 +1933,24 @@ fn MailboxView(
         content.set(draft.html.clone());
         persist.call(draft)
     });
+    let current_draft = move || {
+        composer::flush();
+        LocalDraft {
+            sender: sender.peek().clone(),
+            to: to.peek().clone(),
+            cc: cc.peek().clone(),
+            html: content.peek().clone(),
+        }
+    };
     // 先保存右栏（回信或新邮件）中尚未送达 Rust 的文字。`only_idle` 时光标在输入控件中则不保存。
     let save_editors = move |only_idle: bool| async move {
+        if !platform::WEBVIEW
+            && only_idle
+            && *editor_focused.peek()
+            && (*replying.peek() || compose.peek().is_some())
+        {
+            return false;
+        }
         if compose.peek().is_some() {
             let sources = all_sources.peek().clone();
             match newmsg::save_open(compose, &sources, only_idle).await {
@@ -1943,6 +1960,8 @@ fn MailboxView(
                     false
                 }
             }
+        } else if !platform::WEBVIEW {
+            persist.call(current_draft())
         } else {
             let draft = if only_idle {
                 reply::idle_draft().await
@@ -2025,9 +2044,19 @@ fn MailboxView(
                 parked.write().push(state);
             }
             match target {
-                Navigate::Conversation => on_select.call(i),
+                Navigate::Conversation { keyboard } => {
+                    on_select.call(i);
+                    if keyboard {
+                        list_focus.set(true);
+                    }
+                }
                 Navigate::Message => on_message.call(i),
-                Navigate::Found => on_found.call(i),
+                Navigate::Found { keyboard } => {
+                    on_found.call(i);
+                    if keyboard {
+                        list_focus.set(true);
+                    }
+                }
                 Navigate::Reply => on_reply.call(i),
             }
         };
@@ -2172,6 +2201,131 @@ fn MailboxView(
             }
         });
     let new_open = new_panel.is_some();
+    let next_view = use_callback(move |next: Vec<bool>| {
+        if sending() || ai_busy() || new_busy() {
+            return;
+        }
+        // 同步中写信框已保存并锁定，直接切换。
+        if syncing {
+            on_view.call(next);
+            return;
+        }
+        spawn(async move {
+            if save_editors(false).await {
+                on_view.call(next);
+            } else {
+                save_error.set(Some(
+                    tr(
+                        "保存当前草稿失败，未切换邮箱",
+                        "Could not save the current draft, so the mailbox view was not changed",
+                    )
+                    .into(),
+                ));
+            }
+        });
+    });
+    let compose_new = use_callback(move |()| {
+        if args.selftest
+            || syncing
+            || sending()
+            || ai_busy()
+            || new_busy()
+            || compose.peek().is_some()
+        {
+            return;
+        }
+        spawn(async move {
+            if save_editors(false).await {
+                open_new(Default::default(), None);
+            } else {
+                save_error.set(Some(
+                    tr(
+                        "保存当前回信失败，请重试",
+                        "Could not save the current reply. Please try again",
+                    )
+                    .into(),
+                ));
+            }
+        });
+    });
+    let forward = use_callback({
+        let emails = emails.clone();
+        let keys = keys.clone();
+        move |i: usize| {
+            if sending() || syncing || ai_busy() || new_busy() {
+                return;
+            }
+            let draft = newmsg::forward_draft(&emails[i], &keys[i].id);
+            let source = keys[i].source;
+            spawn(async move {
+                if save_editors(false).await {
+                    open_new(draft, Some(source));
+                } else {
+                    save_error.set(Some(
+                        tr(
+                            "保存当前草稿失败，未能打开转发",
+                            "Could not save the current draft, so forwarding was not opened",
+                        )
+                        .into(),
+                    ));
+                }
+            });
+        }
+    });
+    let search_step = use_callback({
+        let hits: Vec<_> = search_outcome
+            .as_ref()
+            .into_iter()
+            .flat_map(|outcome| &outcome.found)
+            .filter_map(|hit| {
+                search::Hit::resolve(&hit.key, &keys, &filed_items)
+                    .map(|target| (hit.key.clone(), target))
+            })
+            .collect();
+        let focus = focus.clone();
+        move |next: bool| {
+            let selected = folder_pick.peek().clone().or_else(|| focus.clone());
+            let selected = hits
+                .iter()
+                .position(|(key, _)| Some(key) == selected.as_ref());
+            if let Some(at) = shortcuts::adjacent(selected, hits.len(), next) {
+                match &hits[at] {
+                    (_, search::Hit::Mail(index)) => {
+                        navigate.call((*index, Navigate::Found { keyboard: true }))
+                    }
+                    (key, search::Hit::Filed(_)) if !ai_busy() => {
+                        folder_pick.set(Some(key.clone()));
+                        list_focus.set(true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    // 文件夹列表中的 J / K：选中相邻的一封，焦点跟过去。
+    let folder_step = use_callback({
+        let filed_items = filed_items.clone();
+        move |next: bool| {
+            let Some(folder) = *folder_view.peek() else {
+                return;
+            };
+            if ai_busy() {
+                return;
+            }
+            let key = shortcuts::adjacent_filed(
+                filed_items.iter(),
+                folder,
+                folder_pick.peek().as_ref(),
+                next,
+            );
+            if let Some(key) = key {
+                folder_pick.set(Some(key));
+                list_focus.set(true);
+            }
+        }
+    });
+    let mailbox_count = source_labels.len();
+    let conversation_count = conversations.len();
     let account_label = session
         .peek()
         .account
@@ -2180,6 +2334,40 @@ fn MailboxView(
     rsx! {
         style { {STYLE} }
         div { class: "app",
+            onmounted: move |event| shortcut_root.set(Some(event.data())),
+            shortcuts::RowFocus { root: shortcut_root, request: list_focus }
+            shortcuts::MailBindings {
+                root: shortcut_root,
+                on_action: move |action| {
+                    use shortcuts::MailAction;
+                    if calendar_open() || dialog.peek().is_some() { return; }
+                    match action {
+                        MailAction::Search => if let Some(target) = search_target.peek().clone() {
+                            spawn(async move { let _ = target.set_focus(true).await; });
+                        },
+                        MailAction::Compose => compose_new.call(()),
+                        MailAction::Reply if !folder_mode && !sending() && !syncing && !ai_busy() => open_reply.call(active),
+                        MailAction::Forward if !folder_mode => forward.call(active),
+                        MailAction::Previous | MailAction::Next => {
+                            let next = matches!(action, MailAction::Next);
+                            if !search_query.peek().trim().is_empty() && folder_view.peek().is_none() {
+                                search_step.call(next);
+                            } else if folder_view.peek().is_some() {
+                                folder_step.call(next);
+                            } else if !folder_mode
+                                && let Some(at) = shortcuts::adjacent(Some(selected), conversation_count, next)
+                            {
+                                navigate.call((at, Navigate::Conversation { keyboard: true }));
+                            }
+                        }
+                        MailAction::Mailbox(index) if mailbox_count > 1 && index <= mailbox_count => {
+                            view_menu.set(false);
+                            next_view.call(if index == 0 { vec![true; mailbox_count] } else { account_view::only(mailbox_count, index - 1) });
+                        }
+                        _ => {}
+                    }
+                }
+            }
             MailRail { calendar_open, busy: syncing || sending() || ai_busy() || new_busy(),
                 selftest: args.selftest,
                 on_settings: move |_| open_settings(None),
@@ -2193,18 +2381,7 @@ fn MailboxView(
                         account: account_label.clone(),
                         marks: source_labels.clone(), shown: view_shown.clone(), unread: unread_counts.clone(), view_menu,
                         view_disabled: sending() || ai_busy() || new_busy(),
-                        on_view: move |next: Vec<bool>| {
-                            if sending() || ai_busy() || new_busy() { return; }
-                            // 同步中写信框已保存并锁定，直接切换。
-                            if syncing { on_view.call(next); return; }
-                            spawn(async move {
-                                if save_editors(false).await {
-                                    on_view.call(next);
-                                } else {
-                                    save_error.set(Some(tr("保存当前草稿失败，未切换邮箱", "Could not save the current draft, so the mailbox view was not changed").into()));
-                                }
-                            });
-                        },
+                        on_view: next_view,
                         syncing,
                         can_sync,
                         sync_disabled: syncing || sending() || ai_busy() || new_busy(),
@@ -2219,13 +2396,7 @@ fn MailboxView(
                         },
                         show_compose: !args.selftest,
                         compose_disabled: syncing || sending() || ai_busy() || new_busy() || compose.read().is_some(),
-                        on_compose: move |_| {
-                            if compose.peek().is_some() { return; }
-                            spawn(async move {
-                                if save_editors(false).await { open_new(Default::default(), None); }
-                                else { save_error.set(Some(tr("保存当前回信失败，请重试", "Could not save the current reply. Please try again").into())); }
-                            });
-                        },
+                        on_compose: compose_new,
                     }
                 }
                 if !read_error.is_empty() { p {class:"send-status error", "{read_error}"} }
@@ -2234,9 +2405,10 @@ fn MailboxView(
                     input {
                         key: "{search_input}", id: "ld-search", r#type: "search",
                         placeholder: tr("搜索邮件  /", "Search mail  /"), aria_label: tr("搜索本机邮件", "Search mail on this computer"),
-                        initial_value: "{search_query.peek()}",
+                        onmounted: move |event| search_target.set(Some(event.data())),
                         oninput: move |e| { folder_view.set(None); search_query.set(e.value()) },
-                        onkeydown: move |e| if e.key() == Key::Escape { search_query.set(String::new()); search_input += 1; },
+                        onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { search_query.set(String::new()); search_input += 1; },
+                        ..platform::initial_field(&search_query.peek()),
                     }
                     if !search_query().is_empty() {
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }
@@ -2259,7 +2431,7 @@ fn MailboxView(
                         marks: source_labels.clone(),
                         me: me.peek().clone(),
                         selected,
-                        on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation)); } },
+                        on_select: move |i: usize| { if i != selected || folder_pick.peek().is_some() { navigate.call((i, Navigate::Conversation { keyboard: false })); } },
                     }
                 } else {
                     search::Results {
@@ -2267,7 +2439,7 @@ fn MailboxView(
                         origins: origins.clone(), me: me.peek().clone(), focus: focus.clone(),
                         filed: filed_items.clone(), picked: folder_pick(), source_labels: source_labels.clone(),
                         on_open_filed: move |k| { if !ai_busy() { folder_pick.set(Some(k)); } },
-                        on_open: move |i| navigate.call((i, Navigate::Found)),
+                        on_open: move |i| navigate.call((i, Navigate::Found { keyboard: false })),
                         can_search_server: all_sources.peek().iter().any(|s| s.account.is_some() && s.directory.is_some()),
                         busy: syncing || sending() || ai_busy() || new_busy(),
                         server_status,
@@ -2356,20 +2528,7 @@ fn MailboxView(
                     active, focus: focus_index, origins:origins.clone(), on_message:move |i|navigate.call((i,Navigate::Message)),
                     replying: replying() && !new_open,
                     on_reply: move |i: usize| open_reply.call(i),
-                    on_forward: move |i: usize| {
-                        if sending() || syncing || ai_busy() || new_busy() {
-                            return;
-                        }
-                        let draft = newmsg::forward_draft(&emails[i], &keys[i].id);
-                        let source = keys[i].source;
-                        spawn(async move {
-                            if save_editors(false).await {
-                                open_new(draft, Some(source));
-                            } else {
-                                save_error.set(Some(tr("保存当前草稿失败，未能打开转发", "Could not save the current draft, so forwarding was not opened").into()));
-                            }
-                        });
-                    },
+                    on_forward: move |i| forward.call(i),
                     disabled:sending() || syncing || ai_busy(),
                 }
                 if args.selftest {
@@ -2378,7 +2537,7 @@ fn MailboxView(
                         id: "ld-raw-frame",
                         class: "email-frame raw",
                         "sandbox": "",
-                        srcdoc: html::wrap_email_document(&active_email.html, false),
+                        srcdoc: mail_html::wrap_email_document(&active_email.html, false),
                     }
                     // 对照组：允许脚本的 iframe 必须能发出消息，证明检测本身有效。
                     iframe {
@@ -2390,10 +2549,16 @@ fn MailboxView(
                 }
             }
             if let Some(panel) = new_panel {
-                section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(), {panel} }
+                section { class: "compose", inert: syncing.then_some(""), aria_label: tr("新邮件", "New message"), hidden: calendar_open(),
+                    onfocusin: move |_| editor_focused.set(true),
+                    onfocusout: move |_| editor_focused.set(false),
+                    {panel}
+                }
             } else {
             // 只浏览时、查看文件夹区时隐藏回信面板，但保留编辑器及其草稿。
             section { class: "compose", inert: syncing.then_some(""), hidden: folder_mode || calendar_open() || !replying(),
+                onfocusin: move |_| editor_focused.set(true),
+                onfocusout: move |_| editor_focused.set(false),
                 div { class: "new-head",
                     h2 { {t!("回复 {}", "Reply to {}", active_email.from.display_name())} }
                     button { class: "ghost small", disabled: sending(),
@@ -2413,7 +2578,7 @@ fn MailboxView(
                             if let Some(address) = &copy.sender { div { {t!("发件地址 {address}", "From {address}")} } }
                             div { {t!("收件人 {}", "To {}", copy.to)} }
                             div { {t!("抄送 {}", "Cc {}", copy.cc)} }
-                            pre { "{html::html_to_text(&copy.html)}" }
+                            pre { "{mail_html::html_to_text(&copy.html)}" }
                             button { class:"ghost small", disabled: sending() || syncing, onclick: {
                                 let parent = active_id.clone();
                                 move |_| {
@@ -2422,16 +2587,24 @@ fn MailboxView(
                                     let parent = parent.clone();
                                     let dir=dir.to_path_buf();
                                     spawn(async move {
-                                        let Some(live) = reply::read_draft().await else {return};
+                                        let live = if platform::WEBVIEW {
+                                            let Some(live) = reply::read_draft().await else { return };
+                                            live
+                                        } else {
+                                            current_draft()
+                                        };
                                         if !persist.call(live) {return}
                                         let restored = drafts::restore_copy(&dir,&parent,id,previous.peek().as_ref());
                                         match restored {
                                             Ok(chosen) => {
-                                                let clean = html::clean_composer_html(&chosen.html);
+                                                let clean = mail_html::clean_composer_html(&chosen.html);
                                                 write_editor_html(&clean);
-                                                reply::reset_recipients(&chosen.to,&chosen.cc);
                                                 previous.set(Some(chosen.clone()));
-                                                sender.set(chosen.sender);to.set(chosen.to);cc.set(chosen.cc);content.set(clean);
+                                                sender.set(chosen.sender);
+                                                to.set(chosen.to);
+                                                cc.set(chosen.cc);
+                                                recipients_revision += 1;
+                                                content.set(clean);
                                                 copies.set(drafts::copies(&dir,&parent).map(Some));
                                             }
                                             Err(e)=>save_error.set(Some(e.to_string())),
@@ -2448,7 +2621,7 @@ fn MailboxView(
                     me: me.peek().clone(),
                     my_name: args.ai.my_name.clone(),
                     account: session.peek().account.clone(), mailbox_dir:session.peek().directory.clone(), managed,
-                    content, sender, to, cc, busy: sending, syncing,
+                    content, sender, to, cc, recipients_revision: recipients_revision(), busy: sending, syncing,
                     on_sent: move |(sent, remote): (LocalDraft, Option<drafts::RemoteDraft>)| {
                         if sender() != sent.sender || content() != sent.html || to() != sent.to || cc() != sent.cc {
                             on_sync.call(LoginMode::Interactive);
@@ -2463,13 +2636,13 @@ fn MailboxView(
                             }
                             previous.set(None);
                         }
-                        let blank = html::signed_body("", &signature.peek());
+                        let blank = mail_html::signed_body("", &signature.peek());
                         write_editor_html(&blank);
                         content.set(blank.clone());
                         let defaults = active_email.reply_all_recipients(&me.peek());
                         to.set(format_list(&defaults.to));
                         cc.set(format_list(&defaults.cc));
-                        reply::reset_recipients(&to.peek(), &cc.peek());
+                        recipients_revision += 1;
                         sender.set(None);
                         persist.call(LocalDraft { sender: None, to: to(), cc: cc(), html: blank });
                         // 回信已发出，回到浏览。
@@ -2477,7 +2650,9 @@ fn MailboxView(
                         reply_open.set(Some(ReplyPanel { key: current.clone(), open: false, focus: false }));
                         on_sync.call(LoginMode::Interactive);
                     },
-                    div { inert: sending().then_some(""), style: "display:contents", Composer { content } }
+                    div { inert: sending().then_some(""), style: "display:contents",
+                        Composer { content, disabled: sending() || syncing, on_mount: move |target| editor_target.set(Some(target)) }
+                    }
                 }
             }
             }

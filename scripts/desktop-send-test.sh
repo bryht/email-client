@@ -33,7 +33,7 @@ before="$(curl -s --noproxy '*' "$IMAP" -u "$AUTH" -X 'UID SEARCH ALL' | tr -d '
 start_app() {
   "$BIN/letterdesk-desktop" --mailbox "$WORK/mail" --account "$WORK/account.json" --my-name "Lin Chen" >"$WORK/app.log" 2>&1 &
   APP=$!
-  WID="$(timeout 60 xdotool search --sync --name '^Parley$' | head -1 || true)"
+  WID="$(timeout 60 xdotool search --sync --onlyvisible --pid "$APP" --name '^Parley$' | head -1 || true)"
   if [ -z "$WID" ]; then
     echo "失败：60 秒内没有出现 Parley 窗口" >&2
     tail -20 "$WORK/app.log" >&2 || true
@@ -42,6 +42,7 @@ start_app() {
   # 原生窗口比 WebView 的首帧先出现。左侧 Mail 按钮画出后才开始输入。
   for _ in $(seq 1 60); do
     if import -window "$WID" -crop 75x50+0+0 +repage -format '%k' info: 2>/dev/null | awk 'END {exit !(NF && $1 > 12)}'; then
+      xdotool windowfocus --sync "$WID"
       return
     fi
     sleep 1
@@ -54,14 +55,16 @@ start_app
 
 check_drafts() {
   python3 - "$WORK/mail/reply-drafts.sqlite3" "$1" <<'PYSQL'
-import pathlib, sqlite3, sys, time
+import pathlib, re, sqlite3, sys, time
 path, stage = pathlib.Path(sys.argv[1]), sys.argv[2]
 rows = []
 for _ in range(50):
     if path.exists():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts'").fetchone():
-                rows = db.execute("SELECT cc, html FROM drafts").fetchall()
+                # 原生写信框把正文存成 <p>…</p>，WebView 存纯文本：只比较文字。
+                rows = [(cc, re.sub(r"<[^>]+>", "", html).strip())
+                        for cc, html in db.execute("SELECT cc, html FROM drafts")]
         first = any("casey@example.com" == cc and html == "Thursday at 3 pm works for me." for cc, html in rows)
         second = any(html == "Separate unfinished reply." for _, html in rows)
         if stage == "body" and any(html == "Thursday at 3 pm works for me" for _, html in rows):
@@ -132,7 +135,10 @@ PYREMOTE
 }
 # “同步”按钮在同步栏第二行的右端。
 xdotool mousemove --window "$WID" 297 51 click 1
-check_remote before
+if ! check_remote before; then
+  tail -30 "$WORK/app.log" >&2 || true
+  exit 1
+fi
 kill "$APP"
 wait "$APP" || true
 start_app

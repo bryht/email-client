@@ -519,7 +519,7 @@ pub fn CalendarView(
     });
     rsx! {
         section { class: "calendar", aria_label: tr("日历", "Calendar"),
-            onkeydown: move |e| if e.key() == Key::Escape && menu.peek().is_some() { e.stop_propagation(); menu.set(None); },
+            onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) && menu.peek().is_some() { e.stop_propagation(); menu.set(None); },
             header { class: "mail-header calendar-header",
                 div {
                     h1 { {tr("日历", "Calendar")} }
@@ -651,8 +651,8 @@ pub fn CalendarView(
                                     onkeydown: move |e| {
                                         if !writable || deleting.peek().is_some() { return; }
                                         match e.key() {
-                                            Key::Enter => { e.prevent_default(); open_editor(source, &key_event); }
-                                            Key::Delete => { e.prevent_default(); confirm_delete.set(Some((source, key_event.id.clone()))); }
+                                            Key::Named(NamedKey::Enter) => { e.prevent_default(); open_editor(source, &key_event); }
+                                            Key::Named(NamedKey::Delete) => { e.prevent_default(); confirm_delete.set(Some((source, key_event.id.clone()))); }
                                             _ => {}
                                         }
                                     },

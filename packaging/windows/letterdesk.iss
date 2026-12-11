@@ -4,7 +4,7 @@
 ; 开始菜单快捷方式登记 AppUserModelID（Letterdesk.Letterdesk），通知因此显示为 Parley。
 ; 改名后以下标识仍沿用 Letterdesk，已安装的版本照常自动更新：AppId、安装目录、AppUserModelID、互斥量、
 ; 开机启动项名称。发布流程另以 Letterdesk-<版本>-x64-setup.exe 发布同一安装包，供旧版自动更新使用。
-; Windows 10 缺少 WebView2 运行时时下载并安装；卸载时询问是否同时删除本地数据。
+; 界面由程序自己绘制（Dioxus Native），不依赖 WebView2；卸载时询问是否同时删除本地数据。
 ;
 ; 自动更新（crates/desktop/src/update.rs）以 /LDUPDATE 运行安装包后立即退出程序：安装包先等它退出，
 ; 不重新选择任务（以免重新打开用户关掉的开机启动），装完或安装失败后运行 /LDRELAUNCH=<程序路径>
@@ -32,8 +32,6 @@
 #define AppUserModelId "Letterdesk.Letterdesk"
 ; 与 crates/desktop/src/identity.rs 的 RUNNING_MUTEX 相同。
 #define AppMutex "Letterdesk.Running"
-; WebView2 运行时（Evergreen）在 EdgeUpdate 中的产品标识。
-#define WebView2Key "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 [Setup]
 ; 不要修改 AppId：升级和卸载靠它识别同一个程序（winget 的 ProductCode 为 {AppId}_is1）。
@@ -76,7 +74,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 english.AutoStart=Start Parley in the tray when I sign in to Windows
-english.NeedWebView2=Parley needs the Microsoft Edge WebView2 Runtime, and Setup could not install it (%1).%n%nInstall it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and run Setup again.
 english.RemoveData=Also delete Parley's local data?%nThis removes the mail cache, account settings and the sign-in credentials saved in Windows Credential Manager. Cache folders you chose yourself are kept.%n%n是否同时删除 Parley 的本地数据？%n包括邮件缓存、账号设置，以及保存在 Windows 凭据管理器中的登录凭据。自己指定的缓存目录不会删除。
 
 [Tasks]
@@ -179,35 +176,6 @@ begin
   if HasParam('/LDHIDDEN') then
     Params := '--hidden';
   Exec(Exe, Params, '', SW_SHOWNORMAL, ewNoWait, ResultCode);
-end;
-
-function HasWebView2: Boolean;
-var
-  Version: String;
-begin
-  Result :=
-    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\{#WebView2Key}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
-    (RegQueryStringValue(HKCU, 'Software\{#WebView2Key}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
-end;
-
-{ Windows 11 自带 WebView2；Windows 10 上没有时下载微软的引导程序并静默安装（静默安装时也执行）。 }
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode: Integer;
-begin
-  Result := '';
-  if HasWebView2 then
-    Exit;
-  try
-    DownloadTemporaryFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', 'MicrosoftEdgeWebview2Setup.exe', '', nil);
-  except
-    Result := FmtMessage(CustomMessage('NeedWebView2'), [GetExceptionMessage]);
-    Exit;
-  end;
-  if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Result := FmtMessage(CustomMessage('NeedWebView2'), [SysErrorMessage(ResultCode)])
-  else if not HasWebView2 then
-    Result := FmtMessage(CustomMessage('NeedWebView2'), [IntToStr(ResultCode)]);
 end;
 
 { 删除程序文件前：取消开机启动；交互卸载时询问是否删除本地数据（静默卸载保留数据）。 }

@@ -130,6 +130,15 @@ pub fn wrap_email_document(body_html: &str, allow_remote_images: bool) -> String
         "data: cid:"
     };
     let theme = email_theme_css(body_html);
+    // Blitz 忽略表格的 HTML border 属性，也不绘制折叠边框。
+    let table_borders = if crate::platform::WEBVIEW {
+        ""
+    } else {
+        r#":where(table[border]:not([border="0"])) { border:1px solid #8a928c; border-collapse:separate !important; border-spacing:0 }
+        :where(table[border]:not([border="0"]) > :is(thead,tbody,tfoot) > tr > :is(td,th)) { border:1px solid #8a928c }
+        .letterdesk-image-alt { display:inline-block; max-width:100%; padding:1px 6px; border:1px dashed #b7bdb8;
+          border-radius:3px; color:#5f6661; font-size:.9em; line-height:1.4; vertical-align:middle }"#
+    };
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {img_src}; \
@@ -138,7 +147,7 @@ style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'\"
 <style>html{{margin:0}}\
 body{{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;padding:16px;\
 box-sizing:border-box;color:#1f2328;line-height:1.5;word-wrap:break-word}}\
-img{{max-width:100%;height:auto}}{theme}</style>\
+img{{max-width:100%;height:auto}}{theme}{table_borders}</style>\
 </head><body>{body_html}</body></html>"
     )
 }

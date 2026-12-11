@@ -134,10 +134,28 @@ impl Request {
 
 /// 结果对应的邮件：按人列表中的一封（按序号），或文件夹区中的一封。
 #[derive(Clone)]
-enum Hit {
+pub(crate) enum Hit {
     Mail(usize),
     /// `filed` 中的序号。
     Filed(usize),
+}
+
+impl Hit {
+    pub(crate) fn resolve(
+        key: &MessageKey,
+        keys: &[MessageKey],
+        filed: &[crate::folders::Item],
+    ) -> Option<Self> {
+        keys.iter()
+            .position(|k| k == key)
+            .map(Self::Mail)
+            .or_else(|| {
+                filed
+                    .iter()
+                    .position(|item| item.key == *key)
+                    .map(Self::Filed)
+            })
+    }
 }
 
 fn day(email: &Email) -> String {
@@ -183,10 +201,7 @@ pub fn Results(props: ResultsProps) -> Element {
         .found
         .into_iter()
         .filter_map(|f| {
-            let hit = match props.keys.iter().position(|k| *k == f.key) {
-                Some(index) => Hit::Mail(index),
-                None => Hit::Filed(props.filed.iter().position(|i| i.key == f.key)?),
-            };
+            let hit = Hit::resolve(&f.key, &props.keys, &props.filed)?;
             Some((hit, f))
         })
         .collect();
@@ -225,7 +240,7 @@ pub fn Results(props: ResultsProps) -> Element {
                             role: "button", tabindex: "0",
                             aria_label: if sent { t!("打开我发给 {who} 的邮件：{}", "Open my message to {who}: {}", email.subject) } else { t!("打开 {who} 的邮件：{}", "Open message from {who}: {}", email.subject) },
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
+                                if event.key() == Key::Named(NamedKey::Enter) || event.key() == Key::Character(" ".into()) { event.prevent_default(); open_key(); }
                             },
                             onclick: move |_| open(),
                             div { class:"search-head",

@@ -16,7 +16,7 @@
 
 ### 构建
 
-需要 Rust 1.89 及以上。Linux 桌面端另需 WebKitGTK：`sudo apt-get install libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev`；Windows（WebView2）和 macOS 无需额外安装。
+使用最新稳定版 Rust（至少 1.91），构建时需要 Python 3（Stylo 的构建脚本用到）。桌面界面由 Dioxus Native（Blitz）自己绘制，不需要 WebView。Linux 上需要 X11、Wayland 和 fontconfig 开发包：`sudo apt-get install libx11-dev libx11-xcb-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libssl-dev`。旧的 WebView 界面保留为备用，不发布：`cargo build -p letterdesk-desktop --features webview`（Linux 上另需 `libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev`）。
 
 ```sh
 cargo build --release
@@ -190,8 +190,12 @@ LETTERDESK_LIVE=claude cargo test -p ai --test live_samples -- --ignored --nocap
 | M2 | 收信与按人浏览（Outlook / Graph、Gmail / IMAP） | 基本完成：模拟服务全部通过，含“归档”“垃圾邮件”“已删除”文件夹区；个人 Outlook.com 真实登录与首次同步已通过；Gmail、Microsoft 365 真实账号待验收 |
 | M3 | 发信与草稿同步 | 进行中：回信、新邮件、转发、`mailto:`、草稿双向同步和发件别名已通过模拟服务；真实账号发信与草稿验收待做 |
 | M4 | 多账号、Outlook 日历（只读）、签名、通知与托盘 | 基本完成：多账号、统一视图、按账号签名、后台定时同步、Outlook 日历、新邮件通知、托盘与开机自启已实现；真实 Outlook 日历授权、托盘菜单和开机自启待实机验收，通知点击打开邮件要等安装包注册应用身份 |
-| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，每次合并到 main 自动发布、客户端自动更新已实现，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，发布工作流尚未在 GitHub 上运行，WebView2 补装和 Windows 10 待验证 |
-| M6 | 去掉 WebView：整个桌面应用迁移到 Dioxus Native | 计划已定、未开始：方案对比与写信框原型见 `prototypes/`（Windows 微软拼音已实测），分阶段实施计划见 [docs/dioxus-native-migration.md](docs/dioxus-native-migration.md) |
+| M5 | 签名安装包，GitHub Releases 与 winget 发布 | 进行中：Inno Setup 安装包、应用图标和身份、卸载清理、发布与 winget 工作流已完成，每次合并到 main 自动发布、客户端自动更新已实现，安装包已在 Windows 11 实测；代码签名待 SignPath 审批，Windows 10 待验证 |
+| M6 | 去掉 WebView：整个桌面应用迁移到 Dioxus Native | 已切换：安装包和自动更新只发布 Native 界面，不再需要 WebView2；桌面验收全部在 Native 上运行，Windows 由 CI 启动冒烟。拼写检查暂不提供（见 [产品计划](docs/PLAN.md) 第 6 节）。[迁移计划](docs/dioxus-native-migration.md) |
+
+### 最近进展（2026-12-10）：切换到 Dioxus Native
+
+桌面端锁定 Dioxus `0.8.0-alpha.4`，默认且只发布 Native 界面，安装包和 winget 不再依赖 WebView2。为与 WebView 版一致，`vendor/` 中给 Blitz 打了补丁（见 [vendor/README.md](vendor/README.md)）。补上的有：表单提交和必填校验、密码框、`inert` 弹窗、省略号和 `line-clamp`、`placeholder`、`title` 提示、`outline-offset`，以及读屏的激活、聚焦和滚动操作。自绘了下拉框和带月历的日期时间控件；图片显示不出来时显示替代文字；界面语言切换即时生效。全部桌面验收在 Native 上通过，新增日历验收 `scripts/desktop-calendar-test.py`。
 
 ### 最近进展（2026-12-01）：空邮箱写信与恢复草稿
 
@@ -203,7 +207,7 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 ### Windows 安装包与发布流程（M5）
 
-**安装包**（`packaging/windows/letterdesk.iss`，Inno Setup 6）。按当前用户安装到 `%LOCALAPPDATA%\Programs\Letterdesk`，不需要管理员权限，要求 Windows 10 22H2 及以上的 x64。内容为桌面程序、命令行 `letterdesk.exe` 和 LICENSE。开始菜单快捷方式登记 AppUserModelID `Letterdesk.Letterdesk`；可选桌面快捷方式和“登录 Windows 时在托盘中启动”，后者与托盘菜单写入的启动项相同。没有 WebView2 运行时（Windows 10）时，在安装过程中（静默安装也会）下载微软的引导程序并静默安装。同一 AppId 覆盖安装即升级，保留之前选择的任务。parley 运行时持有命名互斥量 `Letterdesk.Running`，安装、升级和卸载前会提示先从托盘退出。卸载时总是取消开机启动；交互卸载时以中英文询问是否同时删除本地数据（默认“否”）。选“是”则删除各账号在 Windows 凭据管理器中的凭据、`%LOCALAPPDATA%\Letterdesk` 和配置目录；用户自己指定的缓存目录保留。静默卸载保留数据。
+**安装包**（`packaging/windows/letterdesk.iss`，Inno Setup 6）。按当前用户安装到 `%LOCALAPPDATA%\Programs\Letterdesk`，不需要管理员权限，要求 Windows 10 22H2 及以上的 x64。内容为桌面程序、命令行 `letterdesk.exe` 和 LICENSE。开始菜单快捷方式登记 AppUserModelID `Letterdesk.Letterdesk`；可选桌面快捷方式和“登录 Windows 时在托盘中启动”，后者与托盘菜单写入的启动项相同。界面由程序自己绘制，不依赖 WebView2。同一 AppId 覆盖安装即升级，保留之前选择的任务。parley 运行时持有命名互斥量 `Letterdesk.Running`，安装、升级和卸载前会提示先从托盘退出。卸载时总是取消开机启动；交互卸载时以中英文询问是否同时删除本地数据（默认“否”）。选“是”则删除各账号在 Windows 凭据管理器中的凭据、`%LOCALAPPDATA%\Letterdesk` 和配置目录；用户自己指定的缓存目录保留。静默卸载保留数据。
 
 **程序。** 图标为深绿圆角方块上的两个对话气泡（前面的白色气泡上有信封折线），由 `crates/desktop/src/icon.rs` 绘制（4×4 超采样抗锯齿），托盘、窗口和 `assets/letterdesk.ico` 共用同一个图形；测试会核对 ico 文件与图形一致。`build.rs` 用 winresource 把图标和版本信息嵌入 exe。从安装目录运行时（目录中有 `unins000.exe`），程序声明 AppUserModelID 并创建上述互斥量，新邮件通知以开始菜单快捷方式的名称显示。卸载程序调用 `letterdesk-desktop --uninstall-cleanup [--remove-data]` 做清理。
 
@@ -215,7 +219,7 @@ Linux 桌面验收覆盖了从日历写信、恢复同一份草稿、关闭后�
 
 **在 Windows 11 上实测**：静默安装、文件、快捷方式的 AppUserModelID、开机启动项、卸载注册信息；覆盖安装升级；安装版的通知显示为 parley（带图标），任务栏显示 parley 图标；交互卸载的确认和“是否删除本地数据”提问（选“否”，本机已有的账号数据保留），卸载后程序、快捷方式、启动项和注册信息均已清除。
 
-**尚未验证或已知限制**：发布和 winget 工作流还没在 GitHub 上运行过；SignPath 签名步骤要等审批后才能实际验证；Windows 10 上补装 WebView2；交互安装向导的界面。安装程序界面目前只有英文（Inno Setup 不自带简体中文），只有卸载时的提问为中英文。从通知中心点通知仍不会打开对应邮件：这需要注册 COM 激活器，现在点击只会关闭通知。命令行 `letterdesk.exe` 没有加入 PATH。
+**尚未验证或已知限制**：发布和 winget 工作流还没在 GitHub 上运行过；SignPath 签名步骤要等审批后才能实际验证；交互安装向导的界面。安装程序界面目前只有英文（Inno Setup 不自带简体中文），只有卸载时的提问为中英文。从通知中心点通知仍不会打开对应邮件：这需要注册 COM 激活器，现在点击只会关闭通知。命令行 `letterdesk.exe` 没有加入 PATH。
 
 ### 一个账号的多个日历（2026-12-06）
 
@@ -312,9 +316,11 @@ Gmail 和 Outlook 模拟测试覆盖了两台设备恢复草稿、用别名回�
 
 ### 下一步
 
+原生界面已切换。还需在 Windows 讲述人中确认富文本正文的连续朗读，并在无硬件 GPU 的环境中验证渲染。确认不再需要回退后，删除 WebView 前端。见 [Dioxus Native 迁移计划](docs/dioxus-native-migration.md)。
+
 1. 申请 SignPath Foundation 的开源项目代码签名；获批后在仓库配置机密和变量，签名正式版本。
 2. 手动运行一次 Release 工作流，检查在 GitHub Windows 运行器上构建安装包和安装、卸载冒烟测试；再用预发布标签（如 `v0.1.0-rc.1`）走一遍 Release 草稿。
-3. 在 Windows 10 22H2 上验证全新安装（含补装 WebView2）、升级和卸载；在 winget 上验证安装与升级（需要签名版本和 `WINGET_TOKEN`）。
+3. 在 Windows 10 22H2 上验证全新安装、升级和卸载；在 winget 上验证安装与升级（需要签名版本和 `WINGET_TOKEN`）。
 4. 继续真实 Outlook.com 验收：重启后复用登录、后台续期、回信与新邮件发送、草稿跨设备同步、服务器搜索；重新连接后授权并读取日历。
 5. 用真实 Gmail 和 Microsoft 365 账号验收首次授权、续期、草稿（含 Gmail 网页版是否保留 `X-Letterdesk-Draft` 信头）和回信。
 6. 用真实邮箱的已授权别名各发一封测试邮件，在收件端核对 From，并检查网页草稿箱。
@@ -429,7 +435,7 @@ M1 剩下的待做事项需要 Windows / macOS 真机；M0 未完成的三项可
 
 - **版本**：发布时自动生成，为工作区 `Cargo.toml` 中 `version` 的“主.次”加上 main 的提交数（如 `0.1.123`）。升主版本或次版本时改 `Cargo.toml` 的 `version`，修订号部分不用管。标签 `v<版本>` 由工作流创建。
 - **流程**：合并或推送到 main → `release.yml` 构建、签名（已配置时）、冒烟测试，同时等待 CI → CI 通过后发布 Release → 已安装的客户端在 6 小时内下载并在重启时自动更新。winget 提交需手动运行 `winget.yml`（正式版本且签名有效）。
-- **winget 清单**：模板在 `packaging/winget/`，包标识 `Letterdesk.Letterdesk`，类型 `inno`、按用户安装，依赖 `Microsoft.EdgeWebView2Runtime`；`render.ps1` 填入版本、安装包地址和 SHA256。
+- **winget 清单**：模板在 `packaging/winget/`，包标识 `Letterdesk.Letterdesk`，类型 `inno`、按用户安装；`render.ps1` 填入版本、安装包地址和 SHA256。
 - **安装包 AppId**：`{6279795B-95D0-421E-A8DF-DBCD5819449A}`，升级和 winget 的 ProductCode 依赖它，不能修改。
 
 ## 许可证

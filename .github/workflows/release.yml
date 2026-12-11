@@ -71,6 +71,10 @@ jobs:
         with:
           ref: ${{ env.SHA }}
       - uses: dtolnay/rust-toolchain@stable
+      # 界面用 Dioxus Native（Blitz）绘制，其中 Stylo 的构建脚本需要 Python 3。
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
 
       # 版本号写入工作区 Cargo.toml 和 Cargo.lock（只在构建机上，不提交），程序据此比较新旧版本。
@@ -180,6 +184,19 @@ jobs:
           if (Test-Path $lnk) { throw "卸载后仍有快捷方式" }
           if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "卸载后仍有开机启动项" }
 
+      # 从安装目录运行程序：自检、打开窗口、关窗留在托盘、再次启动唤回原窗口、--hidden 只在托盘中运行
+      # （scripts/desktop-native-windows-smoke.ps1）。
+      - name: Smoke test installed app
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'dist\Parley-${{ steps.version.outputs.version }}-x64-setup.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk-app'
+          $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
+          ./scripts/desktop-native-windows-smoke.ps1 -Binary "$dir\letterdesk-desktop.exe"
+          $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
+
       - name: Checksums and winget manifests
         id: package
         shell: pwsh
@@ -190,9 +207,10 @@ jobs:
           $legacyName = "Letterdesk-$version-x64-setup.exe"
           Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $setup.DirectoryName $legacyName)
           $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash
-          @($setup.Name, $legacyName) | ForEach-Object {
-            "$($hash.ToLowerInvariant())  $_"
-          } | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          @(
+            "$($hash.ToLowerInvariant())  $($setup.Name)"
+            "$($hash.ToLowerInvariant())  $legacyName"
+          ) | Out-File -Encoding ascii dist\SHA256SUMS.txt
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
           $manifests = & packaging\winget\render.ps1 -Version $version -InstallerUrl $url -InstallerSha256 $hash -OutDir target\winget
           Compress-Archive -Path "$manifests\*" -DestinationPath "dist\Letterdesk.Letterdesk-$version-winget.zip"

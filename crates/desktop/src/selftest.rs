@@ -2,11 +2,12 @@
 //! 运行 `letterdesk-desktop --selftest`，结果以 JSON 输出到标准输出，全部通过时退出码为 0。
 
 use crate::composer::{EDITOR_ID, js_string, read_dom, read_editor_html, set_editor_html};
-use crate::html::{clean_composer_html, html_to_text, text_to_html};
+use crate::mail_html::{clean_composer_html, html_to_text, text_to_html};
 use serde_json::{Value, json};
 
 /// 在页面最早阶段注册消息监听：被隔离的来信里如果有脚本运行，
 /// 唯一能联系父页面的途径是 postMessage，这里记录下来。
+#[cfg(feature = "webview")]
 pub const HEAD_PROBE: &str = "<script>window.__ldMessages=[];window.addEventListener('message',function(e){window.__ldMessages.push(String(e.data))});</script>";
 
 pub const MALICIOUS_EMAIL: &str = "From: \"IT Support\" <support@example.net>\r\n\

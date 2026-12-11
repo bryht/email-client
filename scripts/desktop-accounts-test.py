@@ -52,9 +52,11 @@ def process(args, log, env=None):
                 proc.wait()
 
 
-def deliver(port, marker, address, sender="maya@example.com", subject="Pilot"):
+def deliver(port, marker, address, sender="maya@example.com", subject="Pilot", lines=0):
+    """lines：正文在标记之后再加多少行，让邮件卡片足够高。"""
+    body = "\r\n".join([marker, *(f"Line {n} of {marker}." for n in range(1, lines + 1))])
     raw = (f"From: {sender}\r\nTo: {address}\r\nSubject: {subject}\r\n"
-           f"Message-ID: <{marker}@example.com>\r\n\r\n{marker}")
+           f"Message-ID: <{marker}@example.com>\r\n\r\n{body}")
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/mock/deliver", raw.encode(), timeout=3):
         return True
 
@@ -121,6 +123,8 @@ def run(root):
                 return int(command("import", "-window", wid, "-crop", "75x50+0+0",
                                    "+repage", "-format", "%k", "info:")) > 12
             wait_for("邮箱窗口首帧", painted, 60)
+            # Xvfb 没有窗口管理器：主动给窗口焦点，AccessKit 才报告控件的焦点状态。
+            command("xdotool", "windowfocus", "--sync", wid)
             try:
                 yield
             except Exception:
@@ -131,6 +135,10 @@ def run(root):
                 print((root / "desktop.log").read_text(), file=sys.stderr)
                 raise
 
+    # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                    "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -353,8 +361,9 @@ def run(root):
             show("second@example.com", "Show all mailboxes", [])
             control("button|push button", "Showing: All mailboxes")
             for i in range(2):
+                # 正文较长：打开对话时下面那封的底部在视野之外。
                 deliver(29410+i, "shared-message", ", ".join([*addresses, alias]),
-                        "Nora Demo <nora@example.com>", "Both mailboxes")
+                        "Nora Demo <nora@example.com>", "Both mailboxes", lines=12)
             press("Sync")
             wait_for("同步全部邮箱", lambda: all(contains(d, "shared-message") for d in directories))
 

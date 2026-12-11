@@ -79,7 +79,7 @@ fn plain(view: &View) -> (String, Vec<usize>, Option<Vec<u8>>, String) {
     let blocks = &view.doc.blocks;
     for (i, b) in blocks.iter().enumerate() {
         match &b.kind {
-            BlockKind::Image { png } => { img = Some(png.clone()); starts.push(s.len()); continue; }
+            BlockKind::Image { image } => { img = Some(image.bytes.to_vec()); starts.push(s.len()); continue; }
             BlockKind::Signature => { sig = b.text(); starts.push(s.len()); continue; }
             _ => {}
         }

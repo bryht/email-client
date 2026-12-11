@@ -3,12 +3,13 @@
 use crate::account_view::AccountStripe;
 use crate::accounts::Mark;
 use crate::collection::MessageKey;
-use crate::html;
 use crate::lang::tr;
+use crate::mail_html;
 use conversation::{Conversation, base_subject};
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub fn is_me(m: &Mailbox, me: &[String]) -> bool {
@@ -151,7 +152,8 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
             // 网页中的脚本还没装好时（第一次显示）的后备；位置已经对了就什么也不做。
             onmounted: move |event| async move {
                 let top = *scroll_top.peek();
-                if top > 0.0 {
+                // Native 在排版前写入滚动位置，排版后按新内容校正，第一帧就画在原处。
+                if top > 0.0 && !crate::platform::restore_scroll_top(&event.data(), top) {
                     let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
                 }
             },
@@ -202,7 +204,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                             aria_current: (i == props.selected).then_some("true"),
                             title: "{names}",
                             onkeydown: move |event| {
-                                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
+                                if event.key() == Key::Named(NamedKey::Enter) || event.key() == Key::Character(" ".into()) { event.prevent_default(); on_select.call(i); }
                             },
                             onclick: move |_| on_select.call(i),
                             if !stripe.is_empty() {
@@ -316,34 +318,6 @@ impl TimelinePlace {
     }
 }
 
-/// 找出卡片底部已在时间线可见区域内的未读邮件（卡片带 `data-unread`），返回它们的标识。
-/// 隐藏的时间线（日历、文件夹区）没有布局，不算可见。等一帧，让刚渲染的卡片先排好版。
-///
-/// 只读卡片的位置，不为此在卡片里增删元素，也不用 IntersectionObserver（Dioxus 的 `onvisible`）：
-/// 在 WebKitGTK 中，这两种做法都会让网页进程在发信后时间线重建时中止。
-const BOTTOMS_IN_VIEW_JS: &str = r#"
-await new Promise(resolve => requestAnimationFrame(() => resolve()));
-return [...document.querySelectorAll('.timeline .msg[data-unread]')].filter(card => {
-  if (!card.dataset.unread || card.getClientRects().length === 0) return false;
-  const bottom = card.getBoundingClientRect().bottom;
-  const view = card.closest('.timeline').getBoundingClientRect();
-  return bottom >= view.top && bottom <= view.bottom + 1;
-}).map(card => card.dataset.unread);
-"#;
-
-/// 卡片 `data-unread` 中的邮件标识：`来源序号:邮件 ID`。
-fn bottom_key(key: &MessageKey) -> String {
-    format!("{}:{}", key.source, key.id)
-}
-
-fn parse_bottom_key(text: &str) -> Option<MessageKey> {
-    let (source, id) = text.split_once(':')?;
-    Some(MessageKey {
-        source: source.parse().ok()?,
-        id: id.to_owned(),
-    })
-}
-
 /// 点击邮件正文（iframe）时，外层页面收不到点击事件，只能看到焦点落进了那个 iframe：
 /// 读 `document.activeElement`，换到别的邮件时就像点了那封邮件一样（由卡片的 `onclick` 处理）。
 /// 页面失去焦点（第一次点进 iframe）时立刻检查，邮件之间切换时没有任何事件，靠定时检查补上。
@@ -421,6 +395,36 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
+/// 找出卡片底部已在时间线可见区域内的未读邮件。隐藏的时间线（日历、文件夹区）高度为零，不算可见。
+///
+/// 两个前端都只读卡片位置，不为此在卡片里增删元素，也不用 IntersectionObserver（Dioxus 的 `onvisible`）：
+/// 在 WebKitGTK 中，这两种做法都会让网页进程在发信后时间线重建时中止。
+async fn visible_bottoms(
+    view: Option<Rc<MountedData>>,
+    cards: Vec<(MessageKey, Rc<MountedData>)>,
+) -> Vec<MessageKey> {
+    let Some(view) = view else { return Vec::new() };
+    let Ok(view) = view.get_client_rect().await else {
+        return Vec::new();
+    };
+    if view.size.height <= 0.0 {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    for (key, card) in cards {
+        if let Ok(card) = card.get_client_rect().await {
+            let bottom = card.origin.y + card.size.height;
+            if card.size.height > 0.0
+                && bottom >= view.origin.y
+                && bottom <= view.origin.y + view.size.height + 1.0
+            {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
 #[component]
 pub fn Timeline(props: TimelineProps) -> Element {
     let mut place = props.place;
@@ -442,15 +446,24 @@ pub fn Timeline(props: TimelineProps) -> Element {
         .cloned();
     let focus = props.focus;
     use_effect(use_reactive!(|focus| {
-        if place.write().scroll_to_found(focus) {
-            document::eval(
-                "requestAnimationFrame(() => document.getElementById('ld-found')?.scrollIntoView({block: 'start'}));",
-            );
+        if focus.is_none() {
+            place.write().scroll_to_found(None);
         }
     }));
     use_effect(|| {
-        document::eval(FRAME_FOCUS_JS);
+        if crate::platform::WEBVIEW {
+            document::eval(FRAME_FOCUS_JS);
+        }
     });
+    let unread_here: Vec<MessageKey> = conv
+        .messages
+        .iter()
+        .filter(|&&i| props.unread.get(i).copied().unwrap_or(false))
+        .filter_map(|&i| props.keys.get(i).cloned())
+        .collect();
+    let to_check = unread_here.clone();
+    let mut viewport = use_signal(|| None::<Rc<MountedData>>);
+    let mut cards = use_signal(HashMap::<MessageKey, Rc<MountedData>>::new);
     // 检查哪些未读邮件的底部在视野内。滚动时一次只查一次，查的期间又滚动了就再查一次。
     let mut checking = use_signal(|| (false, false));
     let check_bottoms = use_callback(move |conversation: Option<MessageKey>| {
@@ -459,15 +472,24 @@ pub fn Timeline(props: TimelineProps) -> Element {
             return;
         }
         checking.set((true, false));
+        let to_check = to_check.clone();
         spawn(async move {
             loop {
-                if let Ok(found) = document::eval(BOTTOMS_IN_VIEW_JS)
-                    .join::<Vec<String>>()
-                    .await
-                {
-                    for key in found.iter().filter_map(|k| parse_bottom_key(k)) {
-                        place.write().saw_bottom(conversation.clone(), key);
-                    }
+                // onmounted 之后等排版完成，避免把初始高度为零的卡片算成可见。
+                tokio::time::sleep(std::time::Duration::from_millis(32)).await;
+                let view = viewport.peek().clone();
+                let entries = to_check
+                    .iter()
+                    .filter_map(|key| {
+                        cards
+                            .peek()
+                            .get(key)
+                            .map(|node| (key.clone(), node.clone()))
+                    })
+                    .collect();
+                let found = visible_bottoms(view, entries).await;
+                for key in found {
+                    place.write().saw_bottom(conversation.clone(), key);
                 }
                 if !checking.peek().1 {
                     break;
@@ -478,12 +500,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
         });
     });
     // 未读邮件变化后（例如新邮件、标回未读的邮件），视野内的底部要重新检查。
-    let unread_here: Vec<MessageKey> = conv
-        .messages
-        .iter()
-        .filter(|&&i| props.unread.get(i).copied().unwrap_or(false))
-        .filter_map(|&i| props.keys.get(i).cloned())
-        .collect();
     let check_conversation = conversation_key.clone();
     use_effect(use_reactive!(|unread_here| {
         let _ = unread_here;
@@ -525,10 +541,11 @@ pub fn Timeline(props: TimelineProps) -> Element {
             onmounted: {
                 let conversation = conversation_key.clone();
                 move |event: MountedEvent| {
+                    viewport.set(Some(event.data()));
                     let top = place.write().enter(conversation.clone());
                     let conversation = conversation.clone();
                     async move {
-                        if top > 0.0 {
+                        if top > 0.0 && !crate::platform::restore_scroll_top(&event.data(), top) {
                             let _ = event.scroll((0.0, top).into(), ScrollBehavior::Instant).await;
                         }
                         if props.can_mark_read {
@@ -552,7 +569,6 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     let key = props.keys.get(i).cloned();
                     let can_toggle = !text.is_empty() && key.is_some();
                     let text_view = can_toggle && key.as_ref().is_some_and(|k| plain.read().contains(k));
-                    let show_html = !text_view;
                     let translated = key.as_ref().and_then(crate::translate::get);
                     let translated_shown = translated.as_ref().filter(|t| t.shown).cloned();
                     let text_view = text_view && translated_shown.is_none();
@@ -566,14 +582,16 @@ pub fn Timeline(props: TimelineProps) -> Element {
                         (false, true) => tr("仅看新内容", "Show new content only"),
                         (false, false) => tr("查看纯文本", "Show plain text"),
                     };
-                    let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
-                    let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
-                    let inline = inline.as_deref().map(Vec::as_slice);
-                    let srcdoc = match &translated_shown {
-                        // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍（再清洗会去掉改写过的 mailto 链接）。
-                        Some(t) => html::wrap_email_document(&html::with_inline_images(&t.html, inline), crate::settings::remote_images()),
-                        None => html::email_srcdoc(&e.html, crate::settings::remote_images(), inline),
-                    };
+                    let srcdoc = (!text_view).then(|| {
+                        let inline_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
+                        let inline = crate::inline_images::images(key.as_ref(), inline_dir.as_deref(), &e.html);
+                        let inline = inline.as_deref().map(Vec::as_slice);
+                        match &translated_shown {
+                            // 译文由清洗后的标签和转义过的文字组成，不再清洗一遍。
+                            Some(t) => mail_html::wrap_email_document(&mail_html::with_inline_images(&t.html, inline), crate::settings::remote_images()),
+                            None => mail_html::email_srcdoc(&e.html, crate::settings::remote_images(), inline),
+                        }
+                    });
                     let translate_key = key.clone();
                     let (translate_label, translate_busy) = match &translated {
                         Some(crate::translate::Translated { status: crate::translate::Status::Working { done, total }, .. }) => (
@@ -588,9 +606,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                     // 只有收件箱中的来信有已读状态；自己发出的邮件不能标为未读。
                     let can_unread = props.can_mark_read && !unread && !mine && key.is_some();
                     let read_disabled = props.disabled || props.read_busy;
-                    // 未读且能标为已读的卡片带上标识，卡片底部滚入可见区域时自动标为已读。
-                    // 正文框是不透明来源的 sandbox iframe，读不到它内部的滚动位置，所以以卡片底部为准。
-                    let bottom = key.as_ref().filter(|_| unread && props.can_mark_read).map(bottom_key).unwrap_or_default();
+                    let card_key = key.clone();
                     let unread_key = key.clone();
                     let attachment_key = key.clone();
                     let attachment_dir = key.as_ref().and_then(|k| props.dirs.get(k.source).cloned().flatten());
@@ -611,11 +627,24 @@ pub fn Timeline(props: TimelineProps) -> Element {
                             div { class: "{class}",
                                 onclick: move |_| if !is_active { props.on_message.call(i) },
                                 id: if is_found { "ld-found" } else { "" },
-                                "data-unread": "{bottom}",
+                                onmounted: move |event| {
+                                    if let Some(key) = card_key.clone() {
+                                        cards.write().insert(key, event.data());
+                                    }
+                                },
                                 "data-current": if is_active { "true" } else { "false" },
                                 role: if is_found || is_active { "article" } else { "" },
                                 aria_label: if is_found { t!("搜索结果：{}", "Search result: {}", e.subject) } else if is_active { t!("当前邮件：{}", "Current message: {}", e.subject) } else { String::new() },
-                                if is_found { div { class: "found-label", {tr("搜索结果", "Search result")} } }
+                                if is_found {
+                                    div { class: "found-label",
+                                        onmounted: move |e| async move {
+                                            if place.write().scroll_to_found(Some(i)) {
+                                                let _ = e.scroll_to(ScrollBehavior::Instant).await;
+                                            }
+                                        },
+                                        {tr("搜索结果", "Search result")}
+                                    }
+                                }
                                 div { class: "msg-head",
                                     span { class: "avatar", style: "background:{avatar_color(&e.from)}", aria_hidden: "true", "{initials(&e.from)}" }
                                     div { class: "msg-people",
@@ -634,8 +663,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         // 只发给自己的邮件不再重复收件人；有别人一起收到时才列出。
                                         if show_recipients {
                                             div { class: "msg-recipients", title: "To: {list(&e.to)}\nCc: {list(&e.cc)}",
-                                                if !e.to.is_empty() { span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
-                                                if !e.cc.is_empty() { span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
+                                                if !e.to.is_empty() {
+                                                    span { class: "msg-recipient", span { class: "k", {tr("致", "to")} } span { "{joined_names(&e.to)}" } }
+                                                }
+                                                if !e.cc.is_empty() {
+                                                    span { class: "msg-recipient", span { class: "k", {tr("抄送", "cc")} } span { "{joined_names(&e.cc)}" } }
+                                                }
                                             }
                                         }
                                     }
@@ -770,16 +803,12 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                         dir: attachment_dir,
                                     }
                                 }
-                                if show_html {
-                                    div { class: "frame-wrap",
-                                        iframe {
-                                            id: if is_active { "ld-email-frame" } else { "" },
-                                            class: "msg-frame",
-                                            title: t!("邮件正文：{}", "Message body: {}", e.subject),
-                                            // 不给任何许可：不能运行脚本、不能访问父页面、不能弹窗或提交表单。
-                                            "sandbox": "",
-                                            srcdoc: "{srcdoc}",
-                                        }
+                                if let Some(srcdoc) = srcdoc {
+                                    crate::platform::MessageBody {
+                                        srcdoc,
+                                        title: t!("邮件正文：{}", "Message body: {}", e.subject),
+                                        active: is_active,
+                                        on_activate: move |_| if !is_active { props.on_message.call(i) },
                                     }
                                 } else {
                                     pre { class: "msg-text", "{text}" }
@@ -891,16 +920,6 @@ mod tests {
         assert!(!place.has_seen());
         place.saw_bottom(key("a"), one.clone());
         assert_eq!(place.take_seen(), Some(one));
-    }
-
-    #[test]
-    fn bottom_keys_round_trip() {
-        let key = MessageKey {
-            source: 2,
-            id: "gm-1:2:3".into(),
-        };
-        assert_eq!(parse_bottom_key(&bottom_key(&key)), Some(key));
-        assert_eq!(parse_bottom_key("x:1"), None);
     }
 
     #[test]

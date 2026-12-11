@@ -1,3 +1,4 @@
 /target
 *.draft.txt
 *.draft.txt.basis.json
+__pycache__/

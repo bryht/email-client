@@ -4,8 +4,8 @@
 //! 系统邮件程序，自定义协议才会进入应用的导航处理，再经 [`deliver`] 送到界面打开新邮件。
 use crate::collection::Source;
 use crate::composer::{Composer, EDITOR_ID, js_string, read_dom};
-use crate::html::{clean_composer_html, escape, html_to_text, text_to_html};
 use crate::lang::tr;
+use crate::mail_html::{clean_composer_html, escape, html_to_text, text_to_html};
 use crate::reply::parse_list;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -120,7 +120,7 @@ pub struct Compose {
 
 impl Compose {
     pub fn new(source: usize, mut draft: NewDraft, signature: &str) -> Self {
-        let footer = crate::html::signature_html(signature);
+        let footer = crate::mail_html::signature_html(signature);
         if !footer.is_empty() {
             if draft.forward.is_some() {
                 let quote = draft
@@ -129,7 +129,7 @@ impl Compose {
                     .unwrap_or(&draft.html);
                 draft.html = format!("<p><br></p>{footer}{quote}");
             } else {
-                draft.html = crate::html::signed_body(&draft.html, &footer);
+                draft.html = crate::mail_html::signed_body(&draft.html, &footer);
             }
         }
         Self {
@@ -184,7 +184,10 @@ impl Compose {
             && draft.to.trim().is_empty()
             && draft.cc.trim().is_empty()
             && draft.subject.trim().is_empty()
-            && crate::html::empty_signed_body(&draft.html, &crate::html::signature_html(signature))
+            && crate::mail_html::empty_signed_body(
+                &draft.html,
+                &crate::mail_html::signature_html(signature),
+            )
     }
 
     /// 采用面板中屏幕上的内容；转发的原信不随面板变化。
@@ -229,11 +232,11 @@ impl Compose {
         }
         self.saved = None;
         self.pending = None;
-        let old_signature = crate::html::signature_html(&sources[self.source].signature);
-        let (body, current) = crate::html::split_signature(&self.draft.html);
+        let old_signature = crate::mail_html::signature_html(&sources[self.source].signature);
+        let (body, current) = crate::mail_html::split_signature(&self.draft.html);
         if current == old_signature {
-            let new_signature = crate::html::signature_html(&sources[source].signature);
-            self.draft.html = crate::html::signed_body(body, &new_signature);
+            let new_signature = crate::mail_html::signature_html(&sources[source].signature);
+            self.draft.html = crate::mail_html::signed_body(body, &new_signature);
         }
         self.draft.sender = None;
         self.source = source;
@@ -299,22 +302,29 @@ pub async fn save_open(
     let Some(id) = compose.peek().as_ref().map(|c| c.id.clone()) else {
         return Ok(true);
     };
-    let Some(live) = read_panel(only_idle).await else {
-        return if only_idle {
-            Ok(false)
-        } else {
-            Err(tr(
-                "无法读取当前草稿，请重试。",
-                "Could not read the current draft. Please try again.",
-            )
-            .into())
+    let live = if crate::platform::WEBVIEW {
+        let Some(live) = read_panel(only_idle).await else {
+            return if only_idle {
+                Ok(false)
+            } else {
+                Err(tr(
+                    "无法读取当前草稿，请重试。",
+                    "Could not read the current draft. Please try again.",
+                )
+                .into())
+            };
         };
+        Some(live)
+    } else {
+        None
     };
     let mut open = compose.write();
     let Some(state) = open.as_mut().filter(|c| c.id == id) else {
         return Ok(false);
     };
-    state.apply(&live);
+    if let Some(live) = live {
+        state.apply(&live);
+    }
     state
         .store(sources)
         .map_err(|e| t!("保存草稿失败：{e}", "Could not save the draft: {e}"))?;
@@ -503,6 +513,21 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut status = use_signal(|| None::<(&'static str, String, bool)>);
     let mut others = use_signal(|| saved_drafts(&sources.peek()));
+    let mut delete_open = use_signal(|| false);
+    let mut close_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut delete_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut return_focus = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut cancel_delete = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut confirm_delete = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let restore_focus = use_callback(move |()| {
+        delete_open.set(false);
+        let target = return_focus.write().take();
+        spawn(async move {
+            if let Some(target) = target {
+                let _ = target.set_focus(true).await;
+            }
+        });
+    });
     let mut update = move |change: &dyn Fn(&mut Compose)| {
         let mut state = compose.write();
         let Some(state) = state.as_mut() else { return };
@@ -517,11 +542,6 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     };
     // 空白新邮件先填收件人；预填了正文时编辑器会自行取得焦点。
     let blank_to = initial.draft.to.trim().is_empty();
-    use_effect(move || {
-        if blank_to {
-            document::eval("setTimeout(() => document.getElementById('new-to')?.focus(), 50);");
-        }
-    });
     use_effect(move || {
         let html = content();
         update(&|c| c.draft.html = html.clone());
@@ -540,11 +560,29 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
     let source = &props.sources[current.source];
     let has_directory = source.directory.is_some();
     let has_content = !Compose::is_blank(&current.draft, &source.signature);
-    let ask_to_delete = || {
-        document::eval("document.getElementById('delete-new-draft')?.showModal()");
-    };
     let account = props.sources[current.source].account.as_ref();
     let can_send = account.is_some_and(|a| a.sender(current.draft.sender.as_deref()).is_ok());
+    let mut move_mailbox = move |value: String| {
+        let Ok(source) = value.parse::<usize>() else {
+            return;
+        };
+        let mut state = compose.write();
+        if let Some(c) = state.as_mut() {
+            match c.move_to(source, &sources.peek()) {
+                Ok(()) if c.draft.html != *content.peek() => {
+                    crate::composer::write_editor_html(&c.draft.html);
+                    content.set(c.draft.html.clone());
+                }
+                Ok(()) => (),
+                Err(e) => error.set(Some(t!(
+                    "切换发件邮箱失败：{e}",
+                    "Could not switch the sending mailbox: {e}"
+                ))),
+            }
+        }
+        drop(state);
+        others.set(saved_drafts(&sources.peek()));
+    };
     let managed = props.managed;
     let on_sent = props.on_sent;
     let mut send = move |_: ()| {
@@ -565,7 +603,10 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         busy.set(true);
         spawn(async move {
             // 读取屏幕上的内容，最后几个字可能还没有同步到 Rust。
-            if let Some(live) = read_panel(false).await {
+            if !crate::platform::WEBVIEW {
+                crate::composer::flush();
+                update(&|c| c.draft.html.clone_from(&content.peek()));
+            } else if let Some(live) = read_panel(false).await {
                 update(&|c| c.apply(&live));
             }
             let Some(state) = compose.peek().clone() else {
@@ -578,7 +619,7 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 (Ok(to), Ok(cc)) if to.is_empty() && cc.is_empty() => {
                     Err(tr("请填写收件人。", "Add at least one recipient.").into())
                 }
-                _ if !crate::html::has_body(&html) => {
+                _ if !crate::mail_html::has_body(&html) => {
                     Err(tr("正文是空的。", "The message body is empty.").into())
                 }
                 (Ok(to), Ok(cc)) => Ok(ReplyDraft {
@@ -733,10 +774,21 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     };
+    let send_disabled = busy() || props.syncing || !can_send;
+    let on_send = use_callback(move |()| send(()));
+    let send_key = move |event: KeyboardEvent| {
+        if !send_disabled && !delete_open() && crate::shortcuts::send_shortcut(&event) {
+            event.prevent_default();
+            event.stop_propagation();
+            on_send.call(());
+        }
+    };
     rsx! {
         div { class: "new-head",
             h2 { if current.draft.forward.is_some() { {tr("转发", "Forward")} } else { {tr("新邮件", "New message")} } }
-            button { class: "ghost small", disabled: busy(), onclick: move |_| {
+            button { class: "ghost small", disabled: busy(),
+                onmounted: move |e| close_button.set(Some(e.data())),
+                onclick: move |_| {
                 spawn(async move {
                     let sources = sources.peek().clone();
                     match save_open(compose, &sources, false).await {
@@ -744,7 +796,12 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                             let unsaved = compose.peek().as_ref().is_some_and(|c| {
                                 !has_directory && !Compose::is_blank(&c.draft, &sources[c.source].signature)
                             });
-                            if unsaved { ask_to_delete(); } else { compose.set(None); }
+                            if unsaved {
+                                return_focus.set(close_button.peek().clone());
+                                delete_open.set(true);
+                            } else {
+                                compose.set(None);
+                            }
                         }
                         Err(e) => error.set(Some(e)),
                         _ => {}
@@ -752,33 +809,85 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
                 });
             }, if has_directory && has_content { {tr("保存并关闭", "Save and close")} } else { {tr("关闭", "Close")} } }
             if has_content && has_directory {
-                button { class:"ghost small delete-trigger", disabled:busy(), onclick:move |_|ask_to_delete(), {tr("删除草稿", "Delete draft")} }
-            }
-        }
-        dialog { id:"delete-new-draft", class:"delete-draft-dialog", aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
-            h2 { id:"delete-draft-title", {tr("删除这份草稿？", "Delete this draft?")} }
-            div { id:"delete-draft-summary",
-                p { "{summary(&current.draft)}" }
-                if has_directory && account.is_some() {
-                    p { {tr("如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。", "If this draft was synced, it is also removed from the mailbox Drafts folder on the next sync.")} }
-                } else if !has_directory {
-                    p { {tr("这份草稿只保存在当前窗口，关闭后无法恢复。", "This draft exists only in this window and can't be recovered once closed.")} }
+                button { class:"ghost small delete-trigger", disabled:busy(),
+                    onmounted: move |e| delete_button.set(Some(e.data())),
+                    onclick: move |_| {
+                        return_focus.set(delete_button.peek().clone());
+                        delete_open.set(true);
+                    },
+                    {tr("删除草稿", "Delete draft")}
                 }
             }
-            form { method:"dialog", class:"dialog-actions",
-                button { class:"ghost", autofocus:true, {tr("继续编辑", "Continue editing")} }
-                button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing, onclick:move |_| {
-                    let mut state = compose.write();
-                    if let Some(c) = state.as_mut() {
-                        match c.discard(&sources.peek()) {
-                            Ok(()) => *state = None,
-                            Err(e) => {
-                                document::eval("document.getElementById('delete-new-draft')?.close()");
-                                error.set(Some(t!("删除草稿失败：{e}", "Could not delete the draft: {e}")));
-                            }
+        }
+        if delete_open() {
+            div { class: "account-backdrop",
+                section { id:"delete-new-draft", class:"delete-draft-dialog", role:"dialog", aria_modal:"true",
+                    aria_labelledby:"delete-draft-title", aria_describedby:"delete-draft-summary",
+                    onkeydown: move |e| {
+                        if e.key() == Key::Named(NamedKey::Escape) {
+                            e.prevent_default();
+                            e.stop_propagation();
+                            restore_focus.call(());
+                        }
+                    },
+                    h2 { id:"delete-draft-title", {tr("删除这份草稿？", "Delete this draft?")} }
+                    div { id:"delete-draft-summary",
+                        p { "{summary(&current.draft)}" }
+                        if has_directory && account.is_some() {
+                            p { {tr("如果这份草稿已同步，下次同步时也会从邮箱草稿箱移除。", "If this draft was synced, it is also removed from the mailbox Drafts folder on the next sync.")} }
+                        } else if !has_directory {
+                            p { {tr("这份草稿只保存在当前窗口，关闭后无法恢复。", "This draft exists only in this window and can't be recovered once closed.")} }
                         }
                     }
-                }, {tr("确认删除", "Delete")} }
+                    div { class:"dialog-actions",
+                        button { class:"ghost", r#type:"button",
+                            onmounted: move |e: MountedEvent| async move {
+                                cancel_delete.set(Some(e.data()));
+                                let _ = e.set_focus(true).await;
+                            },
+                            onkeydown: move |e: KeyboardEvent| {
+                                if e.key() == Key::Named(NamedKey::Tab) {
+                                    e.prevent_default();
+                                    let target = confirm_delete.peek().clone();
+                                    spawn(async move {
+                                        if !busy() && !props.syncing && let Some(target) = target {
+                                            let _ = target.set_focus(true).await;
+                                        }
+                                    });
+                                }
+                            },
+                            onclick: move |_| restore_focus.call(()),
+                            {tr("继续编辑", "Continue editing")}
+                        }
+                        button { class:"danger-button", r#type:"button", disabled:busy() || props.syncing,
+                            onmounted: move |e| confirm_delete.set(Some(e.data())),
+                            onkeydown: move |e: KeyboardEvent| {
+                                if e.key() == Key::Named(NamedKey::Tab) {
+                                    e.prevent_default();
+                                    let target = cancel_delete.peek().clone();
+                                    spawn(async move {
+                                        if let Some(target) = target {
+                                            let _ = target.set_focus(true).await;
+                                        }
+                                    });
+                                }
+                            },
+                            onclick:move |_| {
+                                let mut state = compose.write();
+                                if let Some(c) = state.as_mut() {
+                                    match c.discard(&sources.peek()) {
+                                        Ok(()) => *state = None,
+                                        Err(e) => {
+                                            restore_focus.call(());
+                                            error.set(Some(t!("删除草稿失败：{e}", "Could not delete the draft: {e}")));
+                                        }
+                                    }
+                                }
+                            },
+                            {tr("确认删除", "Delete")}
+                        }
+                    }
+                }
             }
         }
         if let Err(e) = &*others.read() { div { class: "send-status error", {t!("读取未发送的新邮件失败：{e}", "Could not read unsent messages: {e}")} } }
@@ -786,29 +895,22 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
         if let Some((class, note)) = forward_note.clone() { div { class: "{class}", "{note}" } }
         if let Some(e) = error() { div { class: "send-status error", "{e}" } }
         div { class: "reply-bar",
+            onkeydown: send_key,
             label { class: "field",
                 span { {tr("发件人", "From")} }
                 if senders.len() > 1 && current.draft.forward.is_none() {
-                    select {
-                        id: "new-from", disabled: busy(),
-                        onchange: move |e| {
-                            let Ok(source) = e.value().parse::<usize>() else { return };
-                            let mut state = compose.write();
-                            if let Some(c) = state.as_mut() {
-                                match c.move_to(source, &sources.peek()) {
-                                    Ok(()) if c.draft.html != *content.peek() => {
-                                        crate::composer::write_editor_html(&c.draft.html);
-                                        content.set(c.draft.html.clone());
-                                    }
-                                    Ok(()) => (),
-                                    Err(e) => error.set(Some(t!("切换发件邮箱失败：{e}", "Could not switch the sending mailbox: {e}"))),
-                                }
+                    if crate::platform::WEBVIEW {
+                        select {
+                            id: "new-from", disabled: busy(), onchange: move |e| move_mailbox(e.value()),
+                            for (i, label) in senders.iter().cloned() {
+                                option { value: "{i}", selected: i == current.source, "{label}" }
                             }
-                            drop(state);
-                            others.set(saved_drafts(&sources.peek()));
-                        },
-                        for (i, label) in senders.iter().cloned() {
-                            option { value: "{i}", selected: i == current.source, "{label}" }
+                        }
+                    } else {
+                        crate::platform::NativeSelect { id: "new-from", label: tr("发件人", "From"), disabled: busy(),
+                            selected: current.source.to_string(),
+                            options: senders.iter().map(|(i, label)| (i.to_string(), label.clone())).collect(),
+                            on_select: move_mailbox,
                         }
                     }
                 } else {
@@ -822,27 +924,37 @@ pub fn NewMessage(props: NewMessageProps) -> Element {
             }
             label { class: "field",
                 span { {tr("收件人", "To")} }
-                input { id: "new-to", disabled: busy(), initial_value: "{initial.draft.to}",
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); } }
+                input { id: "new-to", disabled: busy(),
+                    onmounted: move |e| async move {
+                        if blank_to {
+                            let _ = e.set_focus(true).await;
+                        }
+                    },
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.to = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.to), }
             }
             label { class: "field",
                 span { {tr("抄送", "Cc")} }
-                input { id: "new-cc", disabled: busy(), initial_value: "{initial.draft.cc}",
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); } }
+                input { id: "new-cc", disabled: busy(),
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.cc = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.cc), }
             }
             label { class: "field",
                 span { {tr("主题", "Subject")} }
-                input { id: "new-subject", disabled: busy(), initial_value: "{initial.draft.subject}",
-                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); } }
+                input { id: "new-subject", disabled: busy(),
+                    oninput: move |e| { let v = e.value(); update(&|c| c.draft.subject = v.clone()); },
+                    ..crate::platform::initial_field(&initial.draft.subject), }
             }
         }
-        div { inert: busy().then_some(""), style: "display:contents", Composer { content } }
+        div { inert: busy().then_some(""), style: "display:contents", onkeydown: send_key,
+            Composer { content, disabled: busy() || props.syncing }
+        }
         crate::reply::SendRow {
-            disabled: busy() || props.syncing || !can_send,
+            disabled: send_disabled,
             busy: busy(),
             has_account: account.is_some(),
             status: status(),
-            on_send: move |_| send(()),
+            on_send,
         }
     }
 }

@@ -78,9 +78,7 @@ pub fn current() -> Version {
 
 /// 本程序是否检查更新：Windows 安装版，且没有在托盘菜单中关闭。
 pub fn enabled() -> bool {
-    cfg!(windows)
-        && crate::identity::installed()
-        && !crate::settings::Settings::load().no_auto_update
+    available() && !crate::settings::Settings::load().no_auto_update
 }
 
 /// 本程序能否自动更新（不论是否关闭）：托盘菜单据此决定是否显示“自动更新”。
@@ -242,7 +240,7 @@ pub fn restart_now(ready: &Ready, how: How) -> Result<(), String> {
             ready.version
         )
     })?;
-    crate::tray::quit();
+    crate::platform::quit();
     Ok(())
 }
 

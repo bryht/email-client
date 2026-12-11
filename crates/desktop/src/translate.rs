@@ -7,8 +7,8 @@
 
 use crate::ai_panel::AiSettings;
 use crate::collection::MessageKey;
-use crate::html::{decode_entities, escape};
 use crate::lang::{Lang, tr};
+use crate::mail_html::{decode_entities, escape};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use std::collections::HashMap;
@@ -231,7 +231,7 @@ pub struct Document {
 }
 
 impl Document {
-    /// 拆分清洗后的正文 HTML（[`crate::html::sanitize_email`] 的结果）。
+    /// 拆分清洗后的正文 HTML（[`crate::mail_html::sanitize_email`] 的结果）。
     pub fn parse(sanitized: &str) -> Self {
         let tokens = tokenize(sanitized);
         let mut doc = Document::default();
@@ -708,7 +708,7 @@ enum Progress {
 
 /// 开始把一封邮件译成界面语言：在后台线程中逐批请求，每译好一批就更新显示。
 pub fn start(key: MessageKey, email_html: &str, settings: AiSettings) {
-    let sanitized = crate::html::sanitize_email(email_html);
+    let sanitized = crate::mail_html::sanitize_email(email_html);
     let doc = Document::parse(&sanitized);
     let pieces = doc.pieces();
     let ranges = batches(&pieces, BATCH_CHARS);
@@ -810,7 +810,7 @@ pub fn start(key: MessageKey, email_html: &str, settings: AiSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::sanitize_email;
+    use crate::mail_html::sanitize_email;
 
     fn upper(doc: &Document) -> String {
         let t: Vec<Option<String>> = doc

@@ -1,11 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/mail-core", "crates/conversation", "crates/ai", "crates/cli", "crates/desktop", "crates/mock-servers", "crates/mail-sync", "crates/mail-store"]
+members = ["crates/mail-core", "crates/conversation", "crates/ai", "crates/cli", "crates/desktop", "crates/mock-servers", "crates/mail-sync", "crates/mail-store", "crates/editor-model"]
+# vendor/ 中是打了补丁的上游 crate，不参与工作区的 fmt、clippy 和测试。
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/bryht/email-client"
 publish = false
@@ -24,3 +26,11 @@ uuid = { version = "1", features = ["v4"] }
 mail-core = { path = "crates/mail-core" }
 conversation = { path = "crates/conversation" }
 ai = { path = "crates/ai" }
+
+# Blitz 的无障碍树不含子文档和节点坐标：使用打了补丁的副本，改动见 vendor/README.md。
+[patch.crates-io]
+blitz-dom = { path = "vendor/blitz-dom" }
+blitz-paint = { path = "vendor/blitz-paint" }
+blitz-shell = { path = "vendor/blitz-shell" }
+blitz-traits = { path = "vendor/blitz-traits" }
+dioxus-native-dom = { path = "vendor/dioxus-native-dom" }

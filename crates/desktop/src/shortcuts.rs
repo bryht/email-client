@@ -1,9 +1,106 @@
 //! “设置 › 快捷键”：列出现有的键盘快捷键（只读）。
 //!
-//! 全局快捷键由 `main.rs` 中的 `SHORTCUTS_JS` 处理；增改那里的按键时同步更新这里的清单。
+//! 增改 WebView 或 Native 快捷键时同步更新这里的清单。
 
 use crate::lang::tr;
 use dioxus::prelude::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailAction {
+    Search,
+    Previous,
+    Next,
+    Compose,
+    Reply,
+    Forward,
+    Mailbox(usize),
+}
+
+#[component]
+pub fn MailBindings(
+    root: Signal<Option<std::rc::Rc<MountedData>>>,
+    on_action: EventHandler<MailAction>,
+) -> Element {
+    crate::platform::use_mail_keys(root, on_action);
+    VNode::empty()
+}
+
+/// 用 J / K 换了对话、搜索结果或文件夹中的邮件后，焦点跟到选中的一行。
+#[component]
+pub fn RowFocus(
+    root: Signal<Option<std::rc::Rc<MountedData>>>,
+    mut request: Signal<bool>,
+) -> Element {
+    use_effect(move || {
+        if request()
+            && let Some(root) = root.read().as_ref()
+            && crate::platform::focus_mail_row(root)
+        {
+            request.set(false);
+        }
+    });
+    VNode::empty()
+}
+
+/// 文件夹列表中与当前选中相邻的一封。`rows` 按列表顺序排列。
+pub fn adjacent_filed<'a>(
+    rows: impl Iterator<Item = &'a crate::folders::Item>,
+    folder: mail_store::SpecialFolder,
+    picked: Option<&crate::collection::MessageKey>,
+    next: bool,
+) -> Option<crate::collection::MessageKey> {
+    let rows: Vec<_> = rows.filter(|item| item.folder == folder).collect();
+    let selected = picked.and_then(|key| rows.iter().position(|item| &item.key == key));
+    adjacent(selected, rows.len(), next).map(|at| rows[at].key.clone())
+}
+
+/// 邮件界面的键盘快捷键（两个前端共用）。`command` 为按住 Ctrl 或 ⌘，Alt 组合键不处理。
+///
+/// 单键快捷键只在焦点不在输入框、写信框或对话框中时由平台层送来。
+pub fn mail_action(key: &str, command: bool, shift: bool, alt: bool) -> Option<MailAction> {
+    if alt {
+        return None;
+    }
+    if command {
+        let [number @ b'0'..=b'9'] = key.as_bytes() else {
+            return None;
+        };
+        return (!shift).then(|| MailAction::Mailbox(usize::from(number - b'0')));
+    }
+    Some(match key {
+        "/" => MailAction::Search,
+        "j" => MailAction::Next,
+        "k" => MailAction::Previous,
+        "c" => MailAction::Compose,
+        "r" => MailAction::Reply,
+        "f" => MailAction::Forward,
+        _ => return None,
+    })
+}
+
+pub fn adjacent(selected: Option<usize>, count: usize, next: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let target = selected.map_or(0, |at| {
+        if next {
+            (at + 1).min(count - 1)
+        } else {
+            at.saturating_sub(1)
+        }
+    });
+    (selected != Some(target)).then_some(target)
+}
+
+/// Ctrl/⌘+Enter：由回信面板和新邮件面板的 `onkeydown` 处理，两个前端相同。
+pub fn send_shortcut(event: &KeyboardEvent) -> bool {
+    !event.is_composing()
+        && !event.is_auto_repeating()
+        && event.key() == Key::Named(NamedKey::Enter)
+        && event
+            .modifiers()
+            .intersects(Modifiers::CONTROL | Modifiers::META)
+}
 
 /// 修饰键的写法：macOS 上是 ⌘，其他系统是 Ctrl。
 const MOD: &str = if cfg!(target_os = "macos") {
@@ -172,13 +269,94 @@ pub fn ShortcutsPanel() -> Element {
 mod tests {
     use super::*;
 
-    /// 清单里的单键快捷键都要在 `SHORTCUTS_JS` 中处理。
+    /// 清单里的单键快捷键都有对应的操作。
     #[test]
     fn listed_single_keys_are_handled() {
-        let js = crate::SHORTCUTS_JS;
-        for key in ["'/'", "'j'", "'k'", "'c'", "'r'", "'f'", "'Enter'"] {
-            assert!(js.contains(key), "SHORTCUTS_JS does not handle {key}");
+        for key in ["/", "j", "k", "c", "r", "f"] {
+            assert!(
+                mail_action(key, false, false, false).is_some(),
+                "{key} has no action"
+            );
+            assert!(
+                GROUPS[0]
+                    .items
+                    .iter()
+                    .any(|item| item.keys == [key.to_uppercase().as_str()]),
+                "{key} is not listed"
+            );
         }
         assert!(GROUPS.iter().all(|g| !g.items.is_empty()));
+    }
+
+    #[test]
+    fn folder_rows_step_within_the_open_folder() {
+        use crate::collection::MessageKey;
+        use crate::folders::Item;
+        use mail_store::SpecialFolder::{Archive, Junk};
+        let email = mail_core::Email::parse(b"From: a@example.test\r\nSubject: x\r\n\r\nbody")
+            .expect("parse");
+        let item = |folder, id: &str| Item {
+            folder,
+            key: MessageKey {
+                source: 0,
+                id: id.into(),
+            },
+            email: email.clone(),
+        };
+        let rows = [item(Archive, "a1"), item(Junk, "j1"), item(Archive, "a2")];
+        let id = |key: Option<MessageKey>| key.map(|k| k.id);
+        assert_eq!(
+            id(adjacent_filed(rows.iter(), Archive, None, true)),
+            Some("a1".into())
+        );
+        assert_eq!(
+            id(adjacent_filed(
+                rows.iter(),
+                Archive,
+                Some(&rows[0].key),
+                true
+            )),
+            Some("a2".into())
+        );
+        assert_eq!(
+            id(adjacent_filed(
+                rows.iter(),
+                Archive,
+                Some(&rows[2].key),
+                true
+            )),
+            None
+        );
+        assert_eq!(
+            id(adjacent_filed(
+                rows.iter(),
+                Archive,
+                Some(&rows[2].key),
+                false
+            )),
+            Some("a1".into())
+        );
+        assert_eq!(
+            id(adjacent_filed(rows.iter(), Junk, None, false)),
+            Some("j1".into())
+        );
+    }
+
+    #[test]
+    fn mailbox_keys_need_command_only() {
+        assert_eq!(
+            mail_action("0", true, false, false),
+            Some(MailAction::Mailbox(0))
+        );
+        assert_eq!(
+            mail_action("9", true, false, false),
+            Some(MailAction::Mailbox(9))
+        );
+        assert_eq!(mail_action("2", true, true, false), None);
+        assert_eq!(mail_action("2", true, false, true), None);
+        assert_eq!(mail_action("j", true, false, false), None);
+        assert_eq!(mail_action("j", false, false, true), None);
+        assert_eq!(mail_action("2", false, false, false), None);
+        assert_eq!(mail_action("J", false, true, false), None);
     }
 }
