@@ -97,8 +97,10 @@ pub fn wheel_notch_px() -> f64 {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WHEEL_PAGESCROLL,
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
         };
+        // “一次滚动一页”时系统返回 WHEEL_PAGESCROLL（UINT_MAX）。
+        const WHEEL_PAGESCROLL: u32 = u32::MAX;
         let mut lines: u32 = 3;
         // 只读取一个 u32 设置，指针指向本地变量。
         let ok = unsafe {
