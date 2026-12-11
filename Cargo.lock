@@ -730,6 +730,7 @@ dependencies = [
  "url",
  "usvg",
  "web-time",
+ "windows-sys 0.61.2",
  "writeable",
 ]
 
@@ -748,8 +749,6 @@ dependencies = [
 [[package]]
 name = "blitz-paint"
 version = "0.3.0-beta.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e23aec63c288da0e1b0335fc482b0e8d6c81a6c31467d1cae340c365b5e8160b"
 dependencies = [
  "anyrender",
  "anyrender_svg",
@@ -769,8 +768,6 @@ dependencies = [
 [[package]]
 name = "blitz-shell"
 version = "0.3.0-beta.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f052bb81c10a0fe2fae9b9c12823a24fcf8abdf5dc12a35b9b02a946de49e93b"
 dependencies = [
  "accesskit",
  "accesskit_xplat",
@@ -793,8 +790,6 @@ dependencies = [
 [[package]]
 name = "blitz-traits"
 version = "0.3.0-beta.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e15fa1bafd39e7710e35f83375a8d1966e65ab4d5496e58083c47bb4c70d8bbd"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -1894,8 +1889,6 @@ dependencies = [
 [[package]]
 name = "dioxus-native-dom"
 version = "0.8.0-alpha.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7136387f5ecb52ac2fd11ea301f464308a9dc8b7219ca5828acda647c04ce6a0"
 dependencies = [
  "blitz-dom",
  "blitz-traits",

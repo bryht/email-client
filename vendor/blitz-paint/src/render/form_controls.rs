@@ -97,10 +97,13 @@ fn draw_checkbox(
             &frame,
             AntiAliasing::Enabled,
         );
+        // Patch: like Chromium, an unchecked box has a neutral grey border; only the checked
+        // box takes the accent colour (here the element's `color`).
+        let _ = accent_color;
         scene.stroke(
-            &Stroke::default(),
+            &Stroke::new(scale.max(1.0)),
             transform,
-            accent_color,
+            Color::from_rgba8(118, 118, 118, 255),
             None,
             &frame,
             AntiAliasing::Enabled,

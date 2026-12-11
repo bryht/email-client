@@ -1064,6 +1064,18 @@ impl LayoutPassState<'_> {
             }
         }
 
+        // Patch: `line-clamp` keeps only the first lines; the rest are neither counted in the
+        // height nor painted (blitz-paint ends the last kept line with an ellipsis).
+        if has_inline_content
+            && let Some(lines) = self.nodes[node_id]
+                .primary_styles()
+                .and_then(|style| crate::util::line_clamp(&style))
+            && line_count > lines
+            && let Some(last_kept) = inline_layout.layout.get(lines - 1)
+        {
+            height = last_kept.metrics().block_max_coord;
+        }
+
         #[cfg(feature = "floats")]
         {
             if is_bfc_root {

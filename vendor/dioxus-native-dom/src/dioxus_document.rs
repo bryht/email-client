@@ -360,6 +360,18 @@ impl EventHandler for DioxusEventHandler<'_> {
                 values: vec![],
             })),
 
+            // Patch: `onsubmit` gets the form's entry list (see vendor/README.md).
+            DomEventData::Submit(data) => Some(wrap_event_data(NativeFormData {
+                value: String::new(),
+                values: data
+                    .values
+                    .iter()
+                    .map(|(name, value)| {
+                        (name.clone(), dioxus_html::FormValue::Text(value.clone()))
+                    })
+                    .collect(),
+            })),
+
             // TODO: Implement IME handling
             DomEventData::Ime(_) => None,
 

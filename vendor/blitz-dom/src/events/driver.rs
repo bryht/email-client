@@ -242,6 +242,14 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         // A document the pointer has left has no say over the cursor
         let is_leave = matches!(event, UiEvent::PointerLeave(_));
 
+        // Patch: pressing a button or key, or scrolling, hides the title tooltip.
+        if matches!(
+            event,
+            UiEvent::PointerDown(_) | UiEvent::KeyDown(_) | UiEvent::Wheel(_)
+        ) {
+            self.doc.inner_mut().dismiss_tooltip();
+        }
+
         // Update document input state (hover, focus, active, etc)
         match &event {
             UiEvent::PointerMove(event) => {

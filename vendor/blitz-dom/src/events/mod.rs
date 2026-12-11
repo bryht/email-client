@@ -1,6 +1,7 @@
 mod driver;
 mod ime;
 mod keyboard;
+pub(crate) use keyboard::synthetic_click;
 mod pointer;
 mod queue;
 mod wheel;
@@ -16,6 +17,7 @@ use pointer::{
 };
 pub(crate) use queue::EventQueue;
 pub(crate) use wheel::WheelGesture;
+pub use wheel::wheel_notch_px;
 
 use wheel::handle_wheel;
 
@@ -98,6 +100,7 @@ fn map_dom_event_to_ui_event(
         DomEventData::ContextMenu(_) => None,
         DomEventData::DoubleClick(_) => None,
         DomEventData::Input(_) => None,
+        DomEventData::Submit(_) => None,
         DomEventData::Wheel(data) => Some(UiEvent::Wheel(data)),
         DomEventData::Scroll(_) => None,
         DomEventData::Resize(_) => None,
@@ -146,6 +149,7 @@ pub(crate) fn handle_dom_event(
             // action.
             DomEventData::PointerDown(data) => {
                 record_pointerdown(doc, data.page_x(), data.page_y());
+                doc.click_focus_prevented = true;
             }
             DomEventData::PointerUp(data) => {
                 handle_pointerup(doc, event.target, data, true);
@@ -187,14 +191,32 @@ pub(crate) fn handle_dom_event(
             &event.data,
             DomEventData::PointerDown(_) | DomEventData::PointerUp(_)
         );
+        // 补丁：滚轮在子文档里已经滚不动时，像浏览器的 iframe 一样交给外层文档继续滚动。
+        // 子文档里可能滚动的位置：视口，以及鼠标所在元素和它的各级父元素。
+        let scroll_state = |sub_doc: &dyn crate::Document| {
+            let inner = sub_doc.inner();
+            let mut offsets = vec![inner.viewport_scroll()];
+            let mut node = inner.get_hover_node_id().and_then(|id| inner.get_node(id));
+            while let Some(current) = node {
+                offsets.push(*current.scroll_offset());
+                node = current.parent.and_then(|id| inner.get_node(id));
+            }
+            offsets
+        };
+        let wheel = matches!(event.data, DomEventData::Wheel(_));
+        let before = wheel.then(|| scroll_state(&*sub_doc));
         let ui_event = map_dom_event_to_ui_event(event, pos, viewport_scroll);
 
         if let Some(ui_event) = ui_event {
             sub_doc.handle_ui_event(ui_event);
         }
+        let chain = wheel && before == Some(scroll_state(&*sub_doc));
 
         if set_focus {
             doc.set_focus_to(target_node_id);
+        }
+        if chain && let DomEventData::Wheel(data) = &event.data {
+            handle_wheel(doc, target_node_id, data.clone());
         }
 
         return;
@@ -249,6 +271,7 @@ pub(crate) fn handle_dom_event(
         }
         DomEventData::PointerDown(event) => {
             record_pointerdown(doc, event.page_x(), event.page_y());
+            doc.click_focus_prevented = false;
             handle_pointerdown(
                 doc,
                 target_node_id,
@@ -298,6 +321,10 @@ pub(crate) fn handle_dom_event(
         }
         DomEventData::Input(_) => {
             // Do nothing (no default action)
+        }
+        // 补丁：submit 没被取消时才按表单的 action 跳转。
+        DomEventData::Submit(data) => {
+            doc.navigate_form(target_node_id, data.submitter);
         }
         DomEventData::ContextMenu(_) => {
             // TODO: Open context menu

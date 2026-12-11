@@ -655,6 +655,45 @@ impl ElementCx<'_, '_> {
             OutlineStyle::BorderStyle(style) => style,
         };
 
+        // Patch: `outline-offset` moves the outline out from (or, negative, into) the border
+        // box, its corner radii growing or shrinking with it (see vendor/README.md).
+        let offset = outline.outline_offset.to_f64_px() * self.scale;
+        if !matches!(style, BorderStyle::None | BorderStyle::Hidden)
+            && offset != 0.0
+            && self.frame.outline_width > 0.0
+        {
+            let width = self.frame.outline_width;
+            let radii = &self.frame.border_radii;
+            let ring = |grow: f64| {
+                let rect = self.frame.border_box.inflate(grow, grow);
+                let radius = |r: Vec2| (r.x.max(r.y) + grow).max(0.0);
+                kurbo::RoundedRect::from_rect(
+                    rect,
+                    kurbo::RoundedRectRadii::new(
+                        radius(radii.top_left),
+                        radius(radii.top_right),
+                        radius(radii.bottom_right),
+                        radius(radii.bottom_left),
+                    ),
+                )
+            };
+            let inner = ring(offset);
+            if inner.rect().width() <= 0.0 || inner.rect().height() <= 0.0 {
+                return;
+            }
+            let mut path = ring(offset + width).to_path(0.1);
+            path.extend(inner.to_path(0.1));
+            scene.fill(
+                Fill::EvenOdd,
+                self.transform,
+                color,
+                None,
+                &path,
+                AntiAliasing::Enabled,
+            );
+            return;
+        }
+
         let path = match style {
             BorderStyle::None | BorderStyle::Hidden => return,
             BorderStyle::Solid => self.frame.outline(),

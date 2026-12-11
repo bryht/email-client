@@ -97,6 +97,68 @@ pub(crate) struct DrawTextContext {
 pub(crate) struct TextPaintOptions {
     pub scale: f64,
     pub brush_override: Option<Color>,
+    /// Patch: end overflowing lines with an ellipsis (see [`Ellipsis`]).
+    pub ellipsis: Option<Ellipsis>,
+}
+
+/// Patch: where to end lines with an ellipsis, for `text-overflow: ellipsis` and
+/// `line-clamp` (see vendor/README.md). Only left-to-right text is truncated.
+#[derive(Clone, Copy)]
+pub(crate) struct Ellipsis {
+    /// The end edge of the content box, in layout units: a truncated line and its ellipsis
+    /// end before it.
+    pub edge: f32,
+    /// `text-overflow: ellipsis`: truncate every line that overflows `edge`.
+    pub overflowing: bool,
+    /// `line-clamp`: the last line kept, which ends with an ellipsis even if it fits
+    /// (lines after it were dropped).
+    pub clamped_line: Option<usize>,
+}
+
+/// The `text-overflow`/`line-clamp` ellipsis for an inline formatting context, and how many
+/// of its lines to paint.
+pub(crate) fn ellipsis_for(
+    style: &style::properties::ComputedValues,
+    content_width: f64,
+    line_count: usize,
+    scale: f64,
+) -> (Option<Ellipsis>, usize) {
+    use style::values::computed::Overflow;
+    use style::values::specified::text::TextOverflowSide;
+    let clamp = blitz_dom::util::line_clamp(style).filter(|&lines| line_count > lines);
+    let overflowing = style.get_box().slow_clone_overflow_x() != Overflow::Visible
+        && matches!(
+            style.get_text().slow_clone_text_overflow().second,
+            TextOverflowSide::Ellipsis
+        );
+    if clamp.is_none() && !overflowing {
+        return (None, line_count);
+    }
+    let ellipsis = Ellipsis {
+        edge: (content_width * scale) as f32,
+        overflowing,
+        clamped_line: clamp.map(|lines| lines - 1),
+    };
+    (Some(ellipsis), clamp.unwrap_or(line_count))
+}
+
+/// The ellipsis glyphs (`…`, or `...` in fonts without it) in a run's font, with their
+/// total advance.
+fn ellipsis_glyphs(run: &parley::Run<'_, TextBrush>) -> Option<(Vec<(u32, f32)>, f32)> {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+    let font = run.font();
+    let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+    let charmap = font_ref.charmap();
+    let metrics = font_ref.glyph_metrics(Size::new(run.font_size()), LocationRef::default());
+    if let Some(id) = charmap.map('\u{2026}')
+        && let Some(advance) = metrics.advance_width(id)
+    {
+        return Some((vec![(id.to_u32(), advance)], advance));
+    }
+    let id = charmap.map('.')?;
+    let advance = metrics.advance_width(id)?;
+    Some((vec![(id.to_u32(), advance); 3], advance * 3.0))
 }
 
 pub(crate) fn stroke_text<'a>(
@@ -111,6 +173,7 @@ pub(crate) fn stroke_text<'a>(
     let TextPaintOptions {
         scale,
         brush_override,
+        ellipsis,
     } = options;
     let DrawTextContext {
         stack,
@@ -131,7 +194,7 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    for line in lines {
+    for (line_index, line) in lines.enumerate() {
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -279,8 +342,66 @@ pub(crate) fn stroke_text<'a>(
         }
 
         // Pass 3: the glyphs themselves.
-        for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+        // Patch: a line that must end with an ellipsis keeps only the glyphs that fit before
+        // it, and the ellipsis is drawn in the font and colour of the line's first run.
+        let line_end = glyph_runs(&line)
+            .map(|run| run.offset() + run.advance())
+            .fold(0.0f32, f32::max);
+        let cut = ellipsis.and_then(|e| {
+            let clamped = e.clamped_line == Some(line_index);
+            let overflows = e.overflowing && line_end > e.edge + 0.5;
+            let first = glyph_runs(&line).next()?;
+            if !(clamped || overflows) || first.run().is_rtl() {
+                return None;
+            }
+            let (glyphs, advance) = ellipsis_glyphs(&first.run())?;
+            Some((e.edge - advance, glyphs))
+        });
+        if let Some((limit, ellipsis_glyphs)) = cut {
+            let mut end = None::<f32>;
+            for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+                let kept: Vec<_> = glyph_run
+                    .positioned_glyphs()
+                    .take_while(|glyph| glyph.x + glyph.advance <= limit)
+                    .collect();
+                if let Some(last) = kept.last() {
+                    end = Some(end.unwrap_or(0.0).max(last.x + last.advance));
+                }
+                draw_glyphs_of_run(
+                    scene,
+                    &glyph_run,
+                    record.fill_color,
+                    transform,
+                    kept.into_iter().map(|glyph| anyrender::Glyph {
+                        id: glyph.id as _,
+                        x: glyph.x,
+                        y: glyph.y,
+                    }),
+                );
+            }
+            if let (Some(first), Some(record)) = (glyph_runs(&line).next(), run_records.first()) {
+                let mut x = end.unwrap_or_else(|| first.offset());
+                let y = first.baseline();
+                let glyphs: Vec<_> = ellipsis_glyphs
+                    .iter()
+                    .map(|&(id, advance)| {
+                        let glyph = anyrender::Glyph { id: id as _, x, y };
+                        x += advance;
+                        glyph
+                    })
+                    .collect();
+                draw_glyphs_of_run(
+                    scene,
+                    &first,
+                    record.fill_color,
+                    transform,
+                    glyphs.into_iter(),
+                );
+            }
+        } else {
+            for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+                draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+            }
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -326,6 +447,28 @@ pub(crate) fn draw_glyph_run(
     color: Color,
     transform: Affine,
 ) {
+    draw_glyphs_of_run(
+        scene,
+        glyph_run,
+        color,
+        transform,
+        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+            id: glyph.id as _,
+            x: glyph.x,
+            y: glyph.y,
+        }),
+    );
+}
+
+/// Patch: draw the given glyphs in a glyph run's font (all of its glyphs, or those kept
+/// before an ellipsis, or the ellipsis itself).
+fn draw_glyphs_of_run(
+    scene: &mut impl PaintScene,
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    color: Color,
+    transform: Affine,
+    glyphs: impl Iterator<Item = anyrender::Glyph> + Clone,
+) {
     let run = glyph_run.run();
     let font_size = run.font_size();
     // Zero-size text is invisible, but hinting can give its glyphs ink. Fully
@@ -356,11 +499,7 @@ pub(crate) fn draw_glyph_run(
         1.0,
         transform,
         glyph_xform,
-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-            id: glyph.id as _,
-            x: glyph.x,
-            y: glyph.y,
-        }),
+        glyphs,
         AntiAliasing::Enabled,
     );
 }

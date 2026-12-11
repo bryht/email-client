@@ -314,6 +314,13 @@ impl DocumentMutator<'_> {
     }
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
+        // 补丁：Dioxus 的 `initial_value`（不受控输入框的初始内容）在 Blitz 中没有对应，
+        // 输入框和文本区会显示为空。按 `value` 处理：Dioxus 只在创建和值改变时设置它。
+        let name = if name.ns == ns!() && &*name.local == "initial_value" {
+            QualName::new(None, ns!(), local_name!("value"))
+        } else {
+            name
+        };
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);

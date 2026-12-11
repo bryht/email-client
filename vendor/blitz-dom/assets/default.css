@@ -1169,3 +1169,10 @@ slot {
         background-color: transparent;
     }
 }
+
+/* Patch: inert subtrees ignore the pointer (see vendor/README.md). Focus and the
+ * accessibility tree skip them in code (`BaseDocument::is_inert`). */
+[inert], [inert] * {
+  pointer-events: none !important;
+  user-select: none !important;
+}

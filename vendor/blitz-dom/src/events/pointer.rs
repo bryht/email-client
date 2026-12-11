@@ -733,8 +733,8 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
                 local_name!("input") | local_name!("button")
                     if el.is_submit_button() || el.attr(local_name!("type")) == Some("submit") =>
                 {
-                    if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
-                        doc.submit_form(*form_owner, node_id);
+                    if let Some(&form_owner) = doc.controls_to_form.get(&node_id) {
+                        doc.submit_form(form_owner, node_id);
                     }
                 }
                 #[cfg(feature = "file-input")]
@@ -783,9 +783,20 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
         false
     };
 
-    // If nothing is matched then clear focus
-    if !matched {
-        doc.clear_focus();
+    // Patch: like Chromium, a click focuses the nearest focusable element it lands in
+    // (e.g. a `<button>`, or an element with `tabindex`), and clears focus only when there
+    // is none. Upstream cleared focus for every click it did not otherwise handle. A page
+    // that cancelled the press's `pointerdown`/`mousedown` keeps focus where it was.
+    if !matched && !doc.click_focus_prevented {
+        let focusable = std::iter::once(target)
+            .chain(crate::traversal::AncestorTraverser::new(doc, target))
+            .find(|&id| doc.nodes[id].is_focussable() && doc.nodes[id].flags.is_in_document());
+        match focusable {
+            Some(id) => {
+                doc.set_focus_to(id);
+            }
+            None => doc.clear_focus(),
+        }
     }
 
     // Dispatch double-click event if this is the second click in quick succession

@@ -262,6 +262,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             viewport_clip_rect,
         );
 
+        // Patch: the `title` tooltip, on top of everything else.
+        self.draw_tooltip(scene);
+
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
             if let Some(node_id) = self.dom.as_ref().get_hover_node_id() {
@@ -293,6 +296,55 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 );
             }
         }
+    }
+
+    /// Patch: paint the document's `title` tooltip (see blitz-dom's `tooltip.rs`): dark text
+    /// box below the pointer, kept inside the viewport.
+    fn draw_tooltip(&self, scene: &mut impl PaintScene) {
+        let Some(tooltip) = self.dom.as_ref().tooltip() else {
+            return;
+        };
+        let Some(layout) = tooltip.text.as_ref().and_then(|editor| editor.try_layout()) else {
+            return;
+        };
+        let scale = self.scale;
+        let (pad_x, pad_y, margin) = (8.0 * scale, 5.0 * scale, 4.0 * scale);
+        let width = layout.width() as f64 + 2.0 * pad_x;
+        let height = layout.height() as f64 + 2.0 * pad_y;
+        let pointer_x = tooltip.pointer.x as f64 * scale;
+        let pointer_y = tooltip.pointer.y as f64 * scale;
+        let x = pointer_x
+            .min(self.width as f64 - width - margin)
+            .max(margin);
+        let below = pointer_y + 20.0 * scale;
+        let y = if below + height + margin <= self.height as f64 {
+            below
+        } else {
+            (pointer_y - height - 6.0 * scale).max(margin)
+        };
+        let (x, y) = (x + self.initial_x, y + self.initial_y);
+        let rect = kurbo::RoundedRect::new(x, y, x + width, y + height, 4.0 * scale);
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::from_rgba8(36, 38, 37, 242),
+            None,
+            &rect,
+            AntiAliasing::Enabled,
+        );
+        crate::text::stroke_text(
+            scene,
+            layout.lines(),
+            self.dom,
+            Affine::translate((x + pad_x, y + pad_y)),
+            TextPaintOptions {
+                scale,
+                brush_override: Some(Color::WHITE),
+                ellipsis: None,
+            },
+            self.dom.as_ref().root_node().id,
+            &mut self.draw_text_context.borrow_mut(),
+        );
     }
 
     fn node_transform(&self, node: &Node, parent: Affine) -> Affine {
@@ -424,6 +476,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     TextPaintOptions {
                         scale: self.scale,
                         brush_override: Some(Color::BLACK),
+                        ellipsis: None,
                     },
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
@@ -1063,15 +1116,23 @@ impl ElementCx<'_, '_> {
             }
 
             // Render text
+            // Patch: `text-overflow: ellipsis` and `line-clamp` (see vendor/README.md).
+            let (ellipsis, painted_lines) = crate::text::ellipsis_for(
+                &self.style,
+                self.node.final_layout().content_box_width() as f64,
+                text_layout.layout.len(),
+                self.scale,
+            );
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                text_layout.layout.lines(),
+                text_layout.layout.lines().take(painted_lines),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    ellipsis,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1134,6 +1195,30 @@ impl ElementCx<'_, '_> {
                 };
             }
 
+            // Patch: the placeholder of an empty input, in the input's colour at reduced
+            // opacity (Blitz doesn't style `::placeholder`).
+            if input_data.editor.raw_text().is_empty()
+                && let Some(placeholder) = &input_data.placeholder
+                && let Some(layout) = placeholder.try_layout()
+            {
+                let color = self.style.clone_color().as_srgb_color();
+                let muted = color.with_alpha(color.components[3] * 0.55);
+                let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+                crate::text::stroke_text(
+                    scene,
+                    layout.lines(),
+                    self.context.dom,
+                    transform,
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override: Some(muted),
+                        ellipsis: None,
+                    },
+                    self.node.id,
+                    &mut draw_text_context,
+                );
+            }
+
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
@@ -1144,6 +1229,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    ellipsis: None,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1203,6 +1289,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    ellipsis: None,
                 },
                 self.node.id,
                 &mut draw_text_context,

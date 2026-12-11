@@ -59,6 +59,8 @@ impl BaseDocument {
         }
 
         self.resolve_scroll_animation();
+        // Patch: show a title tooltip once the pointer has rested.
+        self.resolve_tooltip();
 
         // Drop scrollbar-activity entries whose fade-out has finished (also
         // sheds entries for removed nodes).
@@ -329,15 +331,17 @@ impl BaseDocument {
     /// Every layout child must point back at its container via
     /// `layout_parent`, which `propagate_damage_flags` relies on to reach
     /// anonymous boxes.
+    ///
+    /// Patch: only the layout tree reachable from the root is checked. Nodes inside a
+    /// `display: none` subtree are not visited by `resolve_layout_children`, so their
+    /// layout children may still name nodes removed while the subtree was hidden; they
+    /// are rebuilt when the subtree is shown again. Upstream checked every node and
+    /// panicked when a hidden subtree's children changed.
     #[cfg(debug_assertions)]
     fn assert_layout_parents_consistent(&self) {
-        use crate::node::NodeFlags;
-
-        for (parent_id, node) in self.nodes.iter() {
-            if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
-                continue;
-            }
-            let Some(children) = node.layout_children.borrow().clone() else {
+        let mut pending = vec![self.root_node().id];
+        while let Some(parent_id) = pending.pop() {
+            let Some(children) = self.nodes[parent_id].layout_children.borrow().clone() else {
                 continue;
             };
             for child_id in children {
@@ -349,6 +353,7 @@ impl BaseDocument {
                     Some(parent_id),
                     "layout_parent of {child_id:?} does not point at its layout container {parent_id:?}"
                 );
+                pending.push(child_id);
             }
         }
     }

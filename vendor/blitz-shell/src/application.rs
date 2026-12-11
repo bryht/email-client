@@ -132,8 +132,15 @@ impl<Rend: WindowRenderer> BlitzApplication<Rend> {
                         accesskit_xplat::WindowEvent::AccessibilityDeactivated => {
                             // TODO
                         }
-                        accesskit_xplat::WindowEvent::ActionRequested(_req) => {
-                            // TODO
+                        accesskit_xplat::WindowEvent::ActionRequested(req) => {
+                            // Patch: carry out the action (upstream left this as a TODO, so a
+                            // screen reader's "activate", "focus" and "scroll into view" did
+                            // nothing). Events it queues are dispatched by the next poll.
+                            let handled = window.doc.inner_mut().handle_accessibility_action(req);
+                            if handled {
+                                window.poll();
+                                window.request_redraw();
+                            }
                         }
                     }
                 }

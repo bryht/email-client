@@ -104,6 +104,19 @@ pub struct TextInputData {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// 补丁：密码框的真实内容。编辑器里每个字符显示为一个 [`PASSWORD_MASK`]，
+    /// 读取值（`input` 事件、表单提交）时用这里的内容。不是密码框时为 `None`。
+    pub secret: Option<String>,
+    /// Patch: the `placeholder` text, laid out with the input's styles. Painted (muted)
+    /// while the input is empty. `None` when there is no placeholder.
+    pub placeholder: Option<Box<parley::PlainEditor<TextBrush>>>,
+}
+
+/// 密码框中代替每个字符显示的圆点。
+pub const PASSWORD_MASK: char = '\u{2022}';
+
+fn masked(text: &str) -> String {
+    std::iter::repeat_n(PASSWORD_MASK, text.chars().count()).collect()
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -121,7 +134,15 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
+            secret: None,
+            placeholder: None,
         }
+    }
+
+    /// Patch: the editors to lay out with the input's width and scale: the input's own and
+    /// its placeholder's.
+    pub fn editors_mut(&mut self) -> impl Iterator<Item = &mut parley::PlainEditor<TextBrush>> {
+        std::iter::once(&mut *self.editor).chain(self.placeholder.as_deref_mut())
     }
 
     pub fn set_text(
@@ -130,10 +151,96 @@ impl TextInputData {
         layout_ctx: &mut LayoutContext<TextBrush>,
         text: &str,
     ) {
+        if let Some(secret) = &mut self.secret {
+            if secret != text {
+                *secret = text.to_owned();
+                self.editor.set_text(&masked(text));
+                self.editor.driver(font_ctx, layout_ctx).refresh_layout();
+            }
+            return;
+        }
         if self.editor.text() != text {
             self.editor.set_text(text);
             self.editor.driver(font_ctx, layout_ctx).refresh_layout();
         }
+    }
+
+    /// 输入框当前的值：密码框是真实内容，其他是编辑器中的文字（不含输入法预编辑）。
+    pub fn value(&self) -> String {
+        match &self.secret {
+            Some(secret) => secret.clone(),
+            None => self.editor.raw_text().to_string(),
+        }
+    }
+
+    /// 设为（或取消）密码框：显示圆点，真实内容另存。
+    pub fn set_password(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        password: bool,
+    ) {
+        match (password, self.secret.take()) {
+            (true, None) => {
+                let text = self.editor.raw_text().to_string();
+                self.editor.set_text(&masked(&text));
+                self.secret = Some(text);
+            }
+            (false, Some(secret)) => self.editor.set_text(&secret),
+            (_, secret) => {
+                self.secret = secret;
+                return;
+            }
+        }
+        self.editor.driver(font_ctx, layout_ctx).refresh_layout();
+    }
+
+    /// 密码框的一次编辑之后：把编辑器中新输入的字符记入真实内容，再全部换成圆点。
+    ///
+    /// 每次编辑把一段连续的内容换成新输入的文字（可能为空），之后光标在新文字之后。
+    /// 圆点以外的字符就是新输入的文字；没有新文字时，删掉的部分从光标处开始。
+    pub(crate) fn sync_secret(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        let Some(secret) = &self.secret else {
+            return;
+        };
+        if self.editor.is_composing() {
+            return;
+        }
+        let shown: Vec<char> = self.editor.raw_text().chars().collect();
+        let old: Vec<char> = secret.chars().collect();
+        let caret_byte = self.editor.raw_selection().focus().index();
+        let caret = self.editor.raw_text()[..caret_byte.min(self.editor.raw_text().len())]
+            .chars()
+            .count();
+        let inserted: Vec<char> = shown
+            .iter()
+            .copied()
+            .skip_while(|&c| c == PASSWORD_MASK)
+            .take_while(|&c| c != PASSWORD_MASK)
+            .collect();
+        let start = if inserted.is_empty() {
+            caret
+        } else {
+            shown.iter().take_while(|&&c| c == PASSWORD_MASK).count()
+        };
+        let kept = shown.len() - inserted.len();
+        let removed = old.len().saturating_sub(kept);
+        let start = start.min(old.len());
+        let end = (start + removed).min(old.len());
+        let mut next: Vec<char> = old[..start].to_vec();
+        next.extend_from_slice(&inserted);
+        next.extend_from_slice(&old[end..]);
+        let next: String = next.into_iter().collect();
+        let caret = start + inserted.len();
+        self.editor.set_text(&masked(&next));
+        self.secret = Some(next);
+        let mut driver = self.editor.driver(font_ctx, layout_ctx);
+        driver.refresh_layout();
+        driver.move_to_byte(caret * PASSWORD_MASK.len_utf8());
     }
 
     /// Recompute [`Self::scroll_offset`] so that the caret stays visible within the input's
@@ -255,6 +362,8 @@ impl TextInputData {
             Key::Character(c) if action_mod && matches!(c.as_str(), "c" | "x" | "v") => {
                 match c.to_lowercase().as_str() {
                     // Copying leaves the value as it was: no `input` event.
+                    // 补丁：与浏览器相同，密码框不能复制或剪切。
+                    "c" | "x" if self.secret.is_some() => return None,
                     "c" => {
                         if let Some(text) = driver.editor.selected_text() {
                             let _ = shell_provider.set_clipboard_text(text.to_owned());
@@ -876,5 +985,58 @@ mod tests {
             BlitzImeEvent::Commit("text".into()),
         );
         assert_eq!(input.editor.text(), "text");
+    }
+
+    /// 补丁：密码框只显示圆点，值是真实内容；插入、替换选区、退格和向后删除都对得上。
+    #[test]
+    fn password_input_masks_and_keeps_value() {
+        let mut font_ctx = FontContext::new();
+        let mut layout_ctx = LayoutContext::new();
+        let mut input = TextInputData::new(false);
+        input.set_password(&mut font_ctx, &mut layout_ctx, true);
+        let mut commit = |input: &mut TextInputData, text: &str| {
+            input.apply_ime_event(
+                &mut font_ctx,
+                &mut layout_ctx,
+                BlitzImeEvent::Commit(text.into()),
+            );
+            input.sync_secret(&mut font_ctx, &mut layout_ctx);
+        };
+        commit(&mut input, "pa");
+        commit(&mut input, "ss密");
+        assert_eq!(input.value(), "pass密");
+        assert_eq!(input.editor.text(), "•••••");
+
+        let mut font_ctx = FontContext::new();
+        let mut layout_ctx = LayoutContext::new();
+        let mask = PASSWORD_MASK.len_utf8();
+        // 选中第 2–4 个字符（"as"）换成 "X"。
+        input
+            .editor
+            .driver(&mut font_ctx, &mut layout_ctx)
+            .select_byte_range(mask, 3 * mask);
+        input.apply_ime_event(
+            &mut font_ctx,
+            &mut layout_ctx,
+            BlitzImeEvent::Commit("X".into()),
+        );
+        input.sync_secret(&mut font_ctx, &mut layout_ctx);
+        assert_eq!(input.value(), "pXs密");
+
+        // 光标在 "X" 之后：退格删掉 "X"，再向后删掉 "s"。
+        input
+            .editor
+            .driver(&mut font_ctx, &mut layout_ctx)
+            .backdelete();
+        input.sync_secret(&mut font_ctx, &mut layout_ctx);
+        assert_eq!(input.value(), "ps密");
+        input.editor.driver(&mut font_ctx, &mut layout_ctx).delete();
+        input.sync_secret(&mut font_ctx, &mut layout_ctx);
+        assert_eq!(input.value(), "p密");
+        assert_eq!(input.editor.text(), "••");
+
+        input.set_text(&mut font_ctx, &mut layout_ctx, "new");
+        assert_eq!(input.value(), "new");
+        assert_eq!(input.editor.text(), "•••");
     }
 }

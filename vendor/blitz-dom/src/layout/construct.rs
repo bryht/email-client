@@ -921,11 +921,31 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         node.attr(local_name!("value")).unwrap_or("").to_string()
     };
     let is_focussed = node.is_focussed();
+    let is_password = !is_multiline && node.attr(local_name!("type")) == Some("password");
+    // 补丁：占位文字（上游不显示）。
+    let placeholder = node
+        .attr(local_name!("placeholder"))
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            if is_multiline {
+                text.to_owned()
+            } else {
+                text.replace(['\r', '\n'], "")
+            }
+        });
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
         let mut text_input_data = TextInputData::new(is_multiline);
         let editor = &mut text_input_data.editor;
         editor.set_text(&initial_text);
+        // 补丁：密码框显示圆点。
+        if is_password {
+            text_input_data.set_password(
+                &mut doc.font_ctx.lock().unwrap(),
+                &mut doc.layout_ctx,
+                true,
+            );
+        }
         element.special_data = SpecialElementData::TextInput(text_input_data);
 
         // An input focused before its editor existed (e.g. focused before the first layout)
@@ -939,36 +959,53 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         unreachable!();
     };
 
-    let editor = &mut text_input_data.editor;
-    editor.set_scale(doc.viewport.scale_f64() as f32);
-    editor.set_width(None);
+    match placeholder {
+        Some(text) => {
+            let editor = text_input_data
+                .placeholder
+                .get_or_insert_with(|| Box::new(parley::PlainEditor::new(16.0)));
+            if editor.raw_text() != text {
+                editor.set_text(&text);
+            }
+        }
+        None => text_input_data.placeholder = None,
+    }
 
-    let styles = editor.edit_styles();
-    styles.retain(|_| false);
-    styles.insert(StyleProperty::FontFamily(parley_style.font_family));
-    styles.insert(StyleProperty::FontSize(parley_style.font_size));
-    styles.insert(StyleProperty::FontWidth(parley_style.font_width));
-    styles.insert(StyleProperty::FontStyle(parley_style.font_style));
-    styles.insert(StyleProperty::FontWeight(parley_style.font_weight));
-    styles.insert(StyleProperty::FontVariations(parley_style.font_variations));
-    styles.insert(StyleProperty::FontFeatures(parley_style.font_features));
-    styles.insert(StyleProperty::LineHeight(parley_style.line_height));
-    styles.insert(StyleProperty::WordSpacing(parley_style.word_spacing));
-    styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
-    styles.insert(StyleProperty::WordBreak(parley_style.word_break));
-    styles.insert(StyleProperty::OverflowWrap(parley_style.overflow_wrap));
-    styles.insert(StyleProperty::TextWrapMode(parley_style.text_wrap_mode));
-    styles.insert(StyleProperty::WhiteSpaceCollapse(
-        parley_style.white_space_collapse,
-    ));
-    styles.insert(StyleProperty::Brush(parley_style.brush));
-    editor.set_alignment(alignment);
-    editor.set_base_direction(base_direction);
+    for editor in text_input_data.editors_mut() {
+        editor.set_scale(doc.viewport.scale_f64() as f32);
+        editor.set_width(None);
 
-    // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
-    // layout knows its width.
-    if !is_multiline {
-        editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+        let styles = editor.edit_styles();
+        styles.retain(|_| false);
+        styles.insert(StyleProperty::FontFamily(parley_style.font_family.clone()));
+        styles.insert(StyleProperty::FontSize(parley_style.font_size));
+        styles.insert(StyleProperty::FontWidth(parley_style.font_width));
+        styles.insert(StyleProperty::FontStyle(parley_style.font_style));
+        styles.insert(StyleProperty::FontWeight(parley_style.font_weight));
+        styles.insert(StyleProperty::FontVariations(
+            parley_style.font_variations.clone(),
+        ));
+        styles.insert(StyleProperty::FontFeatures(
+            parley_style.font_features.clone(),
+        ));
+        styles.insert(StyleProperty::LineHeight(parley_style.line_height));
+        styles.insert(StyleProperty::WordSpacing(parley_style.word_spacing));
+        styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
+        styles.insert(StyleProperty::WordBreak(parley_style.word_break));
+        styles.insert(StyleProperty::OverflowWrap(parley_style.overflow_wrap));
+        styles.insert(StyleProperty::TextWrapMode(parley_style.text_wrap_mode));
+        styles.insert(StyleProperty::WhiteSpaceCollapse(
+            parley_style.white_space_collapse,
+        ));
+        styles.insert(StyleProperty::Brush(parley_style.brush));
+        editor.set_alignment(alignment);
+        editor.set_base_direction(base_direction);
+
+        // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
+        // layout knows its width.
+        if !is_multiline {
+            editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+        }
     }
 }
 

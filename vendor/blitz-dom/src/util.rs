@@ -306,3 +306,14 @@ macro_rules! qual_name {
         }
     };
 }
+
+/// Patch: the number of lines `line-clamp` (or `-webkit-line-clamp`) limits an element's
+/// inline content to, if any. Blitz lays out and paints only that many lines of an inline
+/// formatting context, ending the last one with an ellipsis (see vendor/README.md).
+pub fn line_clamp(style: &style::properties::ComputedValues) -> Option<usize> {
+    use style::values::generics::Optional;
+    match &style.get_box().slow_clone_line_clamp().max_lines.lines {
+        Optional::Some(lines) => usize::try_from(lines.0).ok().filter(|&n| n > 0),
+        Optional::None => None,
+    }
+}

@@ -189,6 +189,8 @@ pub enum DomEventKind {
     KeyUp,
     Input,
     Ime,
+    /// Patch: a form is being submitted (see vendor/README.md).
+    Submit,
 
     Focus,
     Blur,
@@ -248,6 +250,7 @@ impl FromStr for DomEventKind {
             "keyup" => Ok(Self::KeyUp),
             "input" => Ok(Self::Input),
             "composition" => Ok(Self::Ime),
+            "submit" => Ok(Self::Submit),
 
             "focus" => Ok(Self::Focus),
             "blur" => Ok(Self::Blur),
@@ -304,6 +307,8 @@ pub enum DomEventData {
     KeyUp(BlitzKeyEvent),
     Input(BlitzInputEvent),
     Ime(BlitzImeEvent),
+    /// Patch: a form is being submitted, with its entry list (see vendor/README.md).
+    Submit(BlitzSubmitEvent),
 
     Focus(BlitzFocusEvent),
     Blur(BlitzFocusEvent),
@@ -367,6 +372,7 @@ impl DomEventData {
             Self::KeyUp { .. } => "keyup",
             Self::Input { .. } => "input",
             Self::Ime { .. } => "composition",
+            Self::Submit { .. } => "submit",
 
             Self::Focus { .. } => "focus",
             Self::Blur { .. } => "blur",
@@ -421,6 +427,7 @@ impl DomEventData {
             Self::KeyUp { .. } => DomEventKind::KeyUp,
             Self::Input { .. } => DomEventKind::Input,
             Self::Ime { .. } => DomEventKind::Ime,
+            Self::Submit { .. } => DomEventKind::Submit,
 
             Self::Focus { .. } => DomEventKind::Focus,
             Self::Blur { .. } => DomEventKind::Blur,
@@ -474,6 +481,7 @@ impl DomEventData {
             Self::KeyUp { .. } => true,
             Self::KeyPress { .. } => true,
             Self::Ime { .. } => true,
+            Self::Submit { .. } => true,
             Self::Input { .. } => false,
 
             Self::Focus { .. } => false,
@@ -528,6 +536,7 @@ impl DomEventData {
             Self::KeyUp { .. } => true,
             Self::KeyPress { .. } => true,
             Self::Ime { .. } => true,
+            Self::Submit { .. } => true,
             Self::Input { .. } => true,
 
             Self::Focus { .. } => false,
@@ -1026,6 +1035,15 @@ pub struct BlitzKeyEvent {
 #[derive(Clone, Debug)]
 pub struct BlitzInputEvent {
     pub value: String,
+}
+
+/// Patch: the entry list of a form being submitted, as name/value pairs in tree order.
+/// File inputs are not included.
+#[derive(Clone, Debug)]
+pub struct BlitzSubmitEvent {
+    pub values: Vec<(String, String)>,
+    /// The button that submitted the form, or the form itself for implicit submission.
+    pub submitter: crate::node_id::NodeId,
 }
 
 #[derive(Clone, Debug)]

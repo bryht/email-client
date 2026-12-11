@@ -245,6 +245,10 @@ default-features = false
 version = "0.2"
 optional = true
 
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_UI_WindowsAndMessaging"]
+
 [target.'cfg(any(target_vendor = "apple"))'.dependencies.objc2]
 version = "0.6"
 features = ["disable-encoding-assertions"]
