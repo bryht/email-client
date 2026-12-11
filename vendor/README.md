@@ -47,7 +47,7 @@
 - `assets/default.css`、`src/document.rs`、`src/accessibility.rs`：`inert` 属性像浏览器一样让子树不能点击、不能选中、Tab 和程序都不能把焦点移进去，也不出现在无障碍树里（上游不认识这个属性，弹窗打开时背后的界面仍可操作）；
 - `src/document.rs`：`get_client_bounding_rect` 不再减去元素自身的滚动距离。上游把元素自己的滚动也算进去，滚动过的列表报出的位置偏移，应用“滚到哪读到哪”的判断随之出错。
 
-提示：`src/tooltip.rs`（及 `src/document.rs`、`src/resolve.rs`、`src/events/driver.rs`）显示 `title` 提示。指针在带 `title` 的元素（或其中）停留 0.5 秒后出现，离开、按下鼠标或按键、滚动时消失；按下后在同一元素上不再出现，直到指针移到别处。版式在这里排好，由 blitz-paint 画在最上层。上游不显示 `title`，只有图标的按钮没有任何说明。
+提示：`src/tooltip.rs`（及 `src/document.rs`、`src/resolve.rs`、`src/events/driver.rs`）显示 `title` 提示。指针在带 `title` 的元素（或其中）停留 0.5 秒后出现，离开、按下鼠标或按键、滚动时消失；按下后在同一元素上不再出现，直到指针移到别处。指针在 iframe 内时不显示 iframe 自己的 `title`，与浏览器一致。版式在这里排好，由 blitz-paint 画在最上层。上游不显示 `title`，只有图标的按钮没有任何说明。
 
 其他：`src/resolve.rs` 的调试断言只检查从根可达的布局树。`display: none` 子树里的节点在隐藏期间被移除时，上游断言会让调试版 panic；这些子树在重新显示时才重建布局，发布版不受影响。
 

@@ -43,6 +43,11 @@ impl BaseDocument {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let node = self.nodes.get(id)?;
+            // The pointer is inside an embedded document (an iframe): as in browsers, the
+            // frame's own title is not shown there.
+            if node.subdoc().is_some() {
+                return None;
+            }
             if let Some(title) = node.attr(local_name!("title")) {
                 // An empty title hides an ancestor's tooltip, as in browsers.
                 return (!title.trim().is_empty()).then_some(id);
