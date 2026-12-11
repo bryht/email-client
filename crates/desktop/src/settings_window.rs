@@ -111,7 +111,7 @@ pub fn SettingsWindow(
         SettingsTab::General => rsx! { GeneralPanel {} },
     };
     rsx! {
-        div { class: if crate::platform::WEBVIEW { "account-backdrop" } else { "account-backdrop native-settings" },
+        div { class: "account-backdrop",
             section { class: "settings-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "settings-title",
                 onkeydown: move |e| if e.key() == Key::Named(NamedKey::Escape) { close() },
                 nav { class: "settings-nav", aria_label: tr("设置项", "Settings sections"),
@@ -184,9 +184,6 @@ fn GeneralPanel() -> Element {
                         label: tr("界面语言", "Display language"), selected: saved_language().code().to_owned(),
                         options: Lang::ALL.iter().map(|lang| (lang.code().to_owned(), lang.native_name().to_owned())).collect(),
                         on_select: change,
-                    }
-                    if saved_language() != current {
-                        p { class: "ai-note", {tr("语言将在下次启动时切换。", "The language will change when you next start the app.")} }
                     }
                 }
             }

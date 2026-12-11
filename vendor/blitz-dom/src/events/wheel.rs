@@ -64,7 +64,7 @@ impl WheelGesture {
             }
         };
 
-        let (x, y) = event.delta.to_pixels(WHEEL_LINE_PX);
+        let (x, y) = event.delta.to_pixels(wheel_notch_px());
         let x = recent.0 * Self::DECAY + x.abs();
         let y = recent.1 * Self::DECAY + y.abs();
         let axes = if y >= x * Self::LOCK_RATIO {
@@ -87,10 +87,34 @@ impl WheelGesture {
 }
 
 /// How far (in CSS pixels) a wheel event scrolls for each line of its delta.
-const WHEEL_LINE_PX: f64 = 20.0;
+///
+/// 补丁：上游每格 20px，只有 Chromium（WebView2）的五分之一，滚动长列表明显变慢。
+/// 这里按 Chromium 的做法：每行 100/3 px，滚轮每格按系统设置的行数（Windows 默认 3 行）。
+const WHEEL_LINE_PX: f64 = 100.0 / 3.0;
+
+/// 滚轮每格滚动的像素：Windows 读“鼠标 › 一次滚动的行数”，其他系统按 3 行。
+pub fn wheel_notch_px() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+        // “一次滚动一页”时系统返回 WHEEL_PAGESCROLL（UINT_MAX）。
+        const WHEEL_PAGESCROLL: u32 = u32::MAX;
+        let mut lines: u32 = 3;
+        // 只读取一个 u32 设置，指针指向本地变量。
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0)
+        };
+        if ok != 0 && lines != WHEEL_PAGESCROLL && lines > 0 {
+            return WHEEL_LINE_PX * f64::from(lines.min(100));
+        }
+    }
+    WHEEL_LINE_PX * 3.0
+}
 
 pub(crate) fn handle_wheel(doc: &mut BaseDocument, _: NodeId, event: BlitzWheelEvent) {
-    let (scroll_x, scroll_y) = event.delta.to_pixels(WHEEL_LINE_PX);
+    let (scroll_x, scroll_y) = event.delta.to_pixels(wheel_notch_px());
     let (scroll_x, scroll_y) = match doc.wheel_gesture.track(&event) {
         WheelAxes::Both => (scroll_x, scroll_y),
         WheelAxes::Horizontal => (scroll_x, 0.0),

@@ -7,7 +7,7 @@ exclude = ["vendor"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/bryht/email-client"
 publish = false
@@ -30,3 +30,7 @@ ai = { path = "crates/ai" }
 # Blitz 的无障碍树不含子文档和节点坐标：使用打了补丁的副本，改动见 vendor/README.md。
 [patch.crates-io]
 blitz-dom = { path = "vendor/blitz-dom" }
+blitz-paint = { path = "vendor/blitz-paint" }
+blitz-shell = { path = "vendor/blitz-shell" }
+blitz-traits = { path = "vendor/blitz-traits" }
+dioxus-native-dom = { path = "vendor/dioxus-native-dom" }

@@ -55,6 +55,10 @@ def process(args, log, env=None):
 def run(root):
     os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0")
 
+    # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                    "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi
@@ -104,7 +108,13 @@ def run(root):
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
         wait_for("搜索框接收焦点", focus)
         command("xdotool", "key", "ctrl+a", "BackSpace")
-        command("xdotool", "type", "--delay", "40", text)
+        if text.isascii():
+            command("xdotool", "type", "--delay", "40", text)
+        else:
+            # xdotool 输入中文要临时改键盘映射，winit 不跟随这种改动。经剪贴板粘贴（中文输入法另有验收）。
+            subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(), check=True, timeout=10)
+            time.sleep(0.3)
+            command("xdotool", "key", "ctrl+v")
 
     def press_button(name):
         def enabled():
@@ -127,6 +137,8 @@ def run(root):
         with process([BIN / "letterdesk-desktop", *args], root / "desktop.log") as app:
             wid = command("timeout", "60", "xdotool", "search", "--sync", "--onlyvisible",
                           "--pid", str(app.pid), "--name", "^Parley$").splitlines()[0]
+            # Xvfb 没有窗口管理器：主动给窗口焦点，AccessKit 才报告控件的焦点状态。
+            command("xdotool", "windowfocus", "--sync", wid)
             def painted():
                 if app.poll() is not None:
                     raise RuntimeError((root / "desktop.log").read_text())
@@ -156,7 +168,7 @@ def run(root):
         control("button|push button", "Open message from Maya Patel: Pilot rollout plan (HTML)")
         open_result("Maya Patel", "Re: Pilot meeting", "Maya Patel")
         search("no-such-words")
-        control("landmark", "Search results · 0")
+        control("landmark|section", "Search results · 0")
         command("xdotool", "key", "Escape")
         control("button|push button", "Open conversation with 王磊")
 
@@ -211,12 +223,12 @@ def run(root):
         os.environ["LETTERDESK_GMAIL_APP_PASSWORD"] = PASSWORD
         with desktop("--mailbox", recent, "--account", account):
             search("合同")
-            control("landmark", "Search results · 0")
+            control("landmark|section", "Search results · 0")
             press_button("Search older mail on the server")
             control("status bar|status|static|label", "Server search: 合同")
             open_result("王磊", "合同第三条修改意见", "王磊")
             search("合同")
-            control("landmark", "Search results · 1")
+            control("landmark|section", "Search results · 1")
 
 
 def main():

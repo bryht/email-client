@@ -55,14 +55,16 @@ start_app
 
 check_drafts() {
   python3 - "$WORK/mail/reply-drafts.sqlite3" "$1" <<'PYSQL'
-import pathlib, sqlite3, sys, time
+import pathlib, re, sqlite3, sys, time
 path, stage = pathlib.Path(sys.argv[1]), sys.argv[2]
 rows = []
 for _ in range(50):
     if path.exists():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts'").fetchone():
-                rows = db.execute("SELECT cc, html FROM drafts").fetchall()
+                # 原生写信框把正文存成 <p>…</p>，WebView 存纯文本：只比较文字。
+                rows = [(cc, re.sub(r"<[^>]+>", "", html).strip())
+                        for cc, html in db.execute("SELECT cc, html FROM drafts")]
         first = any("casey@example.com" == cc and html == "Thursday at 3 pm works for me." for cc, html in rows)
         second = any(html == "Separate unfinished reply." for _, html in rows)
         if stage == "body" and any(html == "Thursday at 3 pm works for me" for _, html in rows):

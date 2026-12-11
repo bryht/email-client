@@ -458,7 +458,7 @@ impl Document for EditorDocument {
             UiEvent::PointerUp(_) | UiEvent::PointerCancel(_) => self.drag = false,
             UiEvent::Wheel(wheel) => {
                 let (_, height) = self.html.viewport().logical_size();
-                let (_, delta) = wheel.delta.to_pixels(20.0);
+                let (_, delta) = wheel.delta.to_pixels(blitz_dom::wheel_notch_px());
                 self.follow_caret = false;
                 self.scroll_by(-delta, f64::from(height));
             }

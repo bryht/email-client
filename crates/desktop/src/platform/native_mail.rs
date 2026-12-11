@@ -1,6 +1,8 @@
 //! 每封来信的 HTML 在独立的 Blitz 文档内排版。
 
-use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, NodeId, QualName, ns};
+use blitz_dom::{
+    Attribute, DocGuard, DocGuardMut, Document, DocumentConfig, LocalName, NodeId, QualName, ns,
+};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{MouseEventButton, UiEvent};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
@@ -10,7 +12,7 @@ use dioxus_native::SubDocumentAttr;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::task::Context;
 use std::time::Duration;
 
@@ -18,6 +20,8 @@ use std::time::Duration;
 struct MailResources {
     /// 标签中直接引用的图片才会获发临时地址。CSS 外链、样式表和字体不能借此联网。
     remote: RwLock<HashMap<String, Url>>,
+    /// 下载失败的图片的临时地址：正文随后把其中带说明文字的图片换成文字（见 `MailDocument::poll`）。
+    failed: Arc<Mutex<Vec<String>>>,
 }
 
 impl NetProvider for MailResources {
@@ -33,6 +37,7 @@ impl NetProvider for MailResources {
             return handler.error(url, "Blocked email resource".into());
         };
         let signal = request.signal;
+        let failed = self.failed.clone();
         tokio::spawn(async move {
             static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
             let _slot = REQUESTS.acquire().await.expect("image scheduler is open");
@@ -43,7 +48,11 @@ impl NetProvider for MailResources {
             let result = tokio::task::spawn_blocking(move || download_image(&remote)).await;
             match result {
                 Ok(Ok(bytes)) if !aborted() => handler.bytes(url, bytes),
-                _ => handler.error(url, "Could not load email image".into()),
+                _ if aborted() => handler.error(url, "Cancelled email image".into()),
+                _ => {
+                    failed.lock().unwrap().push(url.clone());
+                    handler.error(url, "Could not load email image".into())
+                }
             }
         });
     }
@@ -145,7 +154,7 @@ impl MailDocument {
                 ..Default::default()
             },
         );
-        Self {
+        let mut document = Self {
             body: html.query_selector("body").ok().flatten(),
             html,
             resources,
@@ -153,6 +162,53 @@ impl MailDocument {
             last_height: None,
             pending_remote: allow_remote,
             events,
+        };
+        if !allow_remote {
+            document.show_blocked_image_alts();
+        }
+        document
+    }
+
+    /// 不加载外部图片时，带说明文字（alt）的外部图片换成这段文字，和浏览器显示不出图片时一样，
+    /// 正文里的图片按钮、标志等不会变成空白。
+    fn show_blocked_image_alts(&mut self) {
+        self.show_image_alts(|src| {
+            Url::parse(src).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        });
+    }
+
+    /// 把 `src` 满足 `matches` 且带说明文字的图片换成说明文字。
+    fn show_image_alts(&mut self, matches: impl Fn(&str) -> bool) {
+        let (source, alt) = (LocalName::from("src"), LocalName::from("alt"));
+        let images = self
+            .html
+            .query_selector_all("img[src][alt]")
+            .unwrap_or_default();
+        let blocked = images
+            .iter()
+            .filter_map(|&node| {
+                let element = self.html.get_node(node)?.element_data()?;
+                let text = element.attr(alt.clone())?.trim();
+                (matches(element.attr(source.clone())?) && !text.is_empty())
+                    .then(|| (node, text.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        if blocked.is_empty() {
+            return;
+        }
+        let mut document = self.html.mutate();
+        for (node, text) in blocked {
+            let class = Attribute {
+                name: QualName::new(None, ns!(), LocalName::from("class")),
+                value: "letterdesk-image-alt".into(),
+            };
+            let span = document.create_element(
+                QualName::new(None, ns!(html), LocalName::from("span")),
+                vec![class],
+            );
+            let text = document.create_text_node(&text);
+            document.append_children(span, &[text]);
+            document.replace_node_with(node, &[span]);
         }
     }
 
@@ -219,6 +275,12 @@ impl Document for MailDocument {
         if loaded {
             self.load_remote_images();
         }
+        // 下载失败的图片和浏览器一样显示说明文字。
+        let failed = std::mem::take(&mut *self.resources.failed.lock().unwrap());
+        let shown_alts = !failed.is_empty();
+        if shown_alts {
+            self.show_image_alts(|src| failed.iter().any(|url| url == src));
+        }
         let changed = self.html.poll(cx);
         if let Some(body) = self.body.and_then(|id| self.html.get_node(id)) {
             let layout = body.final_layout();
@@ -231,7 +293,7 @@ impl Document for MailDocument {
                 }
             }
         }
-        changed || loaded
+        changed || loaded || shown_alts
     }
 }
 
@@ -265,6 +327,33 @@ pub fn native_selftest() -> i32 {
     i32::from(!passed)
 }
 
+thread_local! {
+    /// 来信正文（按内容区分）上次排版后的高度。
+    static HEIGHTS: std::cell::RefCell<std::collections::HashMap<u64, u32>> = Default::default();
+}
+
+fn height_key(srcdoc: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    srcdoc.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn remembered_height(key: &u64) -> Option<u32> {
+    HEIGHTS.with(|heights| heights.borrow().get(key).copied())
+}
+
+fn remember_height(key: &u64, pixels: u32) {
+    HEIGHTS.with(|heights| {
+        let mut heights = heights.borrow_mut();
+        // 只是排版提示：太多时清空重来，不让它无限增长。
+        if heights.len() > 2000 {
+            heights.clear();
+        }
+        heights.insert(*key, pixels);
+    });
+}
+
 #[component]
 pub fn MessageBody(
     srcdoc: String,
@@ -272,12 +361,17 @@ pub fn MessageBody(
     #[props(default)] active: bool,
     #[props(default)] on_activate: Option<EventHandler<()>>,
 ) -> Element {
-    let mut height = use_signal(|| 440);
+    // 时间线重建时（例如点选另一封邮件）先用上次量到的高度排版，恢复的滚动位置才不会被截短。
+    let srcdoc_key = height_key(&srcdoc);
+    let mut height = use_signal(|| remembered_height(&srcdoc_key).unwrap_or(440));
     let channel = use_coroutine(
         move |mut events: UnboundedReceiver<ReaderEvent>| async move {
             while let Some(event) = events.next().await {
                 match event {
-                    ReaderEvent::Height(pixels) => height.set(pixels),
+                    ReaderEvent::Height(pixels) => {
+                        remember_height(&srcdoc_key, pixels);
+                        height.set(pixels)
+                    }
                     ReaderEvent::Selected => {
                         if let Some(activate) = on_activate {
                             activate.call(());

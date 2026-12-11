@@ -27,6 +27,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # 界面用 Dioxus Native（Blitz）绘制，其中 Stylo 的构建脚本需要 Python 3。
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
       # 软件源偶尔很慢：缓存下载的软件包，安装限时重试（scripts/ci-apt-install.sh）。
       - uses: actions/cache@v4
@@ -38,10 +42,40 @@ jobs:
       - name: Install desktop dependencies (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 20
-        run: scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev
+        # Native 界面需要 X11、Wayland 和 fontconfig；WebKitGTK 只用于检查备用的 WebView 界面。
+        run: >-
+          scripts/ci-apt-install.sh libx11-dev libx11-xcb-dev libxkbcommon-dev libwayland-dev
+          libfontconfig1-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # 备用的 WebView 界面（--features webview）不发布，但保持能编译。
+      - run: cargo clippy -p letterdesk-desktop --all-targets --features webview -- -D warnings
       - run: cargo test --workspace
+
+  # Windows 上实际启动程序：自检、窗口、关窗留在托盘、再次启动唤回原窗口、--hidden（scripts/desktop-native-windows-smoke.ps1）。
+  windows-app:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-app
+      - run: cargo build --locked -p letterdesk-desktop
+      - run: ./scripts/desktop-native-windows-smoke.ps1 -Screenshot target/parley-windows.png
+      - name: Save Windows screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parley-windows-screenshot
+          path: target/parley-windows.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   # 桌面端到端测试（Linux + Xvfb）：分成三组在独立的运行器上并行，每组用时相近（约 3 分钟）。
   # 组数不多，几次合并接连运行时也不容易排队等运行器。
@@ -53,23 +87,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # session：在 Xvfb 和独立的 D-Bus 会话中运行 Python 验收脚本（AT-SPI 总线随会话启动），见下面的 Run。
         include:
-          - name: compose, keys
+          - name: compose, keys, reader
             run: |
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-compose-test.py
-              GSETTINGS_BACKEND=memory xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- /usr/bin/python3 scripts/desktop-keys-test.py
-          - name: search, timeline, selftest, links
+              session scripts/desktop-compose-test.py
+              SCREEN=1600x1000x24 session scripts/desktop-keys-test.py
+              SCREEN=1600x1000x24 session scripts/desktop-native-compose-test.py --atspi
+              xvfb-run -a -s "-screen 0 1600x1000x24" /usr/bin/python3 scripts/desktop-native-reader-test.py
+              xvfb-run -a -s "-screen 0 1600x1000x24" sh scripts/desktop-native-smoke.sh target/debug/letterdesk-desktop
+          - name: search, timeline, people, attachments, links
             run: |
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-search-test.py
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-timeline-test.py
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-people-test.py
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-attachments-test.py
-              xvfb-run -a cargo run -p letterdesk-desktop -- --selftest
+              session scripts/desktop-search-test.py
+              session scripts/desktop-timeline-test.py
+              session scripts/desktop-people-test.py
+              session scripts/desktop-attachments-test.py
+              xvfb-run -a target/debug/letterdesk-desktop --selftest
               xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-link-test.sh
-          - name: send, accounts
+          - name: send, accounts, calendar
             run: |
-              xvfb-run -a -s "-screen 0 1280x820x24" scripts/desktop-send-test.sh
-              xvfb-run -a -s "-screen 0 1280x820x24" /usr/bin/python3 scripts/desktop-accounts-test.py
+              xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- scripts/desktop-send-test.sh
+              session scripts/desktop-accounts-test.py
+              session scripts/desktop-calendar-test.py
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -77,7 +116,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-e2e
-          save-if: ${{ matrix.name == 'compose, keys' }}
+          save-if: ${{ matrix.name == 'compose, keys, reader' }}
       - uses: actions/cache@v4
         with:
           path: ~/.apt-cache
@@ -85,15 +124,18 @@ jobs:
           restore-keys: apt-desktop-
       - name: Install desktop dependencies
         run: >-
-          scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libxdo-dev libgtk-3-dev xvfb xdotool imagemagick ffmpeg
-          gnome-keyring dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi
+          scripts/ci-apt-install.sh libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev
+          libfontconfig1-dev libssl-dev xvfb xauth xdotool xclip imagemagick ffmpeg fonts-noto-cjk
+          gnome-keyring dbus-x11 at-spi2-core libglib2.0-bin gir1.2-atspi-2.0 python3-gi
       - name: Build
         run: cargo build -p mock-servers -p letterdesk-cli -p letterdesk-desktop
       - name: Run
         env:
-          EGL_LOG_LEVEL: fatal
           ARTIFACT_DIR: ${{ runner.temp }}/desktop-artifacts
-        run: ${{ matrix.run }}
+          GSETTINGS_BACKEND: memory
+        run: |
+          session() { xvfb-run -a -s "-screen 0 ${SCREEN:-1280x820x24}" dbus-run-session -- /usr/bin/python3 "$@"; }
+          ${{ matrix.run }}
       - name: Upload desktop test artifacts
         if: failure()
         uses: actions/upload-artifact@v4

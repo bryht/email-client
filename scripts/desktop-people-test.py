@@ -90,6 +90,10 @@ def distance(a, b):
 def run(root):
     os.environ.update(LETTERDESK_CONFIG_DIR=str(root / "config"), LETTERDESK_SYNC_INTERVAL_SECONDS="0")
 
+    # Native（AccessKit）只在辅助技术总线标为启用时提供无障碍树。
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                    "--method", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib

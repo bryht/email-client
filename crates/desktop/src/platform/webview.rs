@@ -120,6 +120,11 @@ pub fn use_mail_keys(
 }
 
 /// 用 J / K 换了对话或搜索结果后，焦点跟到选中的一行，并让它进入可见范围。
+/// WebView 由 `KEEP_SCROLL_JS` 在绘制前恢复滚动位置。
+pub fn restore_scroll_top(_node: &MountedData, _top: f64) -> bool {
+    false
+}
+
 pub fn focus_mail_row(_root: &MountedData) -> bool {
     document::eval(
         "requestAnimationFrame(() => { const row = document.querySelector('.conv-list .conv-row.selected, .conv-list .search-row.selected'); \

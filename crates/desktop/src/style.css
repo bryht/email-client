@@ -79,6 +79,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 ::selection { background: var(--accent-ring); }
 ::placeholder { color: var(--faint); }
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+/* Native 界面（Blitz）不支持 accent-color，复选框和单选框选中时用 color 着色；WebView 的系统控件不受影响。 */
+input[type="checkbox"], input[type="radio"] { color: var(--accent); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
@@ -140,8 +142,6 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .search-bar input { flex: 1; min-width: 0; height: 32px; border: 1px solid transparent; border-radius: var(--radius); padding: 0 10px 0 32px; background: var(--hover); }
 .search-bar input:hover { border-color: var(--line); }
 .search-bar input:focus { outline: none; background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.native-search-placeholder { position: absolute; left: 45px; top: 16px; color: var(--faint); pointer-events: none; white-space: pre; }
-.search-bar input:focus + .native-search-placeholder { display: none; }
 .search-bar .ghost.small { align-self: center; }
 
 .conv-row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
@@ -197,7 +197,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .search-row.selected::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
 .search-head { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
 .search-subject { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.search-snippet { color: var(--muted); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.search-snippet { color: var(--muted); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .search-snippet mark { background: var(--mark); color: var(--text); border-radius: 2px; padding: 0 1px; }
 .search-row .tag { align-self: flex-start; margin-left: 0; }
 .search-empty, .search-scope { padding: 12px 16px; margin: 0; }
@@ -339,19 +339,31 @@ label.ai-note input { margin: 0; accent-color: var(--accent); }
 .compose > .meta { margin-top: -6px; }
 .new-head { display: flex; align-items: center; gap: 8px; }
 .new-head h2 { margin: 0 auto 0 0; }
-.reply-bar { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.reply-bar { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+/* 不用 overflow: hidden 裁圆角（会把发件地址的下拉列表也裁掉）：首尾两行自己带圆角。 */
+.reply-bar > .field:first-child { border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+.reply-bar > .field:last-child { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
+.reply-bar .native-select-current { height: 33px; min-height: 0; border: 0; border-radius: 0; padding: 0 8px; font-size: 13.5px; background: transparent; }
+.reply-bar .native-select-current:focus { outline: none; }
 .reply-bar .field { display: grid; grid-template-columns: 60px 1fr; align-items: center; gap: 4px; padding: 0 4px 0 12px; font-size: 12.5px; color: var(--muted); min-height: 34px; }
 .reply-bar .field + .field { border-top: 1px solid var(--line); }
 .reply-bar .field input, .reply-bar .field select { height: 33px; border: 0; border-radius: 0; padding: 0 8px; font-size: 13.5px; color: var(--text); background: transparent; min-width: 0; }
 .reply-bar .field input:focus, .reply-bar .field select:focus { outline: none; }
 .reply-bar .field:focus-within { background: var(--panel-2); }
 .reply-bar .field:focus-within > span { color: var(--accent-text); }
-.native-select { min-width: 0; }
-.native-select button { text-align: left; min-height: 32px; border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius-sm); padding: 4px 8px; cursor: pointer; }
-.native-select-current { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-.native-select-options { display: grid; gap: 3px; margin: 4px 0; max-height: 180px; overflow-y: auto; }
-.native-select-options button:hover, .native-select-options button[aria-pressed="true"] { background: var(--accent-soft); }
-.native-select button:disabled { opacity: .6; cursor: default; }
+.native-select { position: relative; min-width: 0; }
+.native-select-current { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; min-height: 32px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: var(--radius-sm); padding: 4px 8px; cursor: pointer; }
+.native-select-current:hover { border-color: var(--line-strong, var(--line)); }
+.native-select-current:disabled { opacity: .6; cursor: default; }
+.native-select-value { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.native-select-arrow { color: var(--muted); }
+.native-select-options { position: absolute; top: 100%; left: 0; right: 0; z-index: 30; margin-top: 4px; padding: 4px; display: grid; gap: 2px;
+  max-height: 220px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+.native-select-option { padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.native-select-option:hover, .native-select-option.active { background: var(--hover); }
+.native-select-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .new-from { font-size: 13.5px; color: var(--text); padding: 0 8px; }
 .composer-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .composer-pane:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
@@ -418,7 +430,6 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 
 /* ───────────── 设置窗口（邮箱账号、AI 设置） ───────────── */
 .account-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: var(--scrim); }
-.native-settings { position: static; min-height: 100vh; background: var(--bg); }
 .settings-dialog { display: grid; grid-template-columns: 184px minmax(0, 1fr); width: min(760px, 100%); height: min(640px, 90vh);
   overflow: hidden; border-radius: var(--radius-lg); background: var(--panel); color: var(--text); box-shadow: var(--shadow-md); }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 20px 10px; background: var(--panel-2); border-right: 1px solid var(--line); }
@@ -617,7 +628,28 @@ div.send-status.error, p.send-status.error { background: var(--danger-soft); }
 .event-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .event-when-inputs { display: flex; gap: 6px; }
 .event-when-inputs input[type="date"] { flex: 1; }
+.event-when-inputs .native-date { position: relative; flex: 1; min-width: 0; display: flex; }
 .event-when-inputs .native-event-date-time { flex: 1; width: 0; }
+.native-date:not(.native-time) .native-event-date-time { padding-right: 32px; }
+.native-event-date-time[aria-invalid="true"] { border-color: var(--danger); }
+.native-date-toggle { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
+.native-date-toggle:hover { background: var(--hover); color: var(--text); }
+.native-date-picker { position: absolute; top: 100%; left: 0; z-index: 30; margin-top: 4px; padding: 8px; width: 252px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+.native-date-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.native-date-title { font-weight: 600; font-size: 13.5px; }
+.native-date-nav { width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted);
+  cursor: pointer; font-size: 18px; line-height: 1; }
+.native-date-nav:hover { background: var(--hover); color: var(--text); }
+.native-date-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.native-date-weekday { text-align: center; font-size: 11.5px; color: var(--muted); padding: 2px 0 4px; }
+.native-date-day { height: 30px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text);
+  cursor: pointer; font-size: 13px; font-variant-numeric: tabular-nums; }
+.native-date-day:hover, .native-date-day.active { background: var(--hover); }
+.native-date-day.outside { color: var(--muted); }
+.native-date-day.today { font-weight: 700; color: var(--accent-text); }
+.native-date-day[aria-selected="true"] { background: var(--accent); color: #fff; }
 .event-calendar-pick { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .event-calendar-pick select { min-width: 0; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
 .event-calendar-fixed { color: var(--text); }

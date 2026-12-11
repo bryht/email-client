@@ -118,7 +118,9 @@ impl BaseDocument {
 
         match event {
             GeneratedTextInputEvent::Input => {
-                let value = input_data.editor.raw_text().to_string();
+                // 补丁：密码框先把新输入的字符记下并换成圆点，值取真实内容。
+                input_data.sync_secret(&mut self.font_ctx.lock().unwrap(), &mut self.layout_ctx);
+                let value = input_data.value();
                 self.queue_ua_event(node_id, DomEventData::Input(BlitzInputEvent { value }));
                 self.shell_provider.request_redraw();
             }
@@ -126,7 +128,7 @@ impl BaseDocument {
                 self.shell_provider.request_redraw();
             }
             GeneratedTextInputEvent::Submit => {
-                // TODO: Generate submit event that can be handled by script
+                // 补丁：submit_form 会向表单发出可取消的 submit 事件。
                 implicit_form_submission(self, node_id);
             }
         }
@@ -134,14 +136,14 @@ impl BaseDocument {
 }
 
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission
-fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
-    let Some(form_owner_id) = doc.controls_to_form.get(&text_target) else {
+fn implicit_form_submission(doc: &mut BaseDocument, text_target: NodeId) {
+    let Some(&form_owner_id) = doc.controls_to_form.get(&text_target) else {
         return;
     };
     if doc
         .controls_to_form
         .iter()
-        .filter(|(_control_id, form_id)| *form_id == form_owner_id)
+        .filter(|(_control_id, form_id)| **form_id == form_owner_id)
         .filter_map(|(control_id, _)| doc.nodes[*control_id].element_data())
         .filter(|element_data| {
             element_data.attr(local_name!("type")).is_some_and(|t| {
@@ -168,7 +170,7 @@ fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
         return;
     }
 
-    doc.submit_form(*form_owner_id, *form_owner_id);
+    doc.submit_form(form_owner_id, form_owner_id);
 }
 
 /// Patch: whether `key` activates the focused `node` (see `handle_key_or_input_event`).
@@ -195,6 +197,12 @@ fn activates_on_key(node: &crate::Node, key: &Key) -> bool {
 
 /// Patch: the click a keyboard activation dispatches. It has no pointer position.
 fn keyboard_click(key_event: &BlitzKeyEvent) -> blitz_traits::events::BlitzPointerEvent {
+    synthetic_click(key_event.modifiers)
+}
+
+/// Patch: a click with no pointer position, as dispatched by keyboard activation and by
+/// assistive technology (see `BaseDocument::handle_accessibility_action`).
+pub(crate) fn synthetic_click(mods: Modifiers) -> blitz_traits::events::BlitzPointerEvent {
     use blitz_traits::events::{
         BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
     };
@@ -211,7 +219,7 @@ fn keyboard_click(key_event: &BlitzKeyEvent) -> blitz_traits::events::BlitzPoint
         },
         button: MouseEventButton::Main,
         buttons: MouseEventButtons::empty(),
-        mods: key_event.modifiers,
+        mods,
         details: Default::default(),
         element: Default::default(),
         active_pointers: Default::default(),

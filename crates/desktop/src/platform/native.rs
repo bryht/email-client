@@ -25,6 +25,16 @@ pub fn launch(app: fn() -> Element, _selftest: bool, _hidden: bool) {
 
 pub fn watch_message_links() {}
 
+/// 刚挂载的滚动区域：在排版前写入滚动位置。之后的排版会按内容把它限制在可滚动范围内，
+/// 所以第一帧就画在原处。`scroll` 会立即按（还没有内容的）旧排版限制到 0。
+pub fn restore_scroll_top(node: &MountedData, top: f64) -> bool {
+    let Some(node) = node.downcast::<NodeHandle>() else {
+        return false;
+    };
+    node.node_mut().scroll_offset_mut().y = top;
+    true
+}
+
 pub fn focus_mail_row(root: &MountedData) -> bool {
     use blitz_dom::{ScrollBehavior, ScrollLogicalPosition};
     let Some(node) = root.downcast::<NodeHandle>() else {

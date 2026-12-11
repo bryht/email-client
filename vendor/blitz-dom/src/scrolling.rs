@@ -319,13 +319,17 @@ impl BaseDocument {
             let target = sub_doc
                 .get_hover_node_id()
                 .map_or(ScrollTarget::Viewport, ScrollTarget::Node);
-            // TODO: propagate the remaining scroll to the outer document
             let request = ScrollRequest {
                 target,
                 amount: ScrollAmount::By(delta),
                 ..request
             };
-            return Some(sub_doc.scroll(request));
+            // 补丁：子文档滚不动时（已到头或尾），交给外层文档沿滚动链继续滚动，
+            // 与浏览器中 iframe 的滚动链一致。上游这里是 TODO。
+            if sub_doc.scroll(request) {
+                return Some(true);
+            }
+            return None;
         }
 
         // Single-line inputs scroll their text horizontally, multi-line inputs vertically.
@@ -438,6 +442,8 @@ impl BaseDocument {
                     self.queue_ua_event(root_id, DomEventData::Scroll(event));
                 }
 
+                // 补丁：滚动改变了节点的屏幕位置，无障碍树的坐标要随之更新。
+                self.has_changes = true;
                 self.shell_provider.request_redraw();
                 true
             }
@@ -467,6 +473,8 @@ impl BaseDocument {
                 self.queue_ua_event(node_id, DomEventData::Scroll(event));
 
                 self.show_scrollbars(node_id);
+                // 补丁：滚动改变了节点的屏幕位置，无障碍树的坐标要随之更新。
+                self.has_changes = true;
                 self.shell_provider.request_redraw();
                 true
             }

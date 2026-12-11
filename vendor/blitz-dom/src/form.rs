@@ -63,12 +63,42 @@ impl BaseDocument {
 
     /// Submits a form with the given form node ID and submitter node ID
     ///
-    /// # Arguments
-    /// * `node_id` - The ID of the form node to submit
-    /// * `submitter_id` - The ID of the node that triggered the submission
+    /// Patch: like a browser, this first checks the form's `required` controls (focusing
+    /// the first one left empty instead of submitting), then fires a cancelable `submit`
+    /// event at the form carrying its entry list. Navigating to the form's action is the
+    /// default action of that event (see `navigate_form`), so a page that handles
+    /// `submit` and calls `preventDefault` stays where it is. Upstream navigated directly.
     ///
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
-    pub fn submit_form(&self, node_id: NodeId, submitter_id: NodeId) {
+    pub fn submit_form(&mut self, node_id: NodeId, submitter_id: NodeId) {
+        let Some(element) = self.nodes.get(node_id).and_then(|node| node.element_data()) else {
+            return;
+        };
+        let no_validate = element.attr(local_name!("novalidate")).is_some()
+            || self
+                .get_node(submitter_id)
+                .and_then(|node| node.element_data())
+                .is_some_and(|el| el.attr(local_name!("formnovalidate")).is_some());
+        if !no_validate && let Some(invalid) = first_invalid_control(self, node_id) {
+            self.set_focus_to(invalid);
+            return;
+        }
+        let values = construct_entry_list(self, node_id, submitter_id)
+            .iter()
+            .map(|Entry { name, value }| (name.clone(), value.as_ref().to_string()))
+            .collect();
+        self.queue_ua_event(
+            node_id,
+            blitz_traits::events::DomEventData::Submit(blitz_traits::events::BlitzSubmitEvent {
+                values,
+                submitter: submitter_id,
+            }),
+        );
+        self.shell_provider.request_redraw();
+    }
+
+    /// The default action of a `submit` event: navigate to the form's action.
+    pub(crate) fn navigate_form(&self, node_id: NodeId, submitter_id: NodeId) {
         let node = &self.nodes[node_id];
         let Some(element) = node.element_data() else {
             return;
@@ -316,12 +346,38 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
         }
         // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
         else if let Some(text) = element.text_input_data() {
-            create_entry(name, text.editor.text().to_string().as_str().into());
+            create_entry(name, text.value().as_str().into());
         } else if let Some(value) = element.attr(local_name!("value")) {
             create_entry(name, value.into());
         }
     }
     entry_list
+}
+
+/// Patch: the first control of the form that is `required` but has no value
+/// (an empty text field, or an unchecked checkbox), skipping disabled controls.
+fn first_invalid_control(doc: &BaseDocument, form_id: NodeId) -> Option<NodeId> {
+    TreeTraverser::new(doc).find(|&control_id| {
+        if doc.controls_to_form.get(&control_id) != Some(&form_id) {
+            return false;
+        }
+        let Some(element) = doc
+            .get_node(control_id)
+            .and_then(|node| node.element_data())
+        else {
+            return false;
+        };
+        if element.attr(local_name!("required")).is_none()
+            || element.attr(local_name!("disabled")).is_some()
+        {
+            return false;
+        }
+        if let Some(text) = element.text_input_data() {
+            return text.value().is_empty();
+        }
+        element.attr(local_name!("type")) == Some("checkbox")
+            && !element.checkbox_input_checked().unwrap_or(false)
+    })
 }
 
 fn get_form_attr<'a>(

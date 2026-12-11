@@ -1,7 +1,7 @@
 //! 界面语言（默认英文，可在“设置 › 通用”中改为简体中文）。
 //!
 //! 文字按 `mail_core::i18n` 的当前语言选取。组件渲染时调用 [`tr`] 或 `t!` 会订阅语言信号，
-//! WebView 中的组件在更改语言后立即重新渲染。后台线程只读取当前语言。
+//! 更改语言后组件立即重新渲染。后台线程只读取当前语言。
 
 use dioxus::prelude::*;
 pub use mail_core::i18n::Lang;
@@ -33,12 +33,10 @@ pub fn init(lang: Lang) {
     mail_core::i18n::set(lang);
 }
 
-/// 保存语言偏好。Blitz alpha 重排整棵界面树时可能访问旧节点，Native 在下次启动时应用。
+/// 立即切换界面语言并保存偏好。
 pub fn change(lang: Lang) -> std::io::Result<()> {
-    if crate::platform::WEBVIEW {
-        mail_core::i18n::set(lang);
-        *LANG.write() = lang;
-    }
+    mail_core::i18n::set(lang);
+    *LANG.write() = lang;
     let mut settings = crate::settings::Settings::load();
     settings.language = Some(lang.code().to_owned());
     settings.save()

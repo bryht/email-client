@@ -71,6 +71,10 @@ jobs:
         with:
           ref: ${{ env.SHA }}
       - uses: dtolnay/rust-toolchain@stable
+      # 界面用 Dioxus Native（Blitz）绘制，其中 Stylo 的构建脚本需要 Python 3。
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
 
       # 版本号写入工作区 Cargo.toml 和 Cargo.lock（只在构建机上，不提交），程序据此比较新旧版本。
@@ -180,21 +184,18 @@ jobs:
           if (Test-Path $lnk) { throw "卸载后仍有快捷方式" }
           if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Letterdesk) { throw "卸载后仍有开机启动项" }
 
-      # Dioxus Native 预览（docs/dioxus-native-migration.md）：免安装的单个程序，作为单独的构件附在 Release 中。
-      # 不进安装包、不参与自动更新（update.rs 只在 WebView 安装版中检查，并按安装包文件名精确查找）；未签名。
-      # 单独的 target 目录，不与上面 WebView 版的特性混在一起。
-      - name: Build Native preview
+      # 从安装目录运行程序：自检、打开窗口、关窗留在托盘、再次启动唤回原窗口、--hidden 只在托盘中运行
+      # （scripts/desktop-native-windows-smoke.ps1）。
+      - name: Smoke test installed app
         shell: pwsh
         run: |
-          cargo build --release --locked -p letterdesk-desktop --no-default-features --features native --target-dir target/native
-          if ($LASTEXITCODE -ne 0) { throw "Native 预览构建失败" }
-          $version = '${{ steps.version.outputs.version }}'
-          $stage = Join-Path $env:RUNNER_TEMP 'native-preview'
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item target\native\release\letterdesk-desktop.exe (Join-Path $stage 'Parley-native-preview.exe')
-          Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\Parley-$version-x64-native-preview.zip"
-          if (-not (Test-Path "dist\Parley-$version-x64-native-preview.zip")) { throw "缺少 Native 预览压缩包" }
+          $setup = Get-Item 'dist\Parley-${{ steps.version.outputs.version }}-x64-setup.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'Letterdesk-app'
+          $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "安装失败：$($p.ExitCode)" }
+          ./scripts/desktop-native-windows-smoke.ps1 -Binary "$dir\letterdesk-desktop.exe"
+          $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "卸载失败：$($p.ExitCode)" }
 
       - name: Checksums and winget manifests
         id: package
@@ -206,12 +207,9 @@ jobs:
           $legacyName = "Letterdesk-$version-x64-setup.exe"
           Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $setup.DirectoryName $legacyName)
           $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash
-          $preview = Get-Item "dist\Parley-$version-x64-native-preview.zip"
-          $previewHash = (Get-FileHash -Algorithm SHA256 $preview.FullName).Hash
           @(
             "$($hash.ToLowerInvariant())  $($setup.Name)"
             "$($hash.ToLowerInvariant())  $legacyName"
-            "$($previewHash.ToLowerInvariant())  $($preview.Name)"
           ) | Out-File -Encoding ascii dist\SHA256SUMS.txt
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
           $manifests = & packaging\winget\render.ps1 -Version $version -InstallerUrl $url -InstallerSha256 $hash -OutDir target\winget
@@ -281,8 +279,6 @@ jobs:
             echo 'Installed copies of Parley (formerly Letterdesk) download this version in the background and install it on restart or next launch.'
             echo
             echo '已安装的 Parley（原名 Letterdesk）会在后台下载此版本，重启时（或下次启动时）自动安装。'
-            echo
-            echo "预览：\`Parley-$VERSION-x64-native-preview.zip\` 是不用 WebView2 的 Dioxus Native 界面，解压后直接运行，与安装版使用同一份本地邮件（安装版正在运行时请先从托盘退出，否则只会唤起安装版）。它是试用版：未签名、不会自动更新、不支持拼写检查。"
           } > notes.md
           # 几次合并接连发布时可能乱序完成：只有比当前“最新”更高的版本才设为最新，客户端按它更新。
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || true

@@ -64,6 +64,8 @@ mod stylo;
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
 mod stylo_to_parley;
+mod tooltip;
+pub use tooltip::Tooltip;
 pub mod traversal;
 /// Versioned storage for the nodes of the DOM tree.
 mod tree;
@@ -89,6 +91,8 @@ pub use crate::layout::replaced::IntrinsicSizes;
 pub use crate::layout::text_transform::{full_size_kana, full_width};
 #[cfg(feature = "custom-widget")]
 pub use crate::node::Widget;
+/// 补丁：滚轮每格滚动的 CSS 像素，供自己处理滚轮的组件（如写信区）使用。
+pub use events::wheel_notch_px;
 
 pub use blitz_traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,

@@ -313,6 +313,10 @@ pub struct BaseDocument {
     /// This is never a layout-generated (anonymous) node, so it remains valid
     /// across box-tree reconstruction.
     pub(crate) hover_node_id: Option<NodeId>,
+    /// Patch: the `title` tooltip waiting to appear or showing, and the element whose tooltip
+    /// was dismissed (it stays hidden until the pointer moves to another element).
+    pub(crate) tooltip: Option<crate::tooltip::Tooltip>,
+    pub(crate) tooltip_dismissed: Option<NodeId>,
     /// The node an ongoing drag is over (if any). In a parent document this is the
     /// sub-document's node while the drag is over a sub-document.
     pub(crate) drag_target_node_id: Option<NodeId>,
@@ -338,6 +342,9 @@ pub struct BaseDocument {
     pub(crate) mousedown_position: taffy::Point<f32>,
     /// How many clicks have been made in quick succession
     pub(crate) click_count: u16,
+    /// Patch: whether the page cancelled the `pointerdown`/`mousedown` of the current
+    /// press, in which case its click leaves focus where it is (as in browsers).
+    pub(crate) click_focus_prevented: bool,
     /// Whether we're currently in a text selection drag (moved 2px+ from mousedown)
     pub(crate) drag_mode: DragMode,
     /// The scrollbar thumb currently under the pointer, if any
@@ -553,6 +560,8 @@ impl BaseDocument {
             layout_ctx: parley::LayoutContext::new(),
 
             hover_node_id: None,
+            tooltip: None,
+            tooltip_dismissed: None,
             drag_target_node_id: None,
             hover_hit_node_id: None,
             hover_node_is_text: false,
@@ -590,6 +599,7 @@ impl BaseDocument {
             last_mousedown_time: None,
             mousedown_position: taffy::Point::ZERO,
             click_count: 0,
+            click_focus_prevented: false,
             drag_mode: DragMode::None,
             pointer_captures: SmallVec::new(),
             hovered_scrollbar: None,
@@ -1174,6 +1184,14 @@ impl BaseDocument {
             return;
         }
 
+        // Patch: a removed element's tooltip goes with it.
+        if self
+            .tooltip
+            .as_ref()
+            .is_some_and(|tooltip| tooltip.node == node_id)
+        {
+            self.tooltip = None;
+        }
         if self.hover_node_id == Some(node_id) {
             self.hover_node_id = self.nearest_surviving_element_ancestor(node_id);
             self.hover_node_is_text = false;
@@ -1941,9 +1959,24 @@ impl BaseDocument {
         }
     }
 
+    /// Patch: whether the node is in an `inert` subtree, which can't be focused, clicked or
+    /// seen by assistive technology (see vendor/README.md).
+    pub fn is_inert(&self, node_id: NodeId) -> bool {
+        std::iter::once(node_id)
+            .chain(crate::traversal::AncestorTraverser::new(self, node_id))
+            .any(|id| {
+                self.nodes
+                    .get(id)
+                    .and_then(|node| node.element_data())
+                    .is_some_and(|el| el.attr(local_name!("inert")).is_some())
+            })
+    }
+
     pub fn focus_next_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
-        let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
+        let id = self.next_node(&self.nodes[focussed_node_id], |node| {
+            node.is_focussable() && !self.is_inert(node.id)
+        })?;
         self.set_focus_to(id);
         Some(id)
     }
@@ -1951,7 +1984,9 @@ impl BaseDocument {
     /// Move focus to the previous focussable node in the document
     pub fn focus_prev_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
-        let id = self.prev_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
+        let id = self.prev_node(&self.nodes[focussed_node_id], |node| {
+            node.is_focussable() && !self.is_inert(node.id)
+        })?;
         self.set_focus_to(id);
         Some(id)
     }
@@ -1992,6 +2027,10 @@ impl BaseDocument {
         }
         // A node that is not in the document cannot be focused
         if !self.nodes[focus_node_id].flags.is_in_document() {
+            return false;
+        }
+        // Patch: nor can a node in an inert subtree.
+        if self.is_inert(focus_node_id) {
             return false;
         }
 
@@ -2201,7 +2240,10 @@ impl BaseDocument {
         let hit_node_id = hit.map(|hit| hit.node_id);
         let new_is_text = hit.map(|hit| hit.is_text).unwrap_or(false);
 
-        self.set_hover_node(hit_node_id, new_is_text) || scrollbar_changed
+        let changed = self.set_hover_node(hit_node_id, new_is_text) || scrollbar_changed;
+        // Patch: title tooltips.
+        self.update_tooltip();
+        changed
     }
 
     /// Like [`Self::set_hover_to`], except that a captured pointer hovers its capture
@@ -2269,6 +2311,8 @@ impl BaseDocument {
 
         self.hover_node_id = None;
         self.hover_node_is_text = false;
+        // Patch: title tooltips.
+        self.update_tooltip();
 
         // Request redraw
         self.shell_provider.request_redraw();
@@ -2507,6 +2551,8 @@ impl BaseDocument {
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
             | self.scrollbars_animating()
+            // Patch: keep drawing frames until a pending tooltip is due.
+            | self.tooltip_pending()
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are
@@ -2743,13 +2789,18 @@ impl BaseDocument {
             return rects.reduce(BoundingRect::union);
         }
 
-        self.get_node(node_id)?;
+        let node = self.get_node(node_id)?;
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
+        // Patch: an element's own scroll position moves its content, not the element itself.
+        // `physical_unrounded_geometry` subtracts it along with its ancestors' (which is what
+        // its inline-fragment caller wants), so add it back here. Upstream, the rect of a
+        // scrolled container moved up by its `scrollTop`.
+        let own_scroll = node.scroll_offset();
 
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - self.viewport_scroll().x),
-            y: snap_to_layout_unit(pos.y as f64 - self.viewport_scroll().y),
+            x: snap_to_layout_unit(pos.x as f64 + own_scroll.x - self.viewport_scroll().x),
+            y: snap_to_layout_unit(pos.y as f64 + own_scroll.y - self.viewport_scroll().y),
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })

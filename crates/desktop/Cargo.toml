@@ -13,7 +13,7 @@ name = "letterdesk-desktop"
 path = "src/main.rs"
 
 [features]
-default = ["webview"]
+default = ["native"]
 webview = ["dioxus/desktop", "dep:webview2-com", "dep:windows-core"]
 native = ["dep:accesskit_xplat", "dep:blitz-dom", "dep:blitz-html", "dep:blitz-traits", "dep:data-url", "dep:dioxus-native", "dep:editor-model", "dep:image", "dep:keyboard-types", "tokio/rt-multi-thread"]
 
