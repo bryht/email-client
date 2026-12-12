@@ -40,6 +40,7 @@
 //! `POST /mock/file/{id}/{archive|junkemail|deleteditems|inbox}`（原地移动，id 不变，模拟 Gmail 的标签）、
 //! `POST /mock/drop-next-send`（下一次发送照常发出但返回 503）、
 //! `POST /mock/stall-imap`（请求体为毫秒数，此后 IMAP 每次打开文件夹前等这么久，0 恢复）、
+//! `POST /mock/stall-delta`（请求体为毫秒数，此后每次返回邮件增量前等这么久，0 恢复；等待期间照常答复其他请求）、
 //! `POST /mock/calendar/{writable|readonly}`（请求体为日历名称，新增一个日历，返回其 id）。
 
 use crate::store::{DEFAULT_CALENDAR, Folder, Mailbox, StoredMessage, iso8601};
@@ -106,6 +107,16 @@ pub fn start(mailbox: Mailbox, addr: &str) -> std::io::Result<GraphMock> {
     let base = base_url.clone();
     let thread = std::thread::spawn(move || {
         while let Ok(request) = srv.recv() {
+            // 放慢的邮件增量在另一个线程中等待后再答复，这期间照常答复其他请求（日历、管理接口）。
+            let stall = mailbox.delta_stall();
+            if !stall.is_zero() && is_delta(&request) {
+                let (mailbox, auth, base) = (mailbox.clone(), auth.clone(), base.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(stall);
+                    handle(request, &mailbox, &auth, &base);
+                });
+                continue;
+            }
             handle(request, &mailbox, &auth, &base);
         }
     });
@@ -114,6 +125,11 @@ pub fn start(mailbox: Mailbox, addr: &str) -> std::io::Result<GraphMock> {
         server,
         thread: Some(thread),
     })
+}
+
+/// 是否为邮件增量请求（`GET …/mailFolders/{folder}/messages/delta`）。
+fn is_delta(request: &Request) -> bool {
+    *request.method() == Method::Get && split_url(request.url()).0.ends_with("/messages/delta")
 }
 
 fn header(name: &str, value: &str) -> Header {
@@ -270,11 +286,15 @@ fn handle(mut request: Request, mailbox: &Mailbox, auth: &Mutex<AuthState>, base
                     .drop_next_send = true;
                 json_response(200, &json!({}))
             }
-            (Method::Post, ["stall-imap"]) => {
+            (Method::Post, [kind @ ("stall-imap" | "stall-delta")]) => {
                 let body = read_body(&mut request);
                 match String::from_utf8_lossy(&body).trim().parse() {
                     Ok(ms) => {
-                        mailbox.set_imap_stall(ms);
+                        if *kind == "stall-imap" {
+                            mailbox.set_imap_stall(ms);
+                        } else {
+                            mailbox.set_delta_stall(ms);
+                        }
                         json_response(200, &json!({}))
                     }
                     Err(_) => graph_error(400, "BadRequest", "milliseconds required"),

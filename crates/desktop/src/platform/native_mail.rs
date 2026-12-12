@@ -94,6 +94,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn content_height_adds_the_overflow() {
+        // 正文比 body 高时，总高度是 body 的高度加上超出的部分。
+        assert_eq!(content_height(440.0, 960.5), 1401);
+        assert_eq!(content_height(300.0, 0.0), 300);
+        // 很短的正文不低于一行字的高度。
+        assert_eq!(content_height(10.0, 0.0), MIN_HEIGHT);
+    }
+
+    #[test]
     fn serves_inline_images_and_fonts_only() {
         assert_eq!(
             inline_resource("data:image/png;base64,aW1hZ2U=").unwrap(),
@@ -285,8 +294,7 @@ impl Document for MailDocument {
         if let Some(body) = self.body.and_then(|id| self.html.get_node(id)) {
             let layout = body.final_layout();
             if layout.size.width > 0.0 {
-                let height =
-                    (layout.size.height.max(layout.scroll_height()).ceil() as u32).clamp(120, 1200);
+                let height = content_height(layout.size.height, layout.scroll_height());
                 if self.last_height != Some(height) {
                     self.last_height = Some(height);
                     let _ = self.events.unbounded_send(ReaderEvent::Height(height));
@@ -325,6 +333,16 @@ pub fn native_selftest() -> i32 {
         serde_json::json!({ "passed": passed, "checks": checks })
     );
     i32::from(!passed)
+}
+
+/// 阅读框最矮的高度：一行字的正文加上下边距。
+const MIN_HEIGHT: u32 = 48;
+
+/// 正文内容的总高度：`body` 的高度加上超出部分（`scroll_height` 只是超出的那一段，
+/// 和网页的 `scrollHeight` 不同）。框在界面上最高为窗口高度的 80%（见 `.frame-wrap`），
+/// 更长的正文在框内滚动；这里的上限只防止异常的样式把数值撑得过大。
+fn content_height(body_height: f32, overflow: f32) -> u32 {
+    ((body_height + overflow).ceil() as u32).clamp(MIN_HEIGHT, 100_000)
 }
 
 thread_local! {
@@ -387,7 +405,7 @@ pub fn MessageBody(
     }));
     let height = height();
     rsx! {
-        div { class: "frame-wrap", style: "height:{height}px;min-height:120px",
+        div { class: "frame-wrap", style: "height:{height}px",
             web-view {
                 id: if active { "ld-email-frame" } else { "" },
                 class: "msg-frame",

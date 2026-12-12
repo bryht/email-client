@@ -252,7 +252,7 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
 .attachment-size { flex: none; color: var(--muted); font-size: 11.5px; }
 .attachment-note { font-size: 12.5px; overflow-wrap: anywhere; }
-.frame-wrap { height: 440px; min-height: 160px; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: transparent; }
+.frame-wrap { height: 440px; min-height: 48px; max-height: 80vh; resize: vertical; overflow: hidden; border-radius: var(--radius-sm); background: transparent; }
 .msg-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 /* 邮件正文滚到头后把滚动交给外层的邮件列表。上面的 `*` 规则对这两层也生效，会把滚动拦在 iframe 里。 */
 .frame-wrap, .msg-frame { overscroll-behavior: auto; }

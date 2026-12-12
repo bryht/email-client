@@ -327,6 +327,74 @@ fn refresh(calendar: &Calendar, managed: bool) -> Result<Option<CalendarCache>, 
         .map_err(|e| e.to_string())
 }
 
+/// 交给邮件会话执行的后台任务。
+pub type Task = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
+
+/// 日历页的状态，由邮件会话持有（[`use_calendar_state`]）。
+///
+/// 同步可以在后台进行，日历页照常使用。同步结束后邮件视图可能整个重建（重新读取草稿、
+/// 选中的邮件变了，或空邮箱第一次同步到邮件），日历页也随之重建；翻到的月份、选中的日期、
+/// 已读到的日程和打开中的日程弹窗都放在这里，不会因此丢失。刷新、保存和删除的后台任务也交给
+/// 会话执行（`spawn`），日历页重建时不会被中途取消。
+#[derive(Clone, Copy, PartialEq)]
+pub struct CalendarState {
+    offset: Signal<i64>,
+    /// 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
+    picked: Signal<Option<Date>>,
+    reload: Signal<u64>,
+    /// 正在刷新。
+    busy: Signal<bool>,
+    refresh_errors: Signal<Vec<String>>,
+    /// 最近读到的那个月（表格起点的 UTC 秒）及其中各来源邮箱的结果：来源序号 → (事件或错误, 缓存时间, 日历列表)。
+    /// 同步后重新读取时先照旧显示，读完再替换，不会闪出“正在读取”。
+    loaded: Signal<Option<(i64, BTreeMap<usize, MailboxLoad>)>>,
+    /// 打开中的新建或修改弹窗及其中已填写的内容。
+    pub(crate) editor: Signal<Option<Draft>>,
+    /// 弹窗正在保存，以及保存失败的原因。
+    pub(crate) saving: Signal<bool>,
+    pub(crate) editor_error: Signal<Option<String>>,
+    /// 等待确认删除的日程 (来源序号, 标识)，以及正在删除的那项。
+    confirm_delete: Signal<Option<(usize, String)>>,
+    deleting: Signal<Option<(usize, String)>>,
+    action_error: Signal<Option<String>>,
+    spawn: Callback<Task>,
+}
+
+impl CalendarState {
+    /// 在邮件会话中执行后台任务：日历页重建时不取消，会话结束时一并结束。
+    pub(crate) fn spawn(&self, task: impl std::future::Future<Output = ()> + 'static) {
+        self.spawn.call(Box::pin(task));
+    }
+
+    /// 保存成功：关闭弹窗并重新读取。
+    pub(crate) fn saved(&mut self) {
+        self.editor.set(None);
+        self.reload += 1;
+    }
+}
+
+/// 在邮件会话中创建日历页的状态。
+pub fn use_calendar_state() -> CalendarState {
+    CalendarState {
+        offset: use_signal(|| 0),
+        picked: use_signal(|| None),
+        reload: use_signal(|| 0),
+        busy: use_signal(|| false),
+        refresh_errors: use_signal(Vec::new),
+        loaded: use_signal(|| None),
+        editor: use_signal(|| None),
+        saving: use_signal(|| false),
+        editor_error: use_signal(|| None),
+        confirm_delete: use_signal(|| None),
+        deleting: use_signal(|| None),
+        action_error: use_signal(|| None),
+        // 回调在创建它的组件（邮件会话）中执行，任务也就归邮件会话所有。
+        spawn: use_callback(|task: Task| {
+            spawn(task);
+        }),
+    }
+}
+
 #[component]
 pub fn CalendarView(
     sources: Vec<Source>,
@@ -338,6 +406,11 @@ pub fn CalendarView(
     /// 每次同步后加一，重新读取缓存。
     revision: u64,
     managed: bool,
+    /// 由邮件会话持有的状态，见 [`CalendarState`]。
+    state: CalendarState,
+    /// 邮件正在后台同步：同步也会刷新日历缓存，结束后（`revision` 加一）重新读取，此时不必再点“刷新”。
+    #[props(default)]
+    syncing: bool,
 ) -> Element {
     let calendars: Vec<Calendar> = writable(&sources)
         .into_iter()
@@ -357,20 +430,22 @@ pub fn CalendarView(
                 })
             )
     });
-    let mut offset = use_signal(|| 0i64);
-    // 点选的日期，下方列出当天详情；未选或不在本月时默认今天或 1 日。
-    let mut picked = use_signal(|| None::<Date>);
-    let mut reload = use_signal(|| 0u64);
-    let mut busy = use_signal(|| false);
-    let mut refresh_errors = use_signal(Vec::<String>::new);
-    // 来源序号 → (这个月的事件或错误, 缓存时间, 日历列表)。
-    let mut loaded = use_signal(|| None::<BTreeMap<usize, MailboxLoad>>);
-    // 打开中的新建或修改弹窗。
-    let mut editor = use_signal(|| None::<Draft>);
-    // 等待确认删除的日程 (来源序号, 标识)，以及正在删除的那项。
-    let mut confirm_delete = use_signal(|| None::<(usize, String)>);
-    let mut deleting = use_signal(|| None::<(usize, String)>);
-    let mut action_error = use_signal(|| None::<String>);
+    let CalendarState {
+        mut offset,
+        mut picked,
+        mut reload,
+        mut busy,
+        mut refresh_errors,
+        mut loaded,
+        mut editor,
+        mut editor_error,
+        mut confirm_delete,
+        mut deleting,
+        mut action_error,
+        ..
+    } = state;
+    // 本次挂载中最新的一次读取：较早发起、较晚读完的结果不覆盖它。
+    let mut generation = use_signal(|| 0u64);
     // 右键菜单：对应的日程和鼠标位置。
     let mut menu = use_signal(|| None::<EventMenu>);
     let tz = TimeZone::system();
@@ -391,7 +466,8 @@ pub fn CalendarView(
         let _ = (revision, reload(), offset(), CHOICE_REVISION());
         let Month { from, to, .. } =
             Month::new(&TimeZone::system(), Zoned::now().date(), *offset.peek());
-        loaded.set(None);
+        generation += 1;
+        let current = *generation.peek();
         let list = calendars_key.clone();
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
@@ -402,24 +478,23 @@ pub fn CalendarView(
                     .collect();
                 let _ = tx.send(result);
             });
-            if let Ok(result) = rx.await {
-                // 期间又翻了一个月时丢弃旧结果。
-                if Month::new(&TimeZone::system(), Zoned::now().date(), *offset.peek()).from == from
-                {
-                    loaded.set(Some(result));
-                }
+            // 期间又发起了读取（翻页、同步结束或刷新）时丢弃这次的结果。
+            if let Ok(result) = rx.await
+                && *generation.peek() == current
+            {
+                loaded.set(Some((from, result)));
             }
         });
     }));
     let on_refresh = {
         let list = calendars.clone();
         move |_| {
-            if busy() {
+            if busy() || syncing {
                 return;
             }
             busy.set(true);
             let list = list.clone();
-            spawn(async move {
+            state.spawn(async move {
                 let (tx, rx) = futures_channel::oneshot::channel();
                 std::thread::spawn(move || {
                     let errors: Vec<String> = list
@@ -447,7 +522,10 @@ pub fn CalendarView(
         }
     };
 
-    let state = loaded();
+    // 读到的是别的月份时（刚翻页）显示“正在读取”。
+    let month_load = loaded()
+        .filter(|(from, _)| *from == month.from)
+        .map(|(_, result)| result);
     let mut events: Vec<(usize, CalendarEvent)> = Vec::new();
     let mut errors: Vec<String> = refresh_errors()
         .into_iter()
@@ -456,8 +534,8 @@ pub fn CalendarView(
     let mut fetched_at: Option<i64> = None;
     // 来源序号 → 日历列表。
     let mut infos: BTreeMap<usize, Vec<CalendarInfo>> = BTreeMap::new();
-    if let Some(state) = &state {
-        for (index, (result, cached, known)) in state {
+    if let Some(month_load) = &month_load {
+        for (index, (result, cached, known)) in month_load {
             infos.insert(*index, known.clone());
             match result {
                 Ok(list) => events.extend(list.iter().cloned().map(|e| (*index, e))),
@@ -490,11 +568,13 @@ pub fn CalendarView(
     let new_event = use_callback(move |date: Date| {
         action_error.set(None);
         let (source, calendar) = default_target.clone();
+        editor_error.set(None);
         editor.set(Some(Draft::new(source, calendar, date, &Zoned::now())));
     });
     let mut open_editor = move |source: usize, event: &CalendarEvent| {
         menu.set(None);
         action_error.set(None);
+        editor_error.set(None);
         editor.set(Some(Draft::edit(source, event, &TimeZone::system())));
     };
     let delete_list = calendars.clone();
@@ -505,7 +585,7 @@ pub fn CalendarView(
         confirm_delete.set(None);
         action_error.set(None);
         deleting.set(Some((index, id.clone())));
-        spawn(async move {
+        state.spawn(async move {
             let result = crate::calendar_edit::delete(calendar, managed, id).await;
             deleting.set(None);
             if let Err(e) = result {
@@ -536,17 +616,13 @@ pub fn CalendarView(
                             {tr("新建日程", "New event")} }
                     }
                     if !calendars.is_empty() {
-                        button { class: "ghost small", disabled: busy(), onclick: on_refresh,
-                            if busy() { {tr("正在刷新…", "Refreshing…")} } else { {tr("刷新", "Refresh")} } }
+                        button { class: "ghost small", disabled: busy() || syncing, onclick: on_refresh,
+                            if busy() { {tr("正在刷新…", "Refreshing…")} } else if syncing { {tr("正在同步…", "Syncing…")} } else { {tr("刷新", "Refresh")} } }
                     }
                 }
             }
-            if let Some(draft) = editor() {
-                crate::calendar_edit::EventEditor {
-                    draft, targets: targets.clone(), labels: labels.clone(), managed,
-                    on_saved: move |_| { editor.set(None); reload += 1; },
-                    on_close: move |_| editor.set(None),
-                }
+            if editor.read().is_some() {
+                crate::calendar_edit::EventEditor { state, targets: targets.clone(), labels: labels.clone(), managed }
             }
             div { class: "calendar-body",
                 if has_password_account {
@@ -556,7 +632,7 @@ pub fn CalendarView(
                     if !has_password_account { p { class: "search-empty", {tr("在邮箱账号设置中连接 Google 或 Outlook 以查看日程。", "Connect Google or Outlook in Mail accounts to view events.")} } }
                 } else {
                     for error in errors { p { class: "send-status error", "{error}" } }
-                    if state.is_none() {
+                    if month_load.is_none() {
                         p { class: "ai-note", {tr("正在读取日程……", "Loading events…")} }
                     } else {
                         if let Some(at) = fetched_at { p { class: "ai-note", {t!("日程更新于 {}", "Calendar updated {}", dates::month_day_time(&local(at)))} } }
